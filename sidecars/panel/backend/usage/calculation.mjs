@@ -723,6 +723,113 @@ export function resolveEffectiveSelectedCycleWindow({
   };
 }
 
+export function accumulateTrendBucketItem(bucket, item, callsDelta = 1) {
+  bucket.tokens += item.tokens;
+  bucket.inputTokens += item.inputTokens || 0;
+  bucket.cacheReadTokens += item.cacheReadTokens || 0;
+  bucket.outputTokens += item.outputTokens || 0;
+  bucket.thinkingTokens += item.thinkingTokens || 0;
+  bucket.responseTokens += item.responseTokens || 0;
+  bucket.costUsd += item.costUsd;
+  bucket.unpricedCalls = (bucket.unpricedCalls || 0) + (item.unpricedCalls || 0);
+  bucket.calls += callsDelta;
+  if (item.mInfo && item.tokens > 0) {
+    bucket.perModelStats ??= new Map();
+    const mInfo = item.mInfo;
+    const modelGroupKey = mInfo.baseLabel || mInfo.label;
+    let bModel = bucket.perModelStats.get(modelGroupKey);
+    if (!bModel) {
+      bModel = {
+        label: modelGroupKey,
+        shortName: mInfo.shortName,
+        shortNameCounts: new Map(),
+        fallbackModelId:
+          mInfo.modelId && mInfo.modelId !== 'unknown'
+            ? formatUpstreamModelId(mInfo.modelId, mInfo)
+            : '',
+        upstreamModelCounts: new Map(),
+        modelKeyCounts: new Map(),
+        family: mInfo.family,
+        calls: 0,
+        inputTokens: 0,
+        cacheReadTokens: 0,
+        outputTokens: 0,
+        thinkingTokens: 0,
+        responseTokens: 0,
+        totalTokens: 0,
+        costUsd: 0,
+        unpricedCalls: 0,
+      };
+      bucket.perModelStats.set(modelGroupKey, bModel);
+    }
+    if (mInfo.shortName) {
+      bModel.shortNameCounts.set(mInfo.shortName, (bModel.shortNameCounts.get(mInfo.shortName) || 0) + 1);
+    }
+    if (item.responseModel) {
+      const formattedResp = formatUpstreamModelId(item.responseModel, mInfo);
+      bModel.upstreamModelCounts.set(formattedResp, (bModel.upstreamModelCounts.get(formattedResp) || 0) + 1);
+    }
+    const itemModelKey = String(item.modelKey || mInfo?.rawModel || '').trim();
+    if (itemModelKey && itemModelKey !== 'unknown') {
+      bModel.modelKeyCounts.set(itemModelKey, (bModel.modelKeyCounts.get(itemModelKey) || 0) + 1);
+    }
+    bModel.calls += 1;
+    bModel.inputTokens += item.inputTokens || 0;
+    bModel.cacheReadTokens += item.cacheReadTokens || 0;
+    bModel.outputTokens += item.outputTokens || 0;
+    bModel.thinkingTokens += item.thinkingTokens || 0;
+    bModel.responseTokens += item.responseTokens || 0;
+    bModel.totalTokens += item.tokens;
+    bModel.costUsd += item.costUsd;
+    bModel.unpricedCalls += item.unpricedCalls || 0;
+  }
+}
+
+export function finalizeUsageTrendSeries(trendSeries) {
+  for (const b of trendSeries) {
+    b.costUsd = +b.costUsd.toFixed(4);
+    if (b.perModelStats) {
+      b.models = Array.from(b.perModelStats.values())
+        .sort((a, c) => c.totalTokens - a.totalTokens || c.calls - a.calls)
+        .map(({ shortNameCounts, upstreamModelCounts, modelKeyCounts, fallbackModelId, ...m }) => {
+          const primaryShortName = resolvePrimaryShortName(shortNameCounts, m.shortName);
+          const sortedUpstream = Array.from(upstreamModelCounts.entries())
+            .sort((a, c) => c[1] - a[1])
+            .map(([name]) => name);
+          const sortedModelKeys = Array.from((modelKeyCounts || new Map()).entries())
+            .sort((a, c) => c[1] - a[1])
+            .map(([key]) => key);
+          return {
+            ...m,
+            shortName: primaryShortName,
+            upstreamName: sortedUpstream[0] || fallbackModelId || primaryShortName || m.label,
+            upstreamModels: sortedUpstream,
+            ...(sortedModelKeys.length > 0 ? { modelKey: sortedModelKeys[0], modelKeys: sortedModelKeys } : {}),
+            costUsd: +m.costUsd.toFixed(6),
+          };
+        });
+      delete b.perModelStats;
+    }
+  }
+}
+
+export function findTrendBucketIndex(trendSeries, tMs, hintIdx = 0) {
+  const lastIdx = trendSeries.length - 1;
+  if (tMs <= trendSeries[0].startMs) return 0;
+  const prev = trendSeries[hintIdx];
+  if (prev && tMs >= prev.startMs && tMs < prev.endMs) return hintIdx;
+  let lo = 0;
+  let hi = lastIdx;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const b = trendSeries[mid];
+    if (tMs < b.startMs) hi = mid - 1;
+    else if (tMs >= b.endMs && mid < lastIdx) lo = mid + 1;
+    else return mid;
+  }
+  return lastIdx;
+}
+
 export function buildUsageTrendSeries(
   selectedWindow,
   effectiveSelectedWindow,
@@ -843,136 +950,12 @@ export function buildUsageTrendSeries(
   }
 
   if (trendSeries.length > 0) {
-    const firstBucketStart = trendSeries[0].startMs;
-    const lastIdx = trendSeries.length - 1;
     let previousBucketIndex = 0;
     for (const item of selectedWindowSteps) {
-      let targetIdx = lastIdx;
-      const previousBucket = trendSeries[previousBucketIndex];
-      if (item.tMs <= firstBucketStart) {
-        targetIdx = 0;
-      } else if (item.tMs >= previousBucket.startMs && item.tMs < previousBucket.endMs) {
-        targetIdx = previousBucketIndex;
-      } else {
-        // 二分查找匹配的时间桶 [startMs, endMs)
-        let lo = 0;
-        let hi = lastIdx;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          const b = trendSeries[mid];
-          if (item.tMs < b.startMs) {
-            hi = mid - 1;
-          } else if (item.tMs >= b.endMs && mid < lastIdx) {
-            lo = mid + 1;
-          } else {
-            targetIdx = mid;
-            break;
-          }
-        }
-      }
-      previousBucketIndex = targetIdx;
-      const bucket = trendSeries[targetIdx];
-      bucket.tokens += item.tokens;
-      bucket.inputTokens += item.inputTokens || 0;
-      bucket.cacheReadTokens += item.cacheReadTokens || 0;
-      bucket.outputTokens += item.outputTokens || 0;
-      bucket.thinkingTokens += item.thinkingTokens || 0;
-      bucket.responseTokens += item.responseTokens || 0;
-      bucket.costUsd += item.costUsd;
-      bucket.unpricedCalls = (bucket.unpricedCalls || 0) + item.unpricedCalls;
-      bucket.calls += 1;
-
-      if (item.mInfo && item.tokens > 0) {
-        bucket.perModelStats ??= new Map();
-        const mInfo = item.mInfo;
-        const modelGroupKey = mInfo.baseLabel || mInfo.label;
-        let bModel = bucket.perModelStats.get(modelGroupKey);
-        if (!bModel) {
-          bModel = {
-            label: modelGroupKey,
-            shortName: mInfo.shortName,
-            shortNameCounts: new Map(),
-            fallbackModelId:
-              mInfo.modelId && mInfo.modelId !== 'unknown'
-                ? formatUpstreamModelId(mInfo.modelId, mInfo)
-                : '',
-            upstreamModelCounts: new Map(),
-            modelKeyCounts: new Map(),
-            family: mInfo.family,
-            calls: 0,
-            inputTokens: 0,
-            cacheReadTokens: 0,
-            outputTokens: 0,
-            thinkingTokens: 0,
-            responseTokens: 0,
-            totalTokens: 0,
-            costUsd: 0,
-            unpricedCalls: 0,
-          };
-          bucket.perModelStats.set(modelGroupKey, bModel);
-        }
-        if (mInfo.shortName) {
-          bModel.shortNameCounts.set(
-            mInfo.shortName,
-            (bModel.shortNameCounts.get(mInfo.shortName) || 0) + 1
-          );
-        }
-        if (item.responseModel) {
-          const formattedResp = formatUpstreamModelId(item.responseModel, mInfo);
-          bModel.upstreamModelCounts.set(
-            formattedResp,
-            (bModel.upstreamModelCounts.get(formattedResp) || 0) + 1
-          );
-        }
-        const itemModelKey = String(item.modelKey || mInfo?.rawModel || '').trim();
-        if (itemModelKey && itemModelKey !== 'unknown') {
-          bModel.modelKeyCounts.set(
-            itemModelKey,
-            (bModel.modelKeyCounts.get(itemModelKey) || 0) + 1
-          );
-        }
-        bModel.calls += 1;
-        bModel.inputTokens += item.inputTokens || 0;
-        bModel.cacheReadTokens += item.cacheReadTokens || 0;
-        bModel.outputTokens += item.outputTokens || 0;
-        bModel.thinkingTokens += item.thinkingTokens || 0;
-        bModel.responseTokens += item.responseTokens || 0;
-        bModel.totalTokens += item.tokens;
-        bModel.costUsd += item.costUsd;
-        bModel.unpricedCalls += item.unpricedCalls || 0;
-      }
+      previousBucketIndex = findTrendBucketIndex(trendSeries, item.tMs, previousBucketIndex);
+      accumulateTrendBucketItem(trendSeries[previousBucketIndex], item);
     }
-    for (const b of trendSeries) {
-      b.costUsd = +b.costUsd.toFixed(4);
-      if (b.perModelStats) {
-        b.models = Array.from(b.perModelStats.values())
-          .sort((a, c) => c.totalTokens - a.totalTokens || c.calls - a.calls)
-          .map(({ shortNameCounts, upstreamModelCounts, modelKeyCounts, fallbackModelId, ...m }) => {
-            const primaryShortName = resolvePrimaryShortName(shortNameCounts, m.shortName);
-            const sortedUpstream = Array.from(upstreamModelCounts.entries())
-              .sort((a, c) => c[1] - a[1])
-              .map(([name]) => name);
-            const sortedModelKeys = Array.from((modelKeyCounts || new Map()).entries())
-              .sort((a, c) => c[1] - a[1])
-              .map(([key]) => key);
-            const primaryUpstream =
-              sortedUpstream.length > 0
-                ? sortedUpstream[0]
-                : fallbackModelId || primaryShortName || m.label;
-            return {
-              ...m,
-              shortName: primaryShortName,
-              upstreamName: primaryUpstream,
-              upstreamModels: sortedUpstream,
-              ...(sortedModelKeys.length > 0
-                ? { modelKey: sortedModelKeys[0], modelKeys: sortedModelKeys }
-                : {}),
-              costUsd: +m.costUsd.toFixed(6),
-            };
-          });
-        delete b.perModelStats;
-      }
-    }
+    finalizeUsageTrendSeries(trendSeries);
   }
 
   return { trend, trendStartMs, trendEndMs, trendSeries };
