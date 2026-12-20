@@ -2,7 +2,7 @@
  * @fileoverview Consumption range helpers, model projections and shared color preparation.
  */
 
-import { buildDeterministicModelColorMap, mergeModelsByDisplayName } from '../../domain/modelPresentation.js';
+import { buildDeterministicModelColorMap, getCanonicalModelColorSeed, mergeModelsByDisplayName } from '../../domain/modelPresentation.js';
 import { formatPctNumber, formatUsd } from '../../core/formatters.js';
 import {
   buildModelDisplaySettingsSig,
@@ -116,6 +116,7 @@ export function createConsumptionViewModel() {
   let cachedMonthlyDisplayKey = '';
   let cachedMonthsMergedModels = null;
   let cachedAllMonthMergedModels = null;
+  let cachedTrend = null;
 
 
   function prepare(slice, cons, modelsSortBy, localeSig, activeModules = null) {
@@ -243,15 +244,21 @@ export function createConsumptionViewModel() {
     }
 
     const rawTrendSeries = needTrend ? cons.trendSeries || [] : [];
-    const allTrendMergedModels = [];
-    const trendMergedByIdx = rawTrendSeries.map((slot) => {
-      if (!Array.isArray(slot?.models) || slot.models.length === 0) return null;
-      const merged = mergeAndSortBucketModels(slot.models);
-      for (const m of merged) {
-        allTrendMergedModels.push(m);
-      }
-      return merged;
-    });
+    const trendKey = JSON.stringify([localeSig, monthlyDisplayKey]);
+    if (cachedTrend?.series !== rawTrendSeries || cachedTrend.key !== trendKey ||
+        cachedTrend.trendMergedByIdx.length !== rawTrendSeries.length) {
+      const trendSeeds = new Set();
+      const trendMergedByIdx = rawTrendSeries.map((slot) => {
+        if (!Array.isArray(slot?.models) || slot.models.length === 0) return null;
+        const merged = mergeAndSortBucketModels(slot.models);
+        for (const m of merged) {
+          trendSeeds.add(getCanonicalModelColorSeed(m));
+        }
+        return merged;
+      });
+      cachedTrend = { series: rawTrendSeries, key: trendKey, allTrendMergedModels: [...trendSeeds], trendMergedByIdx };
+    }
+    const { allTrendMergedModels, trendMergedByIdx } = cachedTrend;
 
     const modelColorMap = buildDeterministicModelColorMap([
       ...models,

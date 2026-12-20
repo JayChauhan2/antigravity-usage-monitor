@@ -377,7 +377,7 @@ export function createWindowOverlayPass({
           readAssetFn('styles.css'),
           readAssetFn('app.js'),
         ]);
-        cachedAssets = { stylesCss, appJs };
+        cachedAssets = { stylesCss, appJs, stylesJson: JSON.stringify({ stylesCss }).slice(1, -1) };
       }
 
       let initialTelemetry = null;
@@ -403,7 +403,7 @@ export function createWindowOverlayPass({
         // 预取首帧遥测异常不阻塞注入本身
       }
 
-      const bridgeConfigJson = JSON.stringify({
+      const bridgeOptions = JSON.stringify({
         port,
         token,
         bundleVersion,
@@ -417,9 +417,9 @@ export function createWindowOverlayPass({
         endpointLabel: targetEndpointLabel,
         [WINDOW_BRIDGE_ROUTE_KEY]: ideRouteId || '',
         isIdeChatFrame: Boolean(isIdeChatFrame),
-        stylesCss: cachedAssets.stylesCss,
-        initialTelemetry,
       });
+      const css = cachedAssets.stylesJson ? `,${cachedAssets.stylesJson}` : '';
+      const bridgeConfigJson = `${bridgeOptions.slice(0, -1)}${css},"initialTelemetry":${JSON.stringify(initialTelemetry)}}`;
       const injectionScript = buildOverlayInjectionExpression(isIdeChatFrame, bridgeConfigJson, cachedAssets);
       let evalRes;
       try {

@@ -509,6 +509,10 @@
       "wave": 11,
       "loader": "vm"
     },
+    "backend/telemetry/prefix.mjs": {
+      "wave": 11,
+      "loader": "vm"
+    },
     "backend/telemetry/steps.mjs": {
       "wave": 11,
       "loader": "vm"
@@ -554,6 +558,10 @@
       "loader": "vm"
     },
     "backend/api/settings.mjs": {
+      "wave": 12,
+      "loader": "vm"
+    },
+    "backend/api/display-lists.mjs": {
       "wave": 12,
       "loader": "vm"
     },
@@ -915,6 +923,7 @@
     "backend/accounts/login.mjs",
     "backend/accounts/vault-store.mjs",
     "backend/accounts/actions.mjs",
+    "backend/telemetry/prefix.mjs",
     "backend/telemetry/steps.mjs",
     "backend/telemetry/agents.mjs",
     "backend/telemetry/views.mjs",
@@ -922,6 +931,7 @@
     "backend/telemetry/service.mjs",
     "backend/updater/staged-apply.mjs",
     "backend/updater/plugin-updater.mjs",
+    "backend/api/display-lists.mjs",
     "backend/api/telemetry.mjs",
     "backend/api/accounts.mjs",
     "backend/api/settings.mjs",

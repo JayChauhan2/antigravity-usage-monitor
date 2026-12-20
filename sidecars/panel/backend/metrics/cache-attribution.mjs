@@ -408,12 +408,12 @@ export function diagnoseStepCacheMiss({
  *
  * @param {object|null} [cacheTtlSettings=null]
  */
-export function createCacheAttributionTracker(cacheTtlSettings = null) {
-  let prevStep = null;
-  let prevModelInfo = null;
-  let prevStaticBreakdown = null;
-  let sawCompactionSincePrev = false;
-  let lastPositivePromptTokens = 0;
+export function createCacheAttributionTracker(cacheTtlSettings = null, checkpoint = null) {
+  let prevStep = checkpoint?.prevStep ?? null;
+  let prevModelInfo = checkpoint?.prevModelInfo ?? null;
+  let prevStaticBreakdown = checkpoint?.prevStaticBreakdown ?? null;
+  let sawCompactionSincePrev = checkpoint?.sawCompactionSincePrev ?? false;
+  let lastPositivePromptTokens = checkpoint?.lastPositivePromptTokens ?? 0;
 
   function updateStateAfterStep(step, mInfo) {
     if (
@@ -442,6 +442,9 @@ export function createCacheAttributionTracker(cacheTtlSettings = null) {
   }
 
   return {
+    checkpoint() {
+      return { prevStep, prevModelInfo, prevStaticBreakdown, sawCompactionSincePrev, lastPositivePromptTokens };
+    },
     advanceWithoutDiagnosis(step, mInfo = null) {
       if (!step || typeof step !== 'object' || step.isFailedAttemptStep || step.isImageGenStep) {
         return;

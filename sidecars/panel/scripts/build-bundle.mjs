@@ -661,6 +661,7 @@ export const jsOrder = [
   'src/domain/modelPresentation.js',
   'src/domain/agentPresentation.js',
   'src/domain/stepDiagnostics.js',
+  'src/domain/telemetrySelectors.js',
   'src/core/browserIO.js',
   'src/core/stepInspector.js',
   'src/core/settingsBackup.js',
@@ -686,7 +687,6 @@ export const jsOrder = [
   'src/store/settingsTransactions.js',
   'src/store/telemetryCache.js',
   'src/store/telemetryReconcile.js',
-  'src/domain/telemetrySelectors.js',
   'src/store/telemetryPolling.js',
   'src/store/telemetryActions.js',
   'src/store/settingsActions.js',
@@ -801,6 +801,36 @@ export const jsOrder = [
   'src/main.js',
 ];
 
+// Preserve the original JS string literals (including escapes) and enumeration order.
+// Only pack flat string dictionaries. All other module syntax follows the normal path.
+function packLocale(source, orders) {
+  const match = /^const (I18N_MESSAGES_\w+)\s*=\s*Object\.freeze\(\{([\s\S]*)\}\);?$/.exec(source);
+  if (!match) return source;
+  const [, name, body] = match;
+  const entry = /\s*(['"])([\w.-]+)\1\s*:\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*(?:,|$)/y;
+  const keys = [], values = [];
+  while (entry.lastIndex < body.length) {
+    const start = entry.lastIndex;
+    const pair = entry.exec(body);
+    if (!pair) {
+      if (body.slice(start).trim()) return source;
+      break;
+    }
+    if (pair[2] === '__proto__') return source;
+    keys.push(pair[2]);
+    values.push(pair[3]);
+  }
+  if (!keys.length) return source;
+  const order = keys.join('|');
+  if (!orders.has(order)) {
+    orders.set(order, `bundleLocaleKeys${orders.size}`);
+  }
+  return `const values = [${values.join(',')}];
+const messages = {};
+for (let i = 0; i < values.length; i++) messages[${orders.get(order)}[i]] = values[i];
+const ${name} = Object.freeze(messages);`;
+}
+
 export function generateBundle(panelDir = PANEL_DIR, { version = Date.now() } = {}) {
 
   const cssBundle =
@@ -817,6 +847,7 @@ export function generateBundle(panelDir = PANEL_DIR, { version = Date.now() } = 
 
   const bundledPaths = new Set();
   const outerExportedSymbols = new Set();
+  const localeOrders = new Map();
   const innerModules = jsOrder
     .map((rel) => {
       const path = resolve(panelDir, rel);
@@ -871,8 +902,9 @@ export function generateBundle(panelDir = PANEL_DIR, { version = Date.now() } = 
       const aliasLines = [...moduleImportAliases.entries()].map(
         ([localName, importedName]) => `const ${localName} = ${importedName};`
       );
+      const source = rel.startsWith('src/i18n/') ? packLocale(stripped.trim(), localeOrders) : stripped.trim();
       const bodyWithAliases =
-        aliasLines.length > 0 ? `${aliasLines.join('\n')}\n${stripped.trim()}` : stripped.trim();
+        aliasLines.length > 0 ? `${aliasLines.join('\n')}\n${source}` : source;
       const outerDestructure = exportEntries.map(([exported]) => exported).join(', ');
       const innerReturnFields = exportEntries
         .map(([exported, local]) => (exported === local ? exported : `${exported}: ${local}`))
@@ -885,7 +917,17 @@ export function generateBundle(panelDir = PANEL_DIR, { version = Date.now() } = 
     })
     .join('\n\n');
 
-  const jsBundle = `(() => {\n'use strict';\n\n${innerModules}\n})();\n`;
+  const baseIndex = new Map();
+  const localeKeys = [...localeOrders].map(([order, name], i) => {
+    const keys = order.split('|');
+    if (i === 0) keys.forEach((key, index) => baseIndex.set(key, index));
+    else if (keys.every(key => baseIndex.has(key))) {
+      const indices = keys.map(key => baseIndex.get(key));
+      return `const ${name} = [${indices.join(',')}].map(i => bundleLocaleKeys0[i]);`;
+    }
+    return `const ${name} = ${JSON.stringify(order)}.split('|');`;
+  }).join('\n');
+  const jsBundle = `(() => {\n'use strict';\n${localeKeys}\n\n${innerModules}\n})();\n`;
   new Script(jsBundle, { filename: 'app.js' });
 
   const ver = version;

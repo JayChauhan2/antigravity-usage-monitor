@@ -1412,6 +1412,7 @@ export function mountWindowOverlay() {
       theme.start();
       if (document.body) {
         hostDomObserver = new MutationObserver((records) => {
+          if (hostDomRafId || hostDomMicrotaskPending) return;
           if (
             Array.isArray(records) &&
             records.length > 0 &&

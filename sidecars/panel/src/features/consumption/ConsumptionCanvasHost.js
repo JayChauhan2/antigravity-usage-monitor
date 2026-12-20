@@ -484,6 +484,7 @@ export function createConsumptionCanvasHost({
   heatmapModeSwitch.el.classList.add('cons-hm-mode-switch');
   patchAttr(heatmapModeSwitch.el, 'hidden', true);
 
+  let cachedTrend = null;
   const trendChart = createTrendAreaChart({
     previewEditable: isEditable,
     onSelectSlot: (slot) => {
@@ -1570,15 +1571,20 @@ export function createConsumptionCanvasHost({
           maxMain: 5,
           minSharePct: 1.5,
         });
-      const enrichedTrendSeries = rawTrendSeries.map((slot, idx) => {
-        const mergedSlotModels = trendMergedByIdx[idx];
-        if (!mergedSlotModels || mergedSlotModels.length === 0) return slot;
-        return {
-          ...slot,
-          mergedModels: mergedSlotModels,
-          modelSegments: buildTrendModelSegments(mergedSlotModels),
-        };
-      });
+      const palette = JSON.stringify([...modelColorMap]);
+      if (cachedTrend?.models !== trendMergedByIdx || cachedTrend.palette !== palette) {
+        const enrichedTrendSeries = rawTrendSeries.map((slot, idx) => {
+          const mergedSlotModels = trendMergedByIdx[idx];
+          if (!mergedSlotModels || mergedSlotModels.length === 0) return slot;
+          return {
+            ...slot,
+            mergedModels: mergedSlotModels,
+            modelSegments: buildTrendModelSegments(mergedSlotModels),
+          };
+        });
+        cachedTrend = { models: trendMergedByIdx, palette, enrichedTrendSeries };
+      }
+      const { enrichedTrendSeries } = cachedTrend;
       trendChart.update(enrichedTrendSeries, {
         heatmapMode: heatmapViewMode,
         buildModelSegments: buildTrendModelSegments,

@@ -5,12 +5,14 @@
 import { FONT_SCALE_FACTORS, normalizeClientFontScale } from '../../core/appearance.js';
 import { getElementContentWidth, getVisualTransformScale } from '../../core/geometry.js';
 import { patchClasses } from '../../core/domPatch.js';
+import { findStepInsertion } from '../../domain/telemetrySelectors.js';
 import { hasStepSafetyReview } from '../../domain/stepDiagnostics.js';
-import { formatMetric, formatTokens, formatUsd } from '../../core/formatters.js';
+import { formatMetric, formatTokens, formatUsd, getEffectiveTokenUnitSig } from '../../core/formatters.js';
+import { getEffectiveLocale } from '../../i18n/index.js';
 import { resolveModelDisplayInfo } from '../../domain/modelPresentation.js';
 import { STEP_COLUMN_REGISTRY, isCompactionStepItem } from '../../registries/stepColumnRegistry.js';
 import { formatAgentBadgeText, getAgentBadgeClass } from '../../domain/agentPresentation.js';
-import { parseStepTokenComboSegments } from '../../../shared/settings-normalization.mjs';
+import { buildModelDisplaySettingsSig, parseStepTokenComboSegments } from '../../../shared/settings-normalization.mjs';
 
 function estProportionalTextWidth(text) {
   const s = String(text || '');
@@ -89,7 +91,40 @@ function resolveBadgeTextForStep(st) {
   });
 }
 
-export function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
+const probesBySteps = new WeakMap();
+
+export function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx, previous = null, insertion = undefined) {
+  const locale = getEffectiveLocale();
+  const key = JSON.stringify([locale, getEffectiveTokenUnitSig(locale), [...wantedSet],
+    Boolean(cellCtx?.showAgentBadge), cellCtx?.showStepSafetyReview === true, cellCtx?.stepTokenComboFormat,
+    buildModelDisplaySettingsSig(cellCtx?.displaySettings)]);
+  let probe = probesBySteps.get(tableSteps);
+  if (!probe || probe.key !== key || probe.length !== tableSteps.length) {
+    let source = tableSteps;
+    const old = probesBySteps.get(previous);
+    if (old && old.key === key && old.length === previous.length && old.candidates) {
+      const added = insertion === undefined ? findStepInsertion(tableSteps, previous) : insertion;
+      if (added) {
+        const extra = tableSteps.slice(added.offset, added.offset + added.count);
+        source = added.offset ? old.candidates.concat(extra) : extra.concat(old.candidates);
+      }
+    }
+    probe = selectColumnProbes(source, wantedSet, cellCtx);
+    probe.key = key;
+    probe.length = tableSteps.length;
+    probesBySteps.set(tableSteps, probe);
+  }
+  // Re-evaluate the small set of cell signatures even when only stage rules or colors changed.
+  const { colSteps, badgeText, badgeClass, hasBoldFirstCol } = probe;
+  const sigParts = colKeys.map(colKey => {
+    const st = colSteps[colKey] || tableSteps[0] || {};
+    return `${colKey}=${STEP_COLUMN_REGISTRY[colKey].sigPart(st, cellCtx)}`;
+  });
+  return { colSteps, badgeText, badgeClass, hasBoldFirstCol,
+    sig: `sizer:${badgeText}:${hasBoldFirstCol ? 1 : 0}:${sigParts.join('|')}` };
+}
+
+function selectColumnProbes(tableSteps, wantedSet, cellCtx) {
   const firstStep = tableSteps[0] || {};
   const colSteps = {};
   const needStep = wantedSet.has('step');
@@ -144,6 +179,8 @@ export function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
   let bestBadgeWidth = -1;
   let bestBadgeClass = '';
   let hasBoldFirstCol = false;
+  let boldStep = null;
+  let badgeStep = null;
   const badgeCandidates = cellCtx?.showAgentBadge ? new Set() : null;
 
   for (let i = 0; i < tableSteps.length; i++) {
@@ -158,6 +195,7 @@ export function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
           (st?.safetyReview?.tier === 'heavy' || Number(st?.safetyReview?.heavyCalls) > 0)))
     ) {
       hasBoldFirstCol = true;
+      boldStep = st;
     }
 
     if (badgeCandidates) {
@@ -168,6 +206,7 @@ export function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
         const bw = estProportionalTextWidth(text);
         if (bw > bestBadgeWidth) {
           bestBadgeWidth = bw;
+          badgeStep = st;
           bestBadgeText = text;
           bestBadgeClass = getAgentBadgeClass(st.agentIndex || 0, !st.isSubagent);
         }
@@ -371,17 +410,13 @@ export function buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx) {
   if (needCachePct) colSteps.cache = bestCachePctObj;
   if (needCost) colSteps.cost = bestCostObj;
 
-  const sigParts = colKeys.map((colKey) => {
-    const st = colSteps[colKey] || firstStep;
-    return `${colKey}=${STEP_COLUMN_REGISTRY[colKey].sigPart(st, cellCtx)}`;
-  });
-  return {
-    colSteps,
-    badgeText: bestBadgeText,
-    badgeClass: bestBadgeClass,
-    hasBoldFirstCol,
-    sig: `sizer:${bestBadgeText}:${hasBoldFirstCol ? 1 : 0}:${sigParts.join('|')}`,
-  };
+  // Keep raw winners (including the first row for each model). Replaying them in source
+  // order preserves strict-greater ties and lets a new leading row override a model label.
+  const winners = new Set([firstStep, boldStep, badgeStep, maxTpsObj, maxStreamTpsObj,
+    ...Object.values(colSteps), ...(modelCandidates?.values() || [])]);
+  const candidates = winners.size <= 128 && tableSteps[0]
+    ? tableSteps.filter(st => winners.delete(st)) : null;
+  return { colSteps, badgeText: bestBadgeText, badgeClass: bestBadgeClass, hasBoldFirstCol, candidates };
 }
 
 export function createStepColumnSizer({ tableEl, theadRow, paneEl, getDataset, getFontScale }) {

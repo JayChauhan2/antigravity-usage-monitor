@@ -509,6 +509,47 @@ test('Chinese packs translate joined and split token totals and quota percentage
   assert.deepEqual(rows.map((row) => row.map((node) => node.nodeValue)), cases.map(({ parts }) => parts));
 });
 
+test('runtime translator coalesces nested mutations and limits attribute-only work to the target', (t) => {
+  const { win, doc, body, MockElement, MockText, observers } = createMockDom();
+  const prevWindow = globalThis.window, prevDocument = globalThis.document;
+  const frames = [];
+  win.requestAnimationFrame = callback => frames.push(callback);
+  globalThis.window = win;
+  globalThis.document = doc;
+  t.after(() => {
+    win[HOST_I18N_GLOBAL_KEY]?.dispose();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+  });
+  applyHostI18nInPage({ revision: 'batch', exact: { Settings: '设置', Open: '打开' }, patterns: [] },
+    'batch', HOST_I18N_GLOBAL_KEY);
+  const state = win[HOST_I18N_GLOBAL_KEY];
+  const parent = body.appendChild(new MockElement('div'));
+  const child = parent.appendChild(new MockElement('span', { attrs: { title: 'Settings' } }));
+  const label = child.appendChild(new MockText(' Settings '));
+  let visits = 0;
+  const apply = state.applyElementAttrs;
+  state.applyElementAttrs = (...args) => { visits++; return apply(...args); };
+  observers[0].trigger([{ type: 'childList', target: parent, addedNodes: [child] }]);
+  observers[0].trigger([{ type: 'childList', target: body, addedNodes: [parent] },
+    { type: 'characterData', target: label }, { type: 'attributes', target: child, attributeName: 'title' }]);
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(visits, 2);
+  assert.equal(label.nodeValue, ' 设置 ');
+  assert.equal(child.getAttribute('title'), '设置');
+  observers[0].trigger([{ type: 'attributes', target: child, attributeName: 'title' }]);
+  assert.equal(frames.length, 0);
+  parent.setAttribute('title', 'Open');
+  observers[0].trigger([{ type: 'attributes', target: parent, attributeName: 'title' }]);
+  frames.shift()();
+  assert.equal(visits, 3);
+  assert.equal(parent.getAttribute('title'), '打开');
+  state.dispose();
+  assert.equal(label.nodeValue, ' Settings ');
+  assert.equal(parent.getAttribute('title'), 'Open');
+});
+
 test('Issue #77: runtime translator handles NodeList mutations for dynamic UI and adjacent text', (t) => {
   const { win, doc, body, MockElement, MockText, observers } = createMockDom();
   const prevWindow = globalThis.window;

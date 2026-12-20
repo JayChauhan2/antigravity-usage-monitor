@@ -382,11 +382,11 @@ function tslUnpackAccountingTuple(t, internFn = (v) => v || '') {
     speedSampleEligible: Boolean(flags & TSL_FLAG_SPEED_ELIGIBLE),
     hasVisibleText: Boolean(flags & TSL_FLAG_VISIBLE_TEXT),
     hasToolCalls: Boolean(flags & TSL_FLAG_TOOL_CALLS),
-    modelKey: internFn(t[3] || ''),
-    responseModel: internFn(t[4] || ''),
-    apiProvider: internFn(t[5] || ''),
-    modelDisplayName: internFn(t[6] || ''),
-    modelSource: internFn(t[7] || ''),
+    modelKey: t[3] ? internFn(t[3]) : '',
+    responseModel: t[4] ? internFn(t[4]) : '',
+    apiProvider: t[5] ? internFn(t[5]) : '',
+    modelDisplayName: t[6] ? internFn(t[6]) : '',
+    modelSource: t[7] ? internFn(t[7]) : '',
     modelIdentityVersion: t[8] ?? null,
     inputTokens: Number(t[9] || 0),
     cacheReadTokens: Number(t[10] || 0),
@@ -433,6 +433,9 @@ export function mergeStepFromStorage(accountingOrSlim, detailObj, internFn) {
     const base = Array.isArray(accountingOrSlim)
       ? tslUnpackAccountingTuple(accountingOrSlim, internFn)
       : accountingOrSlim;
+    if (Array.isArray(accountingOrSlim) && !Object.hasOwn(detailObj, '__proto__')) {
+      return Object.assign(base, detailObj);
+    }
     return { ...base, ...detailObj };
   }
   return Array.isArray(accountingOrSlim)

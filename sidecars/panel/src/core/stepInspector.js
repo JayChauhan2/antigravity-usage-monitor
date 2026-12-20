@@ -15,6 +15,9 @@ import {
 } from '../domain/stepDiagnostics.js';
 import { formatCompactDateTime, formatMetric, formatPctNumber, formatSpeedMetric, formatTokensPrecise, formatUsd } from './formatters.js';
 import { resolveModelDisplayInfo } from '../domain/modelPresentation.js';
+import { findStepInsertion } from '../domain/telemetrySelectors.js';
+import { buildModelDisplaySettingsSig } from '../../shared/settings-normalization.mjs';
+import { getEffectiveLocale } from '../i18n/index.js';
 
 export const STEP_LOW_CACHE_MIN_PROMPT_TOKENS = 2000;
 export const STEP_LOW_CACHE_MAX_PCT = 50;
@@ -77,15 +80,8 @@ export function isCacheAnomalyStep(st) {
 const chipCountsMemo = new WeakMap();
 let lastFilterMemo = null;
 
-function buildInspectorSettingsSig(displaySettings) {
-  if (!displaySettings || typeof displaySettings !== 'object') return '';
-  const rules = displaySettings.metricStageRules;
-  const rulesSig = rules ? JSON.stringify(rules) : '';
-  return [
-    displaySettings.modelDisplayMode || '',
-    displaySettings.showUpstreamModel ? 1 : 0,
-    rulesSig,
-  ].join('|');
+function buildInspectorSettingsSig(settings) {
+  return JSON.stringify([getEffectiveLocale(), buildModelDisplaySettingsSig(settings), settings?.metricStageRules]);
 }
 
 export function computeStepQuickChipCounts(steps, displaySettings = null) {
@@ -148,20 +144,18 @@ export function filterStepsBySearchAndChip(
 
   const normalizedQuery = rawTerms.join(' ');
   const settingsSig = buildInspectorSettingsSig(displaySettings);
-  if (
-    lastFilterMemo &&
-    lastFilterMemo.steps === steps &&
-    lastFilterMemo.len === steps.length &&
+  const previous = lastFilterMemo &&
+    lastFilterMemo.len === lastFilterMemo.steps.length &&
     lastFilterMemo.query === normalizedQuery &&
     lastFilterMemo.chip === chip &&
     lastFilterMemo.kind === kind &&
-    lastFilterMemo.settingsSig === settingsSig
-  ) {
-    return lastFilterMemo.out;
-  }
+    lastFilterMemo.settingsSig === settingsSig ? lastFilterMemo : null;
+  if (previous?.steps === steps) return previous.out;
 
-  const out = [];
-  for (let i = 0; i < steps.length; i += 1) {
+  const added = findStepInsertion(steps, previous?.steps);
+  const end = added ? added.offset + added.count : steps.length;
+  let out = [];
+  for (let i = added?.offset || 0; i < end; i += 1) {
     const st = steps[i];
     if (!st) continue;
 
@@ -232,6 +226,10 @@ export function filterStepsBySearchAndChip(
     }
 
     out.push(st);
+  }
+  if (added) {
+    if (!out.length) out = previous.out;
+    else out = added.offset ? previous.out.concat(out) : out.concat(previous.out);
   }
   lastFilterMemo = {
     steps,

@@ -238,6 +238,53 @@ test('extractConversationSearchDoc deduplicates prompts and enforces strict 16 K
   assert.equal(doc.promptsText.includes('NEVER_INDEX_THIS_DUMP'), false);
 });
 
+test('Wave 3 interactive search limits synchronous work, drains between requests and cancels on close', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'um-fts-timer-'));
+  const sqliteFilePath = join(dir, 'trajectory_store.sqlite');
+  const opts = { sqliteFilePath, enableSqlite: true, registerExitHook: false, brainDirs: [] };
+  const writer = createTrajectoryCacheStore(opts);
+  for (let i = 0; i < 24; i++) writer.setCachedTrajectory('session' + i, { title: 'needle ' + i, steps: [makeStep(i)] });
+  writer.flushTrajectoryCacheNow();
+  writer.closeSqliteConnection();
+  const db = new DatabaseSync(sqliteFilePath);
+  const store = createTrajectoryCacheStore(opts);
+  t.after(() => {
+    store.closeSqliteConnection();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  db.exec('DELETE FROM session_search_docs');
+  const count = () => db.prepare('SELECT count(*) AS n FROM session_search_docs').get().n;
+  const jobs = new Set();
+  t.mock.method(globalThis, 'setTimeout', fn => {
+    const timer = { run: () => { jobs.delete(timer); fn(); }, unref() {} };
+    jobs.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => jobs.delete(timer));
+  const search = () => store.searchSessions({ query: 'needle' });
+  store.searchSessions({ query: 'needle', readOnly: true });
+  assert.equal(jobs.size, 0);
+  assert.equal(count(), 0);
+  const first = search();
+  assert.ok(first.backfill.indexed >= 1 && first.backfill.indexed <= 8);
+  assert.equal(first.backfill.remaining, 24 - count());
+  assert.equal(jobs.size, 1);
+  const n = count();
+  [...jobs][0].run();
+  assert.ok(count() > n && count() <= n + 8);
+  assert.equal(jobs.size, 1);
+  store.closeSqliteConnection();
+  assert.equal(jobs.size, 0);
+  search();
+  for (let i = 0; jobs.size && i < 24; i++) [...jobs][0].run();
+  assert.equal(count(), 24);
+  assert.equal(jobs.size, 0);
+  assert.equal(search().total, 24);
+  db.exec('DELETE FROM session_search_docs');
+  assert.deepEqual(tslBackfillSearchIndexInDb(db, { budgetMs: 0, brainDirs: [] }), { indexed: 1, remaining: 23 });
+});
+
 test('bounded incremental backfill indexes pre-existing ledger rows without stalling and skips already-redacted rows', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'um-fts-backfill-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -694,8 +741,17 @@ test('SessionManagerCard integrates debounced FTS5 prompt/artifact hits into the
   assert.equal(card.refs.ftsToggleBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(searchCalls.length, 3);
   pendingResolvers[2]({
+    ok: true, query: '配额状态机', total: 0, results: [], backfill: { indexed: 1, remaining: 2 },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(card.refs.listEl.querySelector('.smgr-empty')?.textContent || '', /正在检索提问正文和产物/);
+  await new Promise((r) => setTimeout(r, 440));
+  assert.equal(searchCalls.length, 4);
+  assert.deepEqual(searchCalls[3], searchCalls[2]);
+  pendingResolvers[3]({
     ok: true,
     query: '配额状态机',
+    backfill: { indexed: 0, remaining: 0 },
     total: 1,
     results: [
       {

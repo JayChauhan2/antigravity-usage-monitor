@@ -18,6 +18,11 @@ import { STEP_COLUMN_REGISTRY } from '../src/registries/stepColumnRegistry.js';
 import { StepTableWidget } from '../src/components/widgets/StepTableWidget.js';
 import { createModelFitChart } from '../src/components/charts/ModelFitChart.js';
 import { createSessionLineChart } from '../src/components/charts/SessionLineChart.js';
+import { createTrendAreaChart } from '../src/components/charts/TrendAreaChart.js';
+import { buildColumnSizerSpec } from '../src/features/steps/stepColumnSizing.js';
+import { createStepViewSelector, mergeSelectedAgentUnits } from '../src/features/steps/stepsViewModel.js';
+import { filterStepsBySearchAndChip } from '../src/core/stepInspector.js';
+import { createConsumptionViewModel } from '../src/features/consumption/consumptionViewModel.js';
 import { StepsDetailView } from '../src/views/StepsDetailView.js';
 import { telemetryStore } from '../src/store/telemetryState.js';
 import { uiStore } from '../src/store/uiStore.js';
@@ -486,6 +491,101 @@ test('formatSpeedMetric drops decimals at >= 100 tok/s and STEP_COLUMN_REGISTRY.
   } finally {
     env.restore();
   }
+});
+
+test('step selectors reuse stable rows and size both append directions exactly like a cold pass', () => {
+  const select = createStepViewSelector();
+  const rows = Array.from({ length: 300 }, (_, i) => Object.freeze({
+    stepIndex: i, createdAtMs: 1000 + i, agentIndex: i % 3, modelLabel: i % 2 ? 'Beta' : 'Alpha',
+    isSubagent: !!(i % 3), costUsd: i / 1000, ttftSec: i / 7, totalDurationSec: i / 5,
+    inputTokens: i * 351, outputTokens: 9 * i, cacheReadTokens: 101 * i,
+    tokPerSec: 3 + i, streamTokPerSec: 400 - i, cacheHitPct: i % 91,
+    anomaly: i === 40 ? { count: 1, kinds: { retry: 1 } } : null,
+  }));
+  const units = [{ recentSteps: rows.slice(0, 80) }, { recentSteps: rows.slice(80) }];
+  const merged = select.merge(units);
+  const changed = [{ ...units[0], cacheMissSummary: { totalCount: 2 } }, units[1]];
+  assert.equal(select.merge(changed).steps, merged.steps);
+  assert.deepEqual(select.merge(changed), mergeSelectedAgentUnits(changed));
+  assert.notEqual(select.merge(changed.reverse()).steps, merged.steps);
+  assert.equal(select.fallbackModels(rows), select.fallbackModels(rows));
+  const alpha = select.filter(rows, ['Alpha']);
+  assert.equal(select.filter(rows, ['Alpha']), alpha);
+  const extra = { ...rows[1], stepIndex: 300, modelLabel: 'Beta', ttftSec: 123456,
+    isSubagent: true, agentOrdinal: 1234, anomaly: { count: 3, kinds: { retry: 3 } } };
+  assert.equal(select.filter([extra, ...rows], ['Alpha']), alpha);
+  assert.deepEqual(select.filter([...rows, extra], ['Beta']), [...rows.filter(r => r.modelLabel === 'Beta'), extra]);
+  const opts = { query: 'beta', quickChip: 'anomaly' };
+  assert.deepEqual(filterStepsBySearchAndChip(rows, opts), []);
+  assert.deepEqual(filterStepsBySearchAndChip([extra, ...rows], opts), [extra]);
+  assert.deepEqual(filterStepsBySearchAndChip([rows[1], ...rows], opts), []);
+
+  const cols = Object.keys(STEP_COLUMN_REGISTRY);
+  const size = (steps, prev, showAgentBadge = true) => buildColumnSizerSpec(steps, cols,
+    new Set(cols), { showAgentBadge, displaySettings: {}, showStepSafetyReview: true }, prev);
+  const cold = size(rows);
+  assert.equal(size(rows).colSteps, cold.colSteps);
+  assert.equal(cold.hasBoldFirstCol, true);
+  const appended = [...rows, extra];
+  const prepended = [{ ...extra, modelLabel: 'Very long model name' }, ...appended];
+  const edited = [...prepended];
+  edited[40] = { ...rows[40], inputTokens: 1e12 };
+  for (const [current, prev] of [[appended, rows], [prepended, appended], [edited, prepended]]) {
+    assert.deepEqual(size(current, prev), size([...current]));
+  }
+  assert.notEqual(size(rows, null, false).colSteps, cold.colSteps);
+  assert.deepEqual(size(rows, null, false), size([...rows], null, false));
+});
+
+test('line, fit and trend charts skip stable series reads and invalidate on metric, mode and data changes', (t) => {
+  const browser = installMockBrowser();
+  t.after(() => browser.restore());
+  let reads = 0;
+  const track = data => new Proxy(data, { get(target, key) {
+    if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+    return target[key];
+  } });
+  const steps = track(Array.from({ length: 720 }, (_, i) => ({
+    stepIndex: i, modelLabel: i % 2 ? 'A' : 'B', tokPerSec: 3 + i % 41, contextTokens: 500 + i,
+    inputTokens: i, outputTokens: 1, ttftSec: i % 7 + 1,
+  })));
+  const paths = chart => Array.from(chart.el.querySelectorAll('path'), el => el.getAttribute('d')).filter(Boolean);
+  for (const create of [createSessionLineChart, createModelFitChart]) {
+    const chart = create();
+    const oracle = create();
+    const opts = { steps, metric: 'tps', modelGroupKeys: ['A', 'B'], _skipMorph: true };
+    const result = chart.update(opts);
+    const geometry = paths(chart);
+    assert.ok(geometry.length);
+    reads = 0;
+    assert.deepEqual(chart.update({ ...opts, modelGroupKeys: ['A', 'B'] }), result);
+    assert.equal(reads, 0);
+    assert.deepEqual(paths(chart), geometry);
+    chart.update({ ...opts, metric: 'ttft' });
+    assert.ok(reads >= steps.length);
+    const changed = [...steps, { ...steps[0], stepIndex: 720, tokPerSec: 3000 }];
+    assert.deepEqual(chart.update({ ...opts, steps: changed }), oracle.update({ ...opts, steps: [...changed] }));
+    assert.deepEqual(paths(chart), paths(oracle));
+    chart.destroy();
+    oracle.destroy();
+  }
+  const slots = track(Array.from({ length: 120 }, (_, i) => ({
+    startMs: 1700000000000 + 86400000 * i, tokens: 10 * i, label: String(i), models: [],
+  })));
+  const vm = createConsumptionViewModel();
+  const prepare = series => vm.prepare({}, { trendSeries: series }, 'tokens', 'en-US').trendMergedByIdx;
+  assert.equal(prepare(slots), prepare(slots));
+  assert.notEqual(prepare(slots), prepare([...slots]));
+  const trend = createTrendAreaChart();
+  trend.update(slots, { forceLine: true });
+  const line = paths(trend);
+  reads = 0;
+  trend.update(slots, { forceLine: true });
+  assert.ok(reads < 5);
+  assert.deepEqual(paths(trend), line);
+  trend.update(slots, { heatmapMode: 'day' });
+  assert.ok(reads >= slots.length);
+  trend.destroy();
 });
 
 test('StepTableWidget tints entire anomaly rows with zero extra column width and reveals full diagnostic popover on row hover', () => {

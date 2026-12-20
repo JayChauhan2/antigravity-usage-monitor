@@ -4,6 +4,17 @@
 
 import { normalizeContextAgentMode } from "../../shared/settings-normalization.mjs";
 
+// 正序和倒序列表都可增量更新。只有旧行引用和顺序完全一致时才复用。
+export function findStepInsertion(rows, previous) {
+  const extra = rows.length - (previous?.length || 0);
+  if (!previous?.length || extra <= 0) return null;
+  const offset = rows[0] === previous[0] && rows[extra] !== previous[0] ? 0 : extra;
+  for (let i = 0; i < previous.length; i++) {
+    if (rows[i + offset] !== previous[i]) return null;
+  }
+  return { offset: offset ? 0 : previous.length, count: extra };
+}
+
 export function getDefaultCtxInspectorAgentId(settings) {
   return normalizeContextAgentMode(settings?.contextAgentMode) === 'auto' ? 'auto' : 'main';
 }

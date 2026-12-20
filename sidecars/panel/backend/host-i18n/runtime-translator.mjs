@@ -274,6 +274,7 @@ export function applyHostI18nInPage(
       numericFallbacks,
       fallbackPatterns,
       missCache: new Set(),
+      hitCache: new Map(),
     };
   }
 
@@ -305,7 +306,8 @@ export function applyHostI18nInPage(
     }
     if (trimmed.length <= 160 && matchers.missCache.has(trimmed)) return null;
 
-    let translatedCore = matchers.exactMap.get(trimmed);
+    const exact = matchers.exactMap.get(trimmed);
+    let translatedCore = exact ?? matchers.hitCache.get(trimmed);
     const hasLetter = translatedCore === undefined ? hasAsciiLetter(trimmed) : false;
     let lowerRef = { value: null };
 
@@ -353,6 +355,10 @@ export function applyHostI18nInPage(
       return null;
     }
 
+    if (hasLetter && trimmed.length <= 160) {
+      if (matchers.hitCache.size >= MAX_MISS_CACHE) matchers.hitCache.clear();
+      matchers.hitCache.set(trimmed, translatedCore);
+    }
     const startIdx = normalizedRaw.indexOf(trimmed);
     const leading = startIdx > 0 ? normalizedRaw.slice(0, startIdx) : '';
     const trailing =
@@ -476,10 +482,12 @@ export function applyHostI18nInPage(
         numericFallbacks: [],
         fallbackPatterns: [],
         missCache: new Set(),
+        hitCache: new Map(),
       },
       textRecords: new WeakMap(),
       attrRecords: new WeakMap(),
       pendingNodes: new Set(),
+      pendingAttrs: new Set(),
       pendingRuns: new Set(),
       fullRescanPending: false,
       frameHandle: null,
@@ -590,6 +598,7 @@ export function applyHostI18nInPage(
       },
       applyElementAttrs(el, selfVerifiedSafe = false) {
         if (!el || el.nodeType !== 1) return;
+        state.pendingAttrs.delete(el);
         if (!selfVerifiedSafe && isSkippedElement(el)) return;
         if (typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
         for (let i = 0; i < TRANSLATABLE_ATTRS.length; i += 1) {
@@ -716,12 +725,19 @@ export function applyHostI18nInPage(
         if (state.fullRescanPending) {
           state.fullRescanPending = false;
           state.pendingNodes.clear();
+          state.pendingAttrs.clear();
           state.pendingRuns.clear();
           const scanRoot = document.body || document.documentElement;
           if (scanRoot) state.pendingNodes.add(scanRoot);
         }
         const budgetRef = { remaining: FRAME_NODE_BUDGET };
-        const batch = Array.from(state.pendingNodes);
+        // 同一帧内父节点的遍历已覆盖子树，保留相邻文本的合并顺序。
+        const batch = [];
+        for (const node of state.pendingNodes) {
+          let parent = node.parentNode;
+          while (parent && !state.pendingNodes.has(parent)) parent = parent.parentNode;
+          if (!parent) batch.push(node);
+        }
         state.pendingNodes.clear();
         for (let i = 0; i < batch.length; i += 1) {
           if (budgetRef.remaining <= 0) {
@@ -745,7 +761,13 @@ export function applyHostI18nInPage(
             state.walkPendingRun(runBatch[i], budgetRef);
           }
         }
-        if (state.pendingNodes.size > 0 || state.pendingRuns.size > 0 || state.fullRescanPending) {
+        // 标题等属性变化不需要重新扫描整个子树。上面的遍历会移除已处理的元素。
+        for (const el of state.pendingAttrs) {
+          if (budgetRef.remaining <= 0) break;
+          budgetRef.remaining--;
+          state.applyElementAttrs(el);
+        }
+        if (state.pendingNodes.size || state.pendingRuns.size || state.pendingAttrs.size || state.fullRescanPending) {
           state.scheduleFlush();
         }
       },
@@ -753,11 +775,14 @@ export function applyHostI18nInPage(
         if (state.frameHandle) return;
         state.frameHandle = scheduleFrame(() => state.flushPending());
       },
-      enqueue(node) {
-        if (!node) return;
-        if (state.pendingNodes.size >= MAX_PENDING_NODES) {
+      enqueue(node, attrsOnly = false) {
+        if (!node || state.fullRescanPending || state.pendingNodes.has(node)) return;
+        if (state.pendingNodes.size + state.pendingAttrs.size >= MAX_PENDING_NODES) {
           state.fullRescanPending = true;
           state.pendingNodes.clear();
+          state.pendingAttrs.clear();
+        } else if (attrsOnly) {
+          state.pendingAttrs.add(node);
         } else {
           state.pendingNodes.add(node);
         }
@@ -767,6 +792,7 @@ export function applyHostI18nInPage(
         cancelFrame(state.frameHandle);
         state.frameHandle = null;
         state.pendingNodes.clear();
+        state.pendingAttrs.clear();
         state.pendingRuns.clear();
         state.fullRescanPending = false;
         const scanRoot = document.body || document.documentElement;
@@ -795,6 +821,7 @@ export function applyHostI18nInPage(
         }
         state.observer = null;
         state.pendingNodes.clear();
+        state.pendingAttrs.clear();
         state.pendingRuns.clear();
         state.fullRescanPending = false;
         restoreAllTracked(state);
@@ -805,6 +832,7 @@ export function applyHostI18nInPage(
         state.matchers.numericFallbacks.length = 0;
         state.matchers.fallbackPatterns.length = 0;
         state.matchers.missCache.clear();
+        state.matchers.hitCache.clear();
         if (window[globalKey] === state) {
           delete window[globalKey];
         }
@@ -814,6 +842,7 @@ export function applyHostI18nInPage(
     if (typeof window.MutationObserver === 'function') {
       state.observer = new window.MutationObserver((mutations) => {
         if (state.isMutating) return;
+        const checkedParents = new Set();
         for (let i = 0; i < mutations.length; i += 1) {
           const m = mutations[i];
           if (m.type === 'characterData') {
@@ -827,7 +856,14 @@ export function applyHostI18nInPage(
                 : m.target
             );
           } else if (m.type === 'attributes') {
-            state.enqueue(m.target);
+            const attr = m.attributeName;
+            if (attr && !SKIP_ATTRS.includes(attr)) {
+              const value = m.target.getAttribute(attr);
+              if (!value || state.attrRecords.get(m.target)?.get(attr)?.translated === value) continue;
+              state.enqueue(m.target, true);
+            } else {
+              state.enqueue(m.target);
+            }
           } else if (m.type === 'childList') {
             const added = m.addedNodes || [];
             let shouldCheckParent = m.removedNodes?.length > 0;
@@ -835,7 +871,8 @@ export function applyHostI18nInPage(
               shouldCheckParent = added[j]?.nodeType === 3;
             }
             let enqueuedParent = false;
-            if (m.target && shouldCheckParent) {
+            if (m.target && shouldCheckParent && !checkedParents.has(m.target)) {
+              checkedParents.add(m.target);
               const kids = m.target.childNodes || [];
               for (let c = 0; c < kids.length - 1; c += 1) {
                 if (kids[c]?.nodeType === 3 && kids[c + 1]?.nodeType === 3) {

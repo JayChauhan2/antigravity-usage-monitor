@@ -158,8 +158,10 @@ export function recordConsumptionSliceToCache(
     modelBreakdown: Array.isArray(modelBreakdown) ? modelBreakdown : [],
   });
 }
-export function hasAllPresetRangesCached(expectedRevision) {
-  for (const key of CONSUMPTION_PRESET_KEYS) {
+export function hasAllPresetRangesCached(expectedRevision, expectedKeys = CONSUMPTION_PRESET_KEYS) {
+  const keys = Array.isArray(expectedKeys) ? expectedKeys : CONSUMPTION_PRESET_KEYS;
+  if (keys.length === 0) return true;
+  for (const key of keys) {
     const entry = consumptionRangeCache.get(key);
     if (!entry) return false;
     if (expectedRevision > 0 && entry.revision !== expectedRevision) return false;

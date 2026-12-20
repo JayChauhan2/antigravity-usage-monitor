@@ -7,9 +7,9 @@ import {
   formatUpstreamModelId,
   isArgonModelIdentifier,
   isCarbonModelIdentifier,
-  sameStableDynamicModelMap,
 } from '../pricing/model-pricing.mjs';
 import { extractActiveContextTelemetry, findTrajectoryCacheEntry } from './steps.mjs';
+import { activeStepPrefix, sameTelemetryModelMap } from './prefix.mjs';
 import { extractLiveActivity } from '../metrics/activity.mjs';
 import { getNextMondayResetIso } from '../usage/calculation.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -548,26 +548,32 @@ export function buildWeeklyCapacityEstimate({
   };
 }
 
-export function enrichTopConversationTitles(topList, convSummaries) {
-  if (!Array.isArray(topList) || topList.length === 0) return [];
+export function buildTopRankingEnrichmentContext(convSummaries) {
   const titleMap = new Map();
+  const jumpableIds = new Set();
   if (Array.isArray(convSummaries)) {
     for (const c of convSummaries) {
       const cid = String(c?.cascadeId || '').toLowerCase();
+      if (cid) jumpableIds.add(cid);
       const title = String(c?.title || '').trim();
-      if (cid && title && !titleMap.has(cid)) {
-        titleMap.set(cid, title);
-      }
+      if (cid && title && !titleMap.has(cid)) titleMap.set(cid, title);
       if (Array.isArray(c?.subagents)) {
         for (const sub of c.subagents) {
           const sid = String(sub?.cascadeId || '').toLowerCase();
-          if (sid && title && !titleMap.has(sid)) {
-            titleMap.set(sid, title);
-          }
+          if (sid && title && !titleMap.has(sid)) titleMap.set(sid, title);
         }
       }
     }
   }
+  return { titleMap, jumpableIds };
+}
+
+export function enrichTopConversationTitles(topList, convSummariesOrCtx) {
+  if (!Array.isArray(topList) || topList.length === 0) return [];
+  const titleMap =
+    convSummariesOrCtx && convSummariesOrCtx.titleMap instanceof Map
+      ? convSummariesOrCtx.titleMap
+      : buildTopRankingEnrichmentContext(convSummariesOrCtx).titleMap;
   return topList.map((item) => {
     if (!item || typeof item !== 'object') return item;
     const cidLower = String(item.cascadeId || '').toLowerCase();
@@ -582,15 +588,12 @@ export function enrichTopConversationTitles(topList, convSummaries) {
   });
 }
 
-export function enrichTopWorkspaces(wsList, convSummaries) {
+export function enrichTopWorkspaces(wsList, convSummariesOrCtx) {
   if (!Array.isArray(wsList) || wsList.length === 0) return [];
-  const jumpableIds = new Set();
-  if (Array.isArray(convSummaries)) {
-    for (const c of convSummaries) {
-      const cid = String(c?.cascadeId || '').toLowerCase();
-      if (cid) jumpableIds.add(cid);
-    }
-  }
+  const jumpableIds =
+    convSummariesOrCtx && convSummariesOrCtx.jumpableIds instanceof Set
+      ? convSummariesOrCtx.jumpableIds
+      : buildTopRankingEnrichmentContext(convSummariesOrCtx).jumpableIds;
   return wsList.map((item) => {
     if (!item || typeof item !== 'object') return item;
     const latestCid = String(item.latestCascadeId || '').toLowerCase();
@@ -601,11 +604,16 @@ export function enrichTopWorkspaces(wsList, convSummaries) {
   });
 }
 
+const quickContextCache = new WeakMap();
 function computeEntryQuickContextUsedPct(entry) {
   const steps = entry?.steps;
   if (!Array.isArray(steps) || steps.length === 0) return null;
   const lastStep = steps[steps.length - 1];
   if (!lastStep) return null;
+  const cached = quickContextCache.get(steps);
+  if (cached && cached.lastStep === lastStep && cached.length === steps.length &&
+      cached.rev === entry._accountingRev && cached.flags === entry._stepFlags &&
+      cached.cold === entry._coldSteps && cached.context === entry.lastKnownStaticContext) return cached.value;
   let quickLastStep = lastStep;
   if (entry?._coldSteps && !lastStep.maxContextBudgetTokens) {
     let coldLimit = 0;
@@ -634,7 +642,10 @@ function computeEntryQuickContextUsedPct(entry) {
     0,
     entry?.lastKnownStaticContext || null
   )?.context?.compactionUsedPct;
-  return Number.isFinite(Number(pct)) ? Number(pct) : null;
+  const value = Number.isFinite(Number(pct)) ? Number(pct) : null;
+  quickContextCache.set(steps, { lastStep, length: steps.length, rev: entry._accountingRev,
+    flags: entry._stepFlags, cold: entry._coldSteps, context: entry.lastKnownStaticContext, value });
+  return value;
 }
 
 export function createTelemetryQuickStats({
@@ -647,12 +658,14 @@ export function createTelemetryQuickStats({
 }) {
   const quickCosts =
     lastSnapshot?.quickCosts &&
+    lastSnapshot.endpointSig === modelInputs.endpointSig &&
     lastSnapshot.catalogRevision === modelInputs.catalogRevision &&
     lastSnapshot.phaseEpoch === modelInputs.phaseEpoch &&
-    sameStableDynamicModelMap(lastSnapshot.aggContext?.modelInputs?.dynamicModelMap, dynamicModelMap)
+    sameTelemetryModelMap(lastSnapshot.aggContext?.modelInputs?.dynamicModelMap, dynamicModelMap)
       ? lastSnapshot.quickCosts
       : new WeakMap();
   const quickStatsMemo = new Map();
+  const quickRefs = new Map();
 
   const getConversationQuickStats = (rootConv) => {
     const cidKey = String(rootConv?.cascadeId || '').toLowerCase();
@@ -665,27 +678,38 @@ export function createTelemetryQuickStats({
 
     let totalCost = 0;
     let unpricedCalls = 0;
-    const accumulateStepsCost = (steps) => {
+    const accumulateStepsCost = (steps, rev, id) => {
       if (!steps.length) return;
+      quickRefs.set(id, new WeakRef(steps));
       const cached = quickCosts.get(steps);
       // Keep the original addition order when several agents contribute to one rounded price.
       const startingCost = totalCost;
-      if (cached && cached.startingCost === startingCost) {
+      if (cached && cached.startingCost === startingCost && cached.length === steps.length && cached.rev === rev) {
         totalCost = cached.totalCost;
         unpricedCalls += cached.unpricedCalls;
         return;
       }
       let missing = 0;
-      for (const st of steps) {
+      let start = 0;
+      const old = lastSnapshot?.quickRefs?.get(id)?.deref();
+      const prior = old && old !== steps && quickCosts.get(old);
+      if (prior && prior.length === old.length && prior.startingCost === startingCost &&
+          old.length < steps.length && activeStepPrefix(old, steps) === old.length) {
+        start = old.length;
+        missing = prior.unpricedCalls;
+        totalCost = prior.totalCost;
+      }
+      for (let i = start; i < steps.length; i++) {
+        const st = steps[i];
         const mInfo = resolveStepModel(st);
         const c = computeStepCost(st, mInfo.pricing);
         if (c === null) missing += 1;
         else totalCost += c;
       }
-      quickCosts.set(steps, { startingCost, totalCost, unpricedCalls: missing });
+      quickCosts.set(steps, { startingCost, totalCost, unpricedCalls: missing, length: steps.length, rev });
       unpricedCalls += missing;
     };
-    accumulateStepsCost(rootSteps);
+    accumulateStepsCost(rootSteps, rootEntry?._accountingRev, rootConv.cascadeId);
 
     const lastRootStep = rootSteps.length > 0 ? rootSteps[rootSteps.length - 1] : null;
     let bestMetricStep = lastRootStep;
@@ -695,7 +719,7 @@ export function createTelemetryQuickStats({
       const subEntry = findTrajectoryCacheEntry(subSum?.cascadeId, cacheStore);
       const subSteps = subEntry?.steps || [];
       if (subSteps.length === 0) continue;
-      accumulateStepsCost(subSteps);
+      accumulateStepsCost(subSteps, subEntry?._accountingRev, subSum.cascadeId);
       const lastSub = subSteps[subSteps.length - 1];
       const subRunning = subSum?.status === 'CASCADE_RUN_STATUS_RUNNING';
       if (
@@ -743,7 +767,7 @@ export function createTelemetryQuickStats({
     }
     return stats;
   };
-  return { quickCosts, getConversationQuickStats };
+  return { quickCosts, quickRefs, getConversationQuickStats };
 }
 
 export function buildRunningConversationViews({
@@ -974,8 +998,10 @@ export function buildRunningConversationViews({
   return runningConversations;
 }
 
-export function buildConversationListViews(conversations, activeCascadeId, cacheStore, getConversationQuickStats) {
-  return conversations.map((c, idx) => {
+const workspaceByRow = new WeakMap();
+export function buildConversationListViews(conversations, activeCascadeId, cacheStore, getConversationQuickStats, previous) {
+  let same = previous?.length === conversations.length;
+  const rows = conversations.map((c, idx) => {
     const rawSubs = Array.isArray(c.subagents) ? c.subagents : [];
     const runningSubCount = rawSubs.filter((s) => s.status === 'CASCADE_RUN_STATUS_RUNNING').length;
     const isConvRunning = c.status === 'CASCADE_RUN_STATUS_RUNNING' || runningSubCount > 0;
@@ -988,10 +1014,23 @@ export function buildConversationListViews(conversations, activeCascadeId, cache
     const cSwarmCount = Number(c.swarmCount ?? rawSubs.filter((s) => s.isSwarmWorker).length);
     const cSideCount = rawSubs.filter((s) => s.isSideQuestion).length;
     const cNormalSubCount = Math.max(0, rawSubs.length - cSwarmCount - cSideCount);
-    const wsInfo = normalizeWorkspaceBucket(
-      c.workspaceUri || findTrajectoryCacheEntry(c.cascadeId, cacheStore)?.workspaceUri || ''
-    );
-    return {
+    const uri = c.workspaceUri || findTrajectoryCacheEntry(c.cascadeId, cacheStore)?.workspaceUri || '';
+    const old = previous?.[idx];
+    if (old && old.cascadeId === c.cascadeId && workspaceByRow.get(old) === uri &&
+        old.title === c.title && old.swarmTitle === (c.swarmTitle || undefined) &&
+        old.stepCount === c.stepCount && old.subagentCount === (c.subagentCount || 0) &&
+        old.swarmCount === cSwarmCount && old.normalSubagentCount === cNormalSubCount &&
+        old.sideQuestionCount === cSideCount && old.runningSubagentCount === runningSubCount &&
+        old.totalStepCount === (c.totalStepCount || c.stepCount || 0) &&
+        old.isRunning === isConvRunning && old.status === c.status &&
+        old.lastModifiedTime === c.lastModifiedTime && old.lastModifiedMs === (c.groupLastModifiedMs || c.lastModifiedMs) &&
+        (old.memberCascadeIds?.length || 0) === rawSubs.length &&
+        rawSubs.every((s, i) => old.memberCascadeIds[i] === s.cascadeId) &&
+        Boolean(qStats) === Object.hasOwn(old, 'modelShort') &&
+        (!qStats || Object.keys(qStats).every(k => Object.is(qStats[k], old[k])))) return old;
+    same = false;
+    const wsInfo = normalizeWorkspaceBucket(uri);
+    const row = {
       cascadeId: c.cascadeId,
       title: c.title,
       ...(c.swarmTitle ? { swarmTitle: c.swarmTitle } : {}),
@@ -1008,16 +1047,145 @@ export function buildConversationListViews(conversations, activeCascadeId, cache
       status: c.status,
       lastModifiedTime: c.lastModifiedTime,
       lastModifiedMs: c.groupLastModifiedMs || c.lastModifiedMs,
-      ...(qStats
-        ? {
-            modelShort: qStats.modelShort,
-            modelUpstream: qStats.modelUpstream,
-            latestTokPerSec: qStats.latestTokPerSec,
-            contextUsedPct: qStats.contextUsedPct,
-            sessionCostUsd: qStats.sessionCostUsd,
-            sessionUnpricedCalls: qStats.sessionUnpricedCalls,
-          }
-        : {}),
+      ...qStats,
     };
+    workspaceByRow.set(row, uri);
+    return row;
   });
+  return same ? previous : rows;
+}
+
+const MAX_SLIM_SPARKLINE_STEPS = 64;
+
+const sparklineByStep = new WeakMap();
+function projectSparklineStep(st) {
+  if (!st || typeof st !== 'object') return null;
+  if (sparklineByStep.has(st)) return sparklineByStep.get(st);
+  const out = {};
+  let hasMetric = false;
+  const tokPerSec = Number(st.tokPerSec);
+  if (Number.isFinite(tokPerSec) && tokPerSec > 0) {
+    out.tokPerSec = tokPerSec;
+    hasMetric = true;
+  }
+  const streamTokPerSec = Number(st.streamTokPerSec);
+  if (Number.isFinite(streamTokPerSec) && streamTokPerSec > 0) {
+    out.streamTokPerSec = streamTokPerSec;
+    hasMetric = true;
+  }
+  if (st.ttftSec != null) {
+    const ttftSec = Number(st.ttftSec);
+    if (Number.isFinite(ttftSec) && ttftSec >= 0) {
+      out.ttftSec = ttftSec;
+      hasMetric = true;
+    }
+  }
+  if (st.costUsd != null) {
+    const costUsd = Number(st.costUsd);
+    if (Number.isFinite(costUsd) && costUsd >= 0) {
+      out.costUsd = costUsd;
+      hasMetric = true;
+    }
+  }
+  if (st.cacheHitPct != null) {
+    const cacheHitPct = Number(st.cacheHitPct);
+    if (Number.isFinite(cacheHitPct) && cacheHitPct >= 0) {
+      out.cacheHitPct = cacheHitPct;
+      hasMetric = true;
+    }
+  }
+  const contextTokens = Number(st.contextTokens);
+  if (Number.isFinite(contextTokens) && contextTokens > 0) {
+    out.contextTokens = contextTokens;
+    hasMetric = true;
+  }
+  const inputTokens = Number(st.inputTokens);
+  if (Number.isFinite(inputTokens) && inputTokens > 0) {
+    out.inputTokens = inputTokens;
+    hasMetric = true;
+  }
+  const cacheReadTokens = Number(st.cacheReadTokens);
+  if (Number.isFinite(cacheReadTokens) && cacheReadTokens > 0) {
+    out.cacheReadTokens = cacheReadTokens;
+    hasMetric = true;
+  }
+  const outputTokens = Number(st.outputTokens);
+  if (Number.isFinite(outputTokens) && outputTokens > 0) {
+    out.outputTokens = outputTokens;
+    hasMetric = true;
+  }
+  const projected = hasMetric ? out : null;
+  sparklineByStep.set(st, projected);
+  return projected;
+}
+
+function isSparklineSourceStepNewer(a, b) {
+  const aMs = Number(a?.createdAtMs || 0);
+  const bMs = Number(b?.createdAtMs || 0);
+  if (aMs !== bMs) return aMs > bMs;
+  const aAg = Number(a?.agentIndex || 0);
+  const bAg = Number(b?.agentIndex || 0);
+  if (aAg !== bAg) return aAg > bAg;
+  return Number(a?.stepIndex || 0) > Number(b?.stepIndex || 0);
+}
+
+export function buildSlimSparklineSteps(active, maxSteps = MAX_SLIM_SPARKLINE_STEPS) {
+  if (!active || typeof active !== 'object' || maxSteps <= 0) return [];
+  const agents = Array.isArray(active.agents) ? active.agents : [];
+  const hasSubagents = Boolean(active.hasSubagents && agents.length > 1);
+  if (!hasSubagents) {
+    const mainAgent = agents.find((ag) => ag?.isMain);
+    const source = Array.isArray(active.recentSteps)
+      ? active.recentSteps
+      : Array.isArray(mainAgent?.recentSteps)
+        ? mainAgent.recentSteps
+        : [];
+    const out = [];
+    for (let i = 0; i < source.length && out.length < maxSteps; i += 1) {
+      const projected = projectSparklineStep(source[i]);
+      if (projected) out.push(projected);
+    }
+    return out;
+  }
+
+  const lists = [];
+  const seenLists = new Set();
+  for (const ag of agents) {
+    const steps = ag?.isMain ? ag.recentSteps || active.recentSteps : ag?.recentSteps;
+    if (Array.isArray(steps) && steps.length > 0 && !seenLists.has(steps)) {
+      seenLists.add(steps);
+      lists.push(steps);
+    }
+  }
+  if (lists.length === 0) return [];
+  if (lists.length === 1) {
+    const out = [];
+    const list = lists[0];
+    for (let i = 0; i < list.length && out.length < maxSteps; i += 1) {
+      const projected = projectSparklineStep(list[i]);
+      if (projected) out.push(projected);
+    }
+    return out;
+  }
+
+  const cursors = new Array(lists.length).fill(0);
+  const out = [];
+  while (out.length < maxSteps) {
+    let bestListIdx = -1;
+    let bestStep = null;
+    for (let i = 0; i < lists.length; i += 1) {
+      const cursor = cursors[i];
+      if (cursor >= lists[i].length) continue;
+      const cand = lists[i][cursor];
+      if (bestListIdx < 0 || isSparklineSourceStepNewer(cand, bestStep)) {
+        bestListIdx = i;
+        bestStep = cand;
+      }
+    }
+    if (bestListIdx < 0) break;
+    cursors[bestListIdx] += 1;
+    const projected = projectSparklineStep(bestStep);
+    if (projected) out.push(projected);
+  }
+  return out;
 }

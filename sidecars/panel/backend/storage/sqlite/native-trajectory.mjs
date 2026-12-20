@@ -26,6 +26,11 @@ function cleanShortPromptTitle(rawText, maxChars = 80) {
   return extractShortPromptTitle(rawText, maxChars);
 }
 
+// 轨迹只用这些 Map 项；其余值可能是很长的诊断文本，不进入返回的 generatorMetadata。
+const TRAJECTORY_EXTRA_KEYS = new Set([
+  'cascade_id', 'root_cascade_id', 'parent_cascade_id', 'last_step_index', 'model_enum', 'used_claude',
+]);
+
 function hasContextBreakdownPayload(chat) {
   if (!chat || typeof chat !== 'object') return false;
   return Boolean(
@@ -140,7 +145,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
         }
         if (!row?.data) continue;
         try {
-          const decoded = decodeProtoGeneratorMeta(row.data, false);
+          const decoded = decodeProtoGeneratorMeta(row.data, false, TRAJECTORY_EXTRA_KEYS);
           if (!decoded) continue;
           const gmCid = String(decoded.extraMeta?.cascade_id || '')
             .trim()
@@ -161,7 +166,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
             byteLength: Number(row.data?.byteLength || 0),
             gm: decoded,
           });
-          tailRawBuffers.set(recIdx, row.data);
+          if (decoded.skippedBreakdown) tailRawBuffers.set(recIdx, row.data);
           if (tailRawBuffers.size > GEN_TAIL_RAW_WINDOW) {
             tailRawBuffers.delete(tailRawBuffers.keys().next().value);
           }
@@ -178,6 +183,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
         let selSingleGenStmt = null;
         for (let i = ownGenRecords.length - 1; i >= 0; i--) {
           const rec = ownGenRecords[i];
+          if (!rec.gm.skippedBreakdown) continue;
           if (foundUnindexedBreakdown && rec.byteLength <= 2048) {
             continue;
           }
@@ -190,7 +196,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
           }
           if (!rawBuf) continue;
           try {
-            const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true);
+            const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true, TRAJECTORY_EXTRA_KEYS);
             if (fullDecoded) {
               rec.gm = fullDecoded;
               if (hasContextBreakdownPayload(fullDecoded.chatModel)) {
@@ -590,7 +596,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
         }
         if (!row?.data) continue;
         try {
-          const decoded = decodeProtoGeneratorMeta(row.data, false);
+          const decoded = decodeProtoGeneratorMeta(row.data, false, TRAJECTORY_EXTRA_KEYS);
           if (!decoded) continue;
           const gmCid = String(decoded.extraMeta?.cascade_id || '')
             .trim()
@@ -604,7 +610,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
             byteLength: Number(row.data?.byteLength || 0),
             gm: decoded,
           });
-          tailRawBuffers.set(recIdx, row.data);
+          if (decoded.skippedBreakdown) tailRawBuffers.set(recIdx, row.data);
           if (tailRawBuffers.size > 16) {
             tailRawBuffers.delete(tailRawBuffers.keys().next().value);
           }
@@ -618,6 +624,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
       let selSingleGenStmt = null;
       for (let i = ownGenRecords.length - 1; i >= 0; i--) {
         const rec = ownGenRecords[i];
+        if (!rec.gm.skippedBreakdown) continue;
         if (foundUnindexedBreakdown && rec.byteLength <= 2048) {
           continue;
         }
@@ -630,7 +637,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
         }
         if (!rawBuf) continue;
         try {
-          const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true);
+          const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true, TRAJECTORY_EXTRA_KEYS);
           if (fullDecoded) {
             rec.gm = fullDecoded;
             if (hasContextBreakdownPayload(fullDecoded.chatModel)) {
@@ -658,7 +665,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
             continue;
           }
           try {
-            const fullDecoded = decodeProtoGeneratorMeta(row.data, true);
+            const fullDecoded = decodeProtoGeneratorMeta(row.data, true, TRAJECTORY_EXTRA_KEYS);
             if (!fullDecoded) continue;
             const gmCid = String(fullDecoded.extraMeta?.cascade_id || '')
               .trim()

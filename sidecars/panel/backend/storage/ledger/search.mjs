@@ -721,7 +721,8 @@ function tslSearchLoadDocFromLedgerRows(
   });
 }
 
-export function tslBackfillSearchIndexInDb(db, { maxBatch = TSL_SEARCH_DEFAULT_BACKFILL_BATCH, brainDirs = null, geminiDir = '' } = {}) {
+export function tslBackfillSearchIndexInDb(db, { maxBatch = TSL_SEARCH_DEFAULT_BACKFILL_BATCH, budgetMs = Infinity, brainDirs = null, geminiDir = '' } = {}) {
+  const deadline = Date.now() + budgetMs;
   tslEnsureSearchSchema(db);
   const limit = Math.max(1, Math.min(1000, Math.floor(Number(maxBatch) || TSL_SEARCH_DEFAULT_BACKFILL_BATCH)));
   const pendingRows = db.prepare(TSL_SEARCH_PENDING_SQL).all(limit + 1);
@@ -737,6 +738,7 @@ export function tslBackfillSearchIndexInDb(db, { maxBatch = TSL_SEARCH_DEFAULT_B
   const docs = [];
   for (const row of batch) {
     docs.push(tslSearchLoadDocFromLedgerRows(db, row, { resolvedBrainDirs, stmts: loadStmts }));
+    if (Date.now() >= deadline) break;
   }
 
   const backfillUpsertStmt = db.prepare(TSL_SEARCH_BACKFILL_UPSERT_SQL);
@@ -752,7 +754,7 @@ export function tslBackfillSearchIndexInDb(db, { maxBatch = TSL_SEARCH_DEFAULT_B
   }
 
   let remaining = 0;
-  if (hasMore) {
+  if (hasMore || docs.length < batch.length) {
     const cntRow = db.prepare(`
       SELECT COUNT(*) AS cnt FROM conversations c
       LEFT JOIN session_search_docs d ON d.lower_id = c.lower_id
@@ -760,7 +762,7 @@ export function tslBackfillSearchIndexInDb(db, { maxBatch = TSL_SEARCH_DEFAULT_B
     `).get();
     remaining = Number(cntRow?.cnt || 0);
   }
-  return { indexed: batch.length, remaining };
+  return { indexed: docs.length, remaining };
 }
 
 function tslSearchFindMatchRanges(text, lowerTerms) {
@@ -1085,7 +1087,7 @@ export function searchLedgerSqliteFile(
     includeArchived = true,
     readOnly = false,
     allowWriteBackfill = !readOnly,
-    maxBackfill = TSL_SEARCH_DEFAULT_BACKFILL_BATCH,
+    maxBackfill,
     brainDirs = null,
     geminiDir = '',
   } = {}
@@ -1120,7 +1122,7 @@ export function searchLedgerSqliteFile(
         if (!needsBackfill || readOnly || !allowWriteBackfill) {
           fastResult = searchLedgerDb(db, {
             query: parsedQuery.query, limit, source: sourceFilter, includeArchived,
-            readOnly: true, maxFallbackScan: maxBackfill, brainDirs, geminiDir,
+            readOnly: true, maxFallbackScan: maxBackfill ?? TSL_SEARCH_DEFAULT_BACKFILL_BATCH, brainDirs, geminiDir,
           });
         }
       });
@@ -1134,7 +1136,9 @@ export function searchLedgerSqliteFile(
   if (shouldWriteBackfill) {
     let out = null;
     tslWithSqliteConnection(sqliteFilePath, { readOnly: false }, (db) => {
-      backfill = tslBackfillSearchIndexInDb(db, { maxBatch: maxBackfill, brainDirs, geminiDir });
+      backfill = tslBackfillSearchIndexInDb(db, {
+        maxBatch: maxBackfill ?? 8, budgetMs: maxBackfill == null ? 20 : Infinity, brainDirs, geminiDir,
+      });
       out = searchLedgerDb(db, {
         query: parsedQuery.query, limit, source: sourceFilter, includeArchived,
         readOnly: false, maxFallbackScan: 0, brainDirs, geminiDir,

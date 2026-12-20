@@ -1140,14 +1140,14 @@ export function createTrajectorySqliteLedger({
     }
   }
 
-  function backfillSearchIndex({ maxBatch, brainDirs: overrideBrainDirs = null, geminiDir = '' } = {}) {
+  function backfillSearchIndex({ maxBatch, budgetMs, brainDirs: overrideBrainDirs = null, geminiDir = '' } = {}) {
     if (!existsSync(sqliteFilePath)) {
       return { indexed: 0, remaining: 0 };
     }
     let canRefreshWalSig = false;
     const res = withLedgerWriteConnection((db) => {
       const out = tslBackfillSearchIndexInDb(db, {
-        maxBatch,
+        maxBatch, budgetMs,
         brainDirs: overrideBrainDirs || brainDirs,
         geminiDir,
       });

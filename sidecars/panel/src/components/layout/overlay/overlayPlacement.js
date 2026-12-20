@@ -29,7 +29,7 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
   let layoutMode = 'wide';
   let observedTitlebar = null;
   const measuredWidthCache = new WeakMap();
-  let dockRafId = 0;
+  let dockPending = false;
   let layoutRafId = 0;
   let lastHostBoundsSig = '';
   let lastComposerAvailable = true;
@@ -612,23 +612,28 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
     };
   }
 
+  function setPositionStyle(el, key, value) {
+    if (el.style[key] !== value) el.style[key] = value;
+  }
+
   function positionFloatingElements(opts = {}) {
     if (isDisposed()) return;
     const isInitialPopoverOpen = Boolean(opts?.isInitialPopoverOpen);
     const triggerBtn = zoneManager?.getActiveTriggerButton?.() || capsuleBtn;
     const triggerHost = zoneManager?.getActiveTriggerHost?.() || capsuleHost;
     const multiHost = zoneManager?.getMultiHost?.() || capsuleHost;
-    const rawTriggerRect = triggerBtn?.getBoundingClientRect?.() || null;
-    const fallbackRect = capsuleBtn?.getBoundingClientRect?.() || null;
-    const multiRectFallback = multiBtn?.getBoundingClientRect?.() || null;
-    const bRect =
-      rawTriggerRect && (rawTriggerRect.width > 0 || rawTriggerRect.height > 0)
-        ? rawTriggerRect
-        : fallbackRect && (fallbackRect.width > 0 || fallbackRect.height > 0)
-          ? fallbackRect
-          : multiRectFallback;
+    const triggerRect = triggerBtn?.getBoundingClientRect?.();
+    let multiRect = triggerBtn === multiBtn ? triggerRect : null;
+    let bRect = triggerRect;
+    if (!(bRect?.width > 0 || bRect?.height > 0) && triggerBtn !== capsuleBtn) {
+      bRect = capsuleBtn?.getBoundingClientRect?.();
+    }
+    if (!(bRect?.width > 0 || bRect?.height > 0)) {
+      multiRect ??= multiBtn?.getBoundingClientRect?.();
+      bRect = multiRect;
+    }
     if (!bRect || (bRect.width === 0 && bRect.height === 0)) return;
-    const bounds = readHostBoundsSnapshot();
+    const bounds = opts?.bounds || readHostBoundsSnapshot();
     const { vw, vh, navRight, multiRightEdge, panelRightEdge } = bounds;
     lastHostBoundsSig = bounds.sig;
     const multiBounds = resolveHorizontalBounds(vw, navRight, multiRightEdge);
@@ -652,7 +657,7 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
       if (panels.isMultiMorphing?.()) {
         panels.markMultiRelayout?.();
       } else {
-        const mRect = multiBtn.getBoundingClientRect?.() || bRect;
+        const mRect = multiRect || multiBtn.getBoundingClientRect?.() || bRect;
         const anchorRect = mRect.width > 0 || mRect.height > 0 ? mRect : bRect;
         const availMultiW = multiBounds.availableWidth;
         const isEmptyMulti = Boolean(multiPanelEl.classList?.contains?.('is-empty'));
@@ -660,7 +665,7 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
           Math.round((isEmptyMulti ? MULTI_PANEL_EMPTY_WIDTH : MULTI_PANEL_WIDTH) * panelScale),
           availMultiW
         );
-        multiPanelEl.style.maxWidth = `${availMultiW}px`;
+        setPositionStyle(multiPanelEl, 'maxWidth', `${availMultiW}px`);
         const measuredW =
           Number(multiPanelEl.offsetWidth) ||
           Number(multiPanelEl.getBoundingClientRect?.().width) ||
@@ -680,20 +685,20 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
         let maxMultiH;
         if (openMultiAbove) {
           maxMultiH = Math.max(180, Math.floor(anchorRect.top - 20));
-          multiPanelEl.style.maxHeight = `${maxMultiH}px`;
+          setPositionStyle(multiPanelEl, 'maxHeight', `${maxMultiH}px`);
           const effMultiH = Math.min(Number(multiPanelEl.offsetHeight) || panelH, maxMultiH);
           top = Math.max(12, Math.round(anchorRect.top - effMultiH - 8));
         } else {
           top = Math.max(38, Math.round(anchorRect.bottom + 6));
           maxMultiH = Math.max(240, vh - top - 12);
-          multiPanelEl.style.maxHeight = `${maxMultiH}px`;
+          setPositionStyle(multiPanelEl, 'maxHeight', `${maxMultiH}px`);
         }
         patchClasses(multiPanelEl, { 'is-above': openMultiAbove });
         let left = Math.round(anchorRect.left);
         left = Math.min(left, multiBounds.maxRight - panelW);
         left = Math.max(multiBounds.minLeft, left);
-        multiPanelEl.style.top = `${top}px`;
-        multiPanelEl.style.left = `${left}px`;
+        setPositionStyle(multiPanelEl, 'top', `${top}px`);
+        setPositionStyle(multiPanelEl, 'left', `${left}px`);
         panels.syncMultiStableRect?.();
       }
     }
@@ -861,8 +866,10 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
       } else if (shouldAnimateWidth) {
         startPopoverWidthMorph(panelW);
       }
-      popoverEl.style.setProperty?.('--wm-popover-w', nextPopWidthStyle);
-      popoverEl.style.width = nextPopWidthStyle;
+      if (popoverEl.style.getPropertyValue?.('--wm-popover-w') !== nextPopWidthStyle) {
+        popoverEl.style.setProperty?.('--wm-popover-w', nextPopWidthStyle);
+      }
+      setPositionStyle(popoverEl, 'width', nextPopWidthStyle);
 
       const spaceBelowPop = vh - bRect.bottom - 12;
       const spaceAbovePop = bRect.top - 16;
@@ -874,14 +881,14 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
       if (openPopAbove) {
         const maxPopH = Math.max(240, Math.floor(bRect.top - 20));
         const targetPopH = Math.min(608, maxPopH);
-        popoverEl.style.height = `${targetPopH}px`;
-        popoverEl.style.maxHeight = `${maxPopH}px`;
+        setPositionStyle(popoverEl, 'height', `${targetPopH}px`);
+        setPositionStyle(popoverEl, 'maxHeight', `${maxPopH}px`);
         const actualPopH = Math.min(Number(popoverEl.offsetHeight) || targetPopH, maxPopH);
         top = Math.max(12, Math.round(bRect.top - actualPopH - 8));
       } else {
-        popoverEl.style.height = '';
+        setPositionStyle(popoverEl, 'height', '');
         top = Math.max(38, Math.min(vh - 140, Math.round(bRect.bottom + 6)));
-        popoverEl.style.maxHeight = `${Math.max(240, vh - top - 12)}px`;
+        setPositionStyle(popoverEl, 'maxHeight', `${Math.max(240, vh - top - 12)}px`);
       }
       patchClasses(popoverEl, { 'is-above': openPopAbove });
       let left = isTriggerComposerLeft
@@ -889,8 +896,8 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
         : Math.round(rightAnchorEdge - panelW);
       left = Math.min(left, panelBounds.maxRight - panelW);
       left = Math.max(panelBounds.minLeft, left);
-      popoverEl.style.top = `${top}px`;
-      popoverEl.style.left = `${left}px`;
+      setPositionStyle(popoverEl, 'top', `${top}px`);
+      setPositionStyle(popoverEl, 'left', `${left}px`);
       if (prevPopWidthStyle && prevPopWidthStyle !== nextPopWidthStyle) {
         refreshActiveViewScrollbars();
       }
@@ -902,7 +909,7 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
       if (panels.isHoverMorphing?.()) {
         panels.markHoverRelayout?.();
       } else {
-        hoverTipEl.style.maxWidth = `${panelBounds.availableWidth}px`;
+        setPositionStyle(hoverTipEl, 'maxWidth', `${panelBounds.availableWidth}px`);
         const rawW =
           Number(hoverTipEl.offsetWidth) ||
           Number(hoverTipEl.getBoundingClientRect?.().width) ||
@@ -921,12 +928,12 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
         let top;
         if (openTipAbove) {
           const maxTipH = Math.max(220, Math.floor(bRect.top - 20));
-          hoverTipEl.style.maxHeight = `${maxTipH}px`;
+          setPositionStyle(hoverTipEl, 'maxHeight', `${maxTipH}px`);
           const effTipH = Math.min(Number(hoverTipEl.offsetHeight) || tipH, maxTipH);
           top = Math.max(12, Math.round(bRect.top - effTipH - 8));
         } else {
           top = Math.max(38, Math.round(bRect.bottom + 6));
-          hoverTipEl.style.maxHeight = `${Math.max(240, vh - top - 12)}px`;
+          setPositionStyle(hoverTipEl, 'maxHeight', `${Math.max(240, vh - top - 12)}px`);
         }
         patchClasses(hoverTipEl, { 'is-above': openTipAbove });
         let left = isTriggerComposerLeft
@@ -941,8 +948,8 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
         }
         left = Math.min(left, panelBounds.maxRight - tipW);
         left = Math.max(panelBounds.minLeft, left);
-        hoverTipEl.style.top = `${top}px`;
-        hoverTipEl.style.left = `${left}px`;
+        setPositionStyle(hoverTipEl, 'top', `${top}px`);
+        setPositionStyle(hoverTipEl, 'left', `${left}px`);
         panels.syncHoverStableRect?.();
       }
     }
@@ -1338,16 +1345,21 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
     return changed;
   }
 
-  function scheduleLayoutSync() {
+  function flushLayoutSync() {
+    layoutRafId = 0;
+    const dock = dockPending;
+    dockPending = false;
     if (isDisposed()) return;
+    if (dock) ensureCapsuleDocked();
+    else updateResponsiveLayout();
+  }
+
+  function scheduleLayoutSync() {
+    if (isDisposed() || layoutRafId) return;
     if (typeof requestAnimationFrame === 'function') {
-      if (layoutRafId) return;
-      layoutRafId = requestAnimationFrame(() => {
-        layoutRafId = 0;
-        updateResponsiveLayout();
-      });
+      layoutRafId = requestAnimationFrame(flushLayoutSync);
     } else {
-      updateResponsiveLayout();
+      flushLayoutSync();
     }
   }
 
@@ -1385,12 +1397,10 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
     }
     lastObserverSyncMs = Date.now();
     const observersChanged = syncHostLayoutObservers();
-    const nextSig = readHostBoundsSnapshot().sig;
-    if (!observersChanged && nextSig === lastHostBoundsSig) {
-      return;
-    }
-    lastHostBoundsSig = nextSig;
-    positionFloatingElements();
+    const bounds = readHostBoundsSnapshot();
+    if (!observersChanged && bounds.sig === lastHostBoundsSig) return;
+    lastHostBoundsSig = bounds.sig;
+    positionFloatingElements({ bounds });
   }
 
   function dockHostToTarget(hostEl, dockTarget, { isPrimary = true, zoneId = 'topbar', bodyOrDoc } = {}) {
@@ -1542,16 +1552,8 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
   }
 
   function scheduleDockSync() {
-    if (isDisposed()) return;
-    if (typeof requestAnimationFrame === 'function') {
-      if (dockRafId) return;
-      dockRafId = requestAnimationFrame(() => {
-        dockRafId = 0;
-        ensureCapsuleDocked();
-      });
-    } else {
-      ensureCapsuleDocked();
-    }
+    dockPending = true;
+    scheduleLayoutSync();
   }
 
 
@@ -1565,8 +1567,7 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
     syncHostLayoutObservers();
   }
   function stopScheduling() {
-    if (dockRafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dockRafId);
-    dockRafId = 0;
+    dockPending = false;
     if (layoutRafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(layoutRafId);
     layoutRafId = 0;
     if (closedObserverSyncTimer) {

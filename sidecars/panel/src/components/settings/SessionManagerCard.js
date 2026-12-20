@@ -1371,6 +1371,7 @@ export const SessionManagerCard = defineComponent({
         renderList();
       }
 
+      let previousRemaining = Infinity;
       const execute = async () => {
         ftsDebounceTimer = null;
         if (ftsDisposed || seq !== ftsReqSeq) return;
@@ -1390,13 +1391,24 @@ export const SessionManagerCard = defineComponent({
           } else {
             ftsResults = Array.isArray(res?.results) ? res.results : [];
             rebuildFtsHitMap(ftsResults);
-            ftsStatus = 'done';
+            // 索引仍在回填时复用当前查询，避免把暂时没有命中显示为最终空结果。
+            const remaining = Number(res?.backfill?.remaining);
+            const pending = remaining > 0 && remaining < previousRemaining;
+            ftsStatus = pending ? 'loading' : 'done';
+            if (pending) {
+              previousRemaining = remaining;
+              ftsDebounceTimer = setTimeout(() => {
+                if (context.isValid()) void execute();
+              }, 400);
+            }
           }
           renderList();
         } catch (err) {
           if (err?.name === 'AbortError' || ftsDisposed || seq !== ftsReqSeq) return;
-          ftsResults = [];
-          ftsHitMap = new Map();
+          if (previousRemaining === Infinity) {
+            ftsResults = [];
+            ftsHitMap = new Map();
+          }
           ftsStatus = 'done';
           renderList();
         }

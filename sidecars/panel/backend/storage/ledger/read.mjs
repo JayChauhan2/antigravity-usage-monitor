@@ -240,51 +240,44 @@ export function tslReadAllSlimRows(db, cacheObj, persistedByLower, internString)
     }
   }
 
-  const firstChunkStmt = db.prepare(
-    `SELECT cascade_id, pos, accounting_json
-     FROM steps
-     ORDER BY cascade_id ASC, pos ASC
-     LIMIT ?`
-  );
-  const nextChunkStmt = db.prepare(
-    `SELECT cascade_id, pos, accounting_json
-     FROM steps
-     WHERE (cascade_id, pos) > (?, ?)
-     ORDER BY cascade_id ASC, pos ASC
-     LIMIT ?`
-  );
-  const arrayRows = typeof firstChunkStmt.setReturnArrays === 'function';
-  if (arrayRows) {
-    firstChunkStmt.setReturnArrays(true);
-    nextChunkStmt.setReturnArrays(true);
-  }
-  let lastCascadeId;
-  let target;
-  let chunk = firstChunkStmt.all(HYDRATE_STEP_CHUNK_SIZE);
-  while (chunk.length > 0) {
-    for (let i = 0; i < chunk.length; i += 1) {
-      const sRow = chunk[i];
-      const cascadeId = arrayRows ? sRow[0] : sRow.cascade_id;
-      if (cascadeId !== lastCascadeId) {
-        lastCascadeId = cascadeId;
-        target = cacheObj[cascadeId];
-      }
-      if (!target) continue;
-      let parsedAcc = null;
+  // Parse each ordered page once. Check the separators as well as the row count:
+  // a damaged tuple must not silently shift the positions of subsequent records.
+  const page = (where) => db.prepare(`
+    SELECT max(pos) AS last, count(*) AS n, group_concat(accounting_json, ',null,') AS packed
+    FROM (SELECT pos, accounting_json FROM steps WHERE cascade_id = ? ${where}
+          ORDER BY pos ASC LIMIT ?)`);
+  const first = page('');
+  const next = page('AND pos > ?');
+  let individual;
+  for (const { cascade_id: id } of convRows) {
+    const steps = cacheObj[id].steps;
+    let chunk = first.get(id, HYDRATE_STEP_CHUNK_SIZE);
+    while (chunk.n) {
+      let records;
       try {
-        parsedAcc = JSON.parse(arrayRows ? sRow[2] : sRow.accounting_json);
-      } catch {
-        continue;
+        records = JSON.parse('[' + chunk.packed + ']');
+        if (records.length !== 2 * chunk.n - 1) records = null;
+        for (let i = 1; records && i < records.length; i += 2) {
+          if (records[i] !== null) records = null;
+        }
+      } catch { /* isolate invalid JSON below */ }
+      if (records) {
+        for (let i = 0; i < records.length; i += 2) {
+          steps.push(buildSlimStepFromAccounting(records[i], internString));
+        }
+      } else {
+        individual ||= db.prepare(`SELECT accounting_json FROM steps WHERE cascade_id = ?
+          AND pos <= ? ORDER BY pos DESC LIMIT ?`);
+        const rows = individual.all(id, chunk.last, chunk.n);
+        for (let i = rows.length - 1; i >= 0; i--) {
+          let tuple;
+          try { tuple = JSON.parse(rows[i].accounting_json); } catch { continue; }
+          steps.push(buildSlimStepFromAccounting(tuple, internString));
+        }
       }
-      target.steps.push(buildSlimStepFromAccounting(parsedAcc, internString));
+      if (chunk.n < HYDRATE_STEP_CHUNK_SIZE) break;
+      chunk = next.get(id, chunk.last, HYDRATE_STEP_CHUNK_SIZE);
     }
-    if (chunk.length < HYDRATE_STEP_CHUNK_SIZE) break;
-    const lastRow = chunk[chunk.length - 1];
-    chunk = nextChunkStmt.all(
-      arrayRows ? lastRow[0] : lastRow.cascade_id,
-      arrayRows ? lastRow[1] : lastRow.pos,
-      HYDRATE_STEP_CHUNK_SIZE
-    );
   }
 }
 

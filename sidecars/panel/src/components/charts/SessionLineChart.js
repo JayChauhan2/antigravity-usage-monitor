@@ -169,7 +169,7 @@ export function createSessionLineChart() {
   let lastPointer = null;
   let tickElsByIdx = new Map();
   let lastSig = '';
-  let lastDataPreSig = '';
+  let lastInputKey = '';
   let lastLegendDataSig = '';
   let cachedPrepared = null;
   let lastRenderedViewW = 0;
@@ -246,7 +246,7 @@ export function createSessionLineChart() {
       renderProjectedFromPrepared(cachedPrepared, { skipMorph: true });
     } else if (widthChanged && lastUpdateParams) {
       lastSig = '';
-      lastDataPreSig = '';
+      lastInputKey = '';
       update({ ...lastUpdateParams, _skipMorph: true });
     }
   }
@@ -471,7 +471,7 @@ export function createSessionLineChart() {
           renderProjectedFromPrepared(cachedPrepared, { skipMorph: true });
         } else if (lastUpdateParams) {
           lastSig = '';
-          lastDataPreSig = '';
+          lastInputKey = '';
           update({ ...lastUpdateParams, _skipMorph: true });
         }
       }
@@ -534,6 +534,7 @@ export function createSessionLineChart() {
     displaySettings = {},
     _skipMorph = false,
   } = {}) {
+    const previousSteps = lastUpdateParams?.steps;
     lastUpdateParams = {
       steps,
       modelGroupKey,
@@ -568,6 +569,20 @@ export function createSessionLineChart() {
     const targetKeySet = new Set(targetKeys);
     const isMultiCompare = !isPooledAll && targetKeys.length >= 2;
 
+    const locale = getEffectiveLocale();
+    const tokenUnitSig = getEffectiveTokenUnitSig(locale);
+    const inputKey = JSON.stringify([steps.length, locale, tokenUnitSig, metric, showAgentPrefix,
+      buildModelDisplaySettingsSig(displaySettings), targetKeys, modelColorByGroup && [...modelColorByGroup]]);
+    if (cachedPrepared && inputKey === lastInputKey &&
+        (previousSteps === steps || (previousSteps?.length === steps.length &&
+          steps.every((step, i) => step === previousSteps[i])))) {
+      if (lastRenderedViewW !== viewW) {
+        renderProjectedFromPrepared(cachedPrepared, { skipMorph: _skipMorph });
+      }
+      return { summaryBadge: cachedPrepared.summaryBadge };
+    }
+    lastInputKey = inputKey;
+
     const matchedSteps = steps.filter(
       (st) =>
         st &&
@@ -582,7 +597,7 @@ export function createSessionLineChart() {
       lastRenderedViewW = 0;
       patchClasses(rootEl, { 'is-dense': false });
       lastSig = 'empty';
-      lastDataPreSig = '';
+      lastInputKey = '';
       lastLegendDataSig = '';
       lastLineMode = '';
       lastSingleLineKey = '';
@@ -603,26 +618,6 @@ export function createSessionLineChart() {
       patchAttr(emptyHintEl, 'hidden', false);
       clearHover();
       return { summaryBadge: lastSummaryBadge };
-    }
-
-    const locale = getEffectiveLocale();
-    const tokenUnitSig = getEffectiveTokenUnitSig(locale);
-    const extColorSig = modelColorByGroup
-      ? Array.from(modelColorByGroup.entries())
-          .map(([k, v]) => `${k}=${v}`)
-          .join(',')
-      : '';
-    let preStepParts = `${matchedSteps.length}:`;
-    for (let i = 0; i < matchedSteps.length; i += 1) {
-      const s = matchedSteps[i];
-      preStepParts += `${s.stepIndex ?? i},${s.agentIndex ?? 0},${s.modelKey || s.modelShort || ''},${s.inputTokens || 0},${s.cacheReadTokens || 0},${s.outputTokens || 0},${s.contextTokens || 0},${s.tokPerSec ?? ''},${s.ttftSec ?? ''},${s.costUsd ?? ''},${s.anomalySig || ''};`;
-    }
-    const dataPreSig = `${locale}|${tokenUnitSig}|${metric}|${showAgentPrefix}|${buildModelDisplaySettingsSig(displaySettings)}|${targetKeys.join(',')}|${extColorSig}|${preStepParts}`;
-    if (dataPreSig === lastDataPreSig && cachedPrepared) {
-      if (lastRenderedViewW !== viewW) {
-        renderProjectedFromPrepared(cachedPrepared, { skipMorph: _skipMorph });
-      }
-      return { summaryBadge: cachedPrepared.summaryBadge };
     }
 
     const modelColorMap = new Map();
@@ -853,7 +848,6 @@ export function createSessionLineChart() {
       dataSig,
       summaryBadge,
     };
-    lastDataPreSig = dataPreSig;
     lastSummaryBadge = summaryBadge;
     renderProjectedFromPrepared(cachedPrepared, { skipMorph: _skipMorph });
     return { summaryBadge };
@@ -889,16 +883,18 @@ export function createSessionLineChart() {
     const points = rawItems;
 
     let hoverPoints = points;
+    const sampledByGroup = new Map();
     if (isMultiCompare) {
-      if (points.length > maxPlotPoints * targetKeys.length) {
-        const merged = [];
-        for (const gk of targetKeys) {
-          const rawSeries = points.filter((p) => p.modelGroupKey === gk && p.valid);
-          merged.push(...downsampleStepPointsForPlot(rawSeries, maxPlotPoints));
-        }
-        merged.sort((a, b) => a.idx - b.idx);
-        if (merged.length > 0) hoverPoints = merged;
+      const groups = new Map(targetKeys.map(key => [key, []]));
+      for (const point of validPoints) groups.get(point.modelGroupKey)?.push(point);
+      const merged = [];
+      const dense = points.length > maxPlotPoints * targetKeys.length;
+      for (const [key, series] of groups) {
+        const sampled = downsampleStepPointsForPlot(series, maxPlotPoints);
+        sampledByGroup.set(key, sampled);
+        if (dense) merged.push(...sampled);
       }
+      if (merged.length > 0) hoverPoints = merged.sort((a, b) => a.idx - b.idx);
     } else if (validPoints.length > maxPlotPoints) {
       hoverPoints = downsampleStepPointsForPlot(validPoints, maxPlotPoints);
     }
@@ -948,8 +944,7 @@ export function createSessionLineChart() {
 
         for (const gk of targetKeys) {
           const seriesColor = modelColorMap.get(gk) || accentColor;
-          const rawSeriesPts = points.filter((p) => p.modelGroupKey === gk && p.valid);
-          const seriesPts = downsampleStepPointsForPlot(rawSeriesPts, maxPlotPoints);
+          const seriesPts = sampledByGroup.get(gk);
           if (seriesPts.length === 0) continue;
           plottedSeriesByKey.set(gk, seriesPts);
 
