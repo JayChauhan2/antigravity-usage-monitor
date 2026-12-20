@@ -2,7 +2,11 @@
 
 import { buildOfficialQuotaPools } from '../../quota/pools.mjs';
 import { fetchGoogleAccount } from './http.mjs';
-import { loadNativeOAuthClients } from './native-clients.mjs';
+import {
+  isLegacyOfficialOAuthClientId,
+  isUnifiedOAuthClientId,
+  loadNativeOAuthClients,
+} from './native-clients.mjs';
 
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const OAUTH_USER_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
@@ -91,6 +95,7 @@ export async function exchangeGoogleAccountCode(
   return resolveGoogleCredential({
     token: { ...exchanged, expiry: new Date(Date.now() + exchanged.expires_in * 1000).toISOString() },
     ...(exchanged.id_token ? { id_token: exchanged.id_token } : {}),
+    ...(isUnifiedOAuthClientId(primaryId) ? { unified: true } : {}),
   }, { fetchFn, getClients: async () => clients });
 }
 
@@ -100,11 +105,18 @@ export async function resolveGoogleCredential(
 ) {
   let { access_token: accessToken, refresh_token: refreshToken, expiry } = credential.token;
   let idToken = credential.id_token;
+  let isUnified = credential?.unified === true;
   if (refresh || !accessToken || !Number.isFinite(Date.parse(expiry)) || Date.parse(expiry) <= Date.now() + 60_000) {
     const clients = await getClients();
     if (!clients.length) throw new Error('oauthClientUnavailable');
+    const orderedClients = isUnified
+      ? [
+          ...clients.filter((c) => isUnifiedOAuthClientId(c?.id)),
+          ...clients.filter((c) => !isUnifiedOAuthClientId(c?.id)),
+        ]
+      : clients;
     let refreshed = false;
-    for (const { id, secret } of clients) {
+    for (const { id, secret } of orderedClients) {
       const response = await fetchFn(OAUTH_TOKEN_URL, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(6000),
         body: new URLSearchParams({ client_id: id, client_secret: secret, grant_type: 'refresh_token', refresh_token: refreshToken }),
@@ -119,6 +131,8 @@ export async function resolveGoogleCredential(
       refreshToken = result.refresh_token || refreshToken;
       idToken = result.id_token;
       expiry = new Date(Date.now() + result.expires_in * 1000).toISOString();
+      if (isUnifiedOAuthClientId(id)) isUnified = true;
+      else if (isLegacyOfficialOAuthClientId(id)) isUnified = false;
       refreshed = true;
       break;
     }
@@ -136,6 +150,7 @@ export async function resolveGoogleCredential(
       token: { access_token: accessToken, refresh_token: refreshToken, token_type: 'Bearer', expiry },
       auth_method: 'consumer',
       id_token_email: user.email,
+      ...(isUnified ? { unified: true } : {}),
       ...(idToken ? { id_token: idToken } : {}),
       ...(Number.isSafeInteger(credential.aicode_scope_sign_out_attempted_at) &&
       credential.aicode_scope_sign_out_attempted_at > 0

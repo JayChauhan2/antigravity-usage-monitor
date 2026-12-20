@@ -161,6 +161,7 @@ export function normalizeAccountCredential(input, { allowedClientIds = null } = 
     },
     auth_method: 'consumer',
   };
+  if (source.unified === true) payload.unified = true;
   const idToken = source.id_token || token.id_token;
   if (typeof idToken === 'string' && idToken) payload.id_token = idToken;
   if (
@@ -184,6 +185,7 @@ export function serializeVaultCredential(credential) {
   return JSON.stringify({
     token: { refresh_token: refreshToken, token_type: 'Bearer' },
     auth_method: 'consumer',
+    ...(credential?.unified === true ? { unified: true } : {}),
   });
 }
 
@@ -392,6 +394,8 @@ export async function handleAccountCredentialAction(
     platform === 'win32'
       ? {
           target: 'gemini:antigravity',
+          unifiedTarget: 'gemini:antigravity-unified',
+          unifiedFlagFile: join(gemini, 'antigravity-unified-session'),
           vault: join(winVaultBaseDir, 'accounts.dpapi'),
           statusFile: join(winVaultBaseDir, 'switch-state.json'),
           scriptPath: ACCOUNT_CREDENTIALS_SCRIPT_FILE,
@@ -399,12 +403,19 @@ export async function handleAccountCredentialAction(
             join(gemini, 'jetski-standalone-oauth-token'),
             join(gemini, 'antigravity-cli', 'antigravity-oauth-token'),
           ],
+          unifiedFallbacks: [
+            join(gemini, 'jetski-standalone-oauth-token-unified'),
+            join(gemini, 'antigravity-cli', 'antigravity-oauth-token-unified'),
+          ],
         }
       : {
           target: 'gemini:antigravity',
+          unifiedTarget: 'gemini:antigravity-unified',
+          unifiedFlagFile: posixPaths.unifiedFlagFile,
           vault: posixPaths.vault,
           statusFile: posixPaths.statusFile,
           fallbacks: posixPaths.fallbacks,
+          unifiedFallbacks: posixPaths.unifiedFallbacks,
         };
 
   const effectiveStore =
@@ -707,7 +718,8 @@ export async function handleAccountCredentialAction(
       if (verified.email !== email) throw new Error('identityMismatch');
       const sealedCurrent = sealVaultCredential(verified.credential, email, entrySec);
       const tokenRotated =
-        verified.credential.token.refresh_token !== openedObj.token.refresh_token;
+        verified.credential.token.refresh_token !== openedObj.token.refresh_token ||
+        Boolean(verified.credential.unified) !== Boolean(openedObj.unified);
       const legacyUnminimized =
         useDiskSigCache && !entrySec?.enabled && saved.credential !== sealedCurrent.stored;
       let expectedCredForQuota = saved.credential;
@@ -835,6 +847,7 @@ export async function handleAccountCredentialAction(
     const updated = await runStore({
       action: 'scheduleSwitch',
       email,
+      unified: verified.credential?.unified === true,
       credential: hostSwitchCredential,
       vaultCredential: sealedCurrent.stored,
       expectedCredential: saved.credential,
