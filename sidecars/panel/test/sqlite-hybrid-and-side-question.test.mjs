@@ -1865,11 +1865,17 @@ test('Desktop keeps the requested chat separate until its summary reaches SQLite
   writeSimpleForkConvDb(dir, oldId, 4, 'Previous prompt', Date.parse('2026-12-01T00:00:00Z') / 1000);
 
   const builder = new URL('../backend/telemetry/service.mjs', import.meta.url).href;
+  const localSources = new URL('../backend/scanner/local-sources.mjs', import.meta.url).href;
+  const missingId = 'dddddddd-4444-4444-8444-444444444444';
+  const cloudId = 'eeeeeeee-5555-4555-8555-555555555555';
   const script = `
-    const [oldId, newId] = process.argv.slice(1);
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const [oldId, newId, missingId, cloudId, summaryDbPath] = process.argv.slice(1);
     const { buildTelemetryPayload } = await import(${JSON.stringify(builder)});
+    const { mergeLocalAndHubSummaries } = await import(${JSON.stringify(localSources)});
     const trajectorySummaries = {
       'cccccccc-3333-4333-8333-333333333333': { summary: 'Unrelated Hub chat' },
+      [cloudId]: { summary: 'Cloud chat', cloud: true, stepCount: 0 },
     };
     let summaryCalls = 0;
     globalThis.fetch = async (url, options) => {
@@ -1888,8 +1894,8 @@ test('Desktop keeps the requested chat separate until its summary reaches SQLite
       }
       return Response.json({});
     };
-    async function read(id) {
-      const { activeConversation: ac, runningConversations, conversations } = await buildTelemetryPayload(id);
+    async function read(id, force = false) {
+      const { activeConversation: ac, runningConversations, conversations } = await buildTelemetryPayload(id, force);
       return { id: ac.cascadeId, title: ac.title, output: ac.outputTokens, steps: ac.recentSteps.length,
         running: runningConversations.map(c => c.cascadeId), count: conversations.length, summaryCalls };
     }
@@ -1900,15 +1906,52 @@ test('Desktop keeps the requested chat separate until its summary reaches SQLite
     const live = await read(newId.toUpperCase());
     const automatic = await read('');
     const resumed = await read(newId);
-    process.stdout.write(JSON.stringify({ previous, pending, live, automatic, resumed }));
+
+    // 新会话落盘到本地 SQLite 摘要库后，后续轮询不再请求 Hub 全量摘要
+    const db = new DatabaseSync(summaryDbPath);
+    db.prepare(\`
+      INSERT INTO conversation_summaries (
+        conversation_id, title, status, parent_conversation_id, step_count, last_modified_time, app_data_dir, raw_summary
+      ) VALUES (?, ?, ?, '', ?, ?, 'antigravity', NULL)
+    \`).run(newId, 'New chat', 'CASCADE_RUN_STATUS_IDLE', 1, '2026-12-02T00:00:02Z');
+    db.close();
+    const afterSqliteFlush = await read(newId);
+
+    // 持续缺失的 UUID（如未入本地摘要库的云端/已删会话）在两次探测后进入退避冷却，避免 2s 轮询反复打全量 Hub RPC
+    const miss1 = await read(missingId);
+    const miss2 = await read(missingId);
+    const miss3Cooled = await read(missingId);
+    const miss4Forced = await read(missingId, true);
+
+    // Hub 返回带 cloud: true 的云端摘要时：不混入本地摘要且立即进入冷却，同时保持当前窗口 UUID 不回退旧会话
+    const cloud1 = await read(cloudId);
+    const cloud2Cooled = await read(cloudId);
+    const baseObj = { [oldId]: { summary: 'Previous chat' } };
+    const mergeCloudSameRef = mergeLocalAndHubSummaries(baseObj, trajectorySummaries, cloudId.toUpperCase()) === baseObj;
+    const mergeNullSafe = mergeLocalAndHubSummaries(baseObj, null, newId.toUpperCase()) === baseObj;
+    const mergeUpperHit = Boolean(mergeLocalAndHubSummaries(baseObj, trajectorySummaries, newId.toUpperCase())[newId]);
+
+    process.stdout.write(JSON.stringify({
+      previous, pending, live, automatic, resumed, afterSqliteFlush,
+      miss1, miss2, miss3Cooled, miss4Forced, cloud1, cloud2Cooled,
+      mergeCloudSameRef, mergeNullSafe, mergeUpperHit,
+    }));
   `;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, oldId, newId], {
-    env: {
-      ...process.env, ANTIGRAVITY_GEMINI_DIR: root, USAGE_MONITOR_APP_DATA_DIR: app,
-      USAGE_MONITOR_DATA_DIR: join(root, 'data'), ANTIGRAVITY_LS_ADDRESS: 'test.invalid',
-    },
-  });
-  const { previous, pending, live, automatic, resumed } = JSON.parse(stdout);
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ['--input-type=module', '-e', script, oldId, newId, missingId, cloudId, join(app, 'conversation_summaries.db')],
+    {
+      env: {
+        ...process.env, ANTIGRAVITY_GEMINI_DIR: root, USAGE_MONITOR_APP_DATA_DIR: app,
+        USAGE_MONITOR_DATA_DIR: join(root, 'data'), ANTIGRAVITY_LS_ADDRESS: 'test.invalid',
+      },
+    }
+  );
+  const {
+    previous, pending, live, automatic, resumed, afterSqliteFlush,
+    miss1, miss2, miss3Cooled, miss4Forced, cloud1, cloud2Cooled,
+    mergeCloudSameRef, mergeNullSafe, mergeUpperHit,
+  } = JSON.parse(stdout);
   assert.equal(previous.output, 200);
   assert.equal(previous.summaryCalls, 0);
   assert.equal(pending.id, newId);
@@ -1924,6 +1967,24 @@ test('Desktop keeps the requested chat separate until its summary reaches SQLite
   assert.equal(automatic.summaryCalls, live.summaryCalls);
   assert.equal(resumed.id, newId);
   assert.equal(resumed.output, 42);
+  assert.equal(afterSqliteFlush.id, newId);
+  assert.equal(afterSqliteFlush.summaryCalls, resumed.summaryCalls);
+  assert.equal(miss1.id, missingId);
+  assert.equal(miss1.steps, 0);
+  assert.equal(miss2.summaryCalls, miss1.summaryCalls + 1);
+  assert.equal(miss3Cooled.id, missingId);
+  assert.equal(miss3Cooled.steps, 0);
+  assert.equal(miss3Cooled.summaryCalls, miss2.summaryCalls);
+  assert.equal(miss4Forced.summaryCalls, miss3Cooled.summaryCalls + 1);
+  assert.equal(cloud1.id, cloudId);
+  assert.equal(cloud1.steps, 0);
+  assert.equal(cloud1.count, 2);
+  assert.equal(cloud2Cooled.id, cloudId);
+  assert.equal(cloud2Cooled.steps, 0);
+  assert.equal(cloud2Cooled.summaryCalls, cloud1.summaryCalls);
+  assert.equal(mergeCloudSameRef, true);
+  assert.equal(mergeNullSafe, true);
+  assert.equal(mergeUpperHit, true);
 });
 
 test('standalone /fork conversations remain top-level roots instead of subagents of their fork parent', async (t) => {
