@@ -54,8 +54,8 @@ import { buildKnownUpstreamModelMap, findTrajectoryCacheEntry } from './steps.mj
 import { buildOfficialQuotaPools, selectVisibleQuotaPools } from '../quota/pools.mjs';
 import {
   callLsRpc,
-  getCliFallbackQuotaSummary,
   getContextModelCatalog,
+  getLocalQuotaFallbackWhenUserStatusMissing,
   getOfficialQuotaSummary,
   readCliBillingProviderMode,
 } from '../upstream/rpc.mjs';
@@ -367,8 +367,8 @@ async function readTelemetrySources(
       : callLsRpc('GetAllCascadeTrajectories', {}, 5000, endpoint).catch(() => ({})),
     userStatus
       ? getOfficialQuotaSummary(forceQuotaRefresh, currentAccountName, endpoint)
-      : !isRemote && lsRuntimeEndpoint.addr !== 'test.invalid'
-        ? getCliFallbackQuotaSummary(forceQuotaRefresh, {
+      : !isRemote
+        ? getLocalQuotaFallbackWhenUserStatusMissing(forceQuotaRefresh, {
             onUpdate: () => clearTelemetryBuilderMemo(LOCAL_ENDPOINT_ID),
           })
         : null,
