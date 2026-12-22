@@ -257,6 +257,7 @@ export function executeSettingsAction(data) {
     devExpOverridesChanged;
   const bridgeAuxChanged =
     (updated.autoConfigureLaunch !== false) !== (current.autoConfigureLaunch !== false) ||
+    (updated.enableVsCodeIntegration !== false) !== (current.enableVsCodeIntegration !== false) ||
     (updated.enableRemoteSshTelemetry !== false) !== (current.enableRemoteSshTelemetry !== false);
   const cliConfigChanged =
     (updated.enableCliStatusLine !== false) !== (current.enableCliStatusLine !== false) ||
@@ -440,6 +441,7 @@ export function executeResetSettingsAction() {
   const prevVsCodeMountMode = normalizeVsCodeMountMode(current.vsCodeMountMode);
   const bridgeAuxChanged =
     (updated.autoConfigureLaunch !== false) !== (current.autoConfigureLaunch !== false) ||
+    (updated.enableVsCodeIntegration !== false) !== (current.enableVsCodeIntegration !== false) ||
     (updated.enableRemoteSshTelemetry !== false) !== (current.enableRemoteSshTelemetry !== false);
   void notifyOverlaySettingsChanged(updated);
   const prevHasComposerZones = hasActiveComposerZoneItems(current);

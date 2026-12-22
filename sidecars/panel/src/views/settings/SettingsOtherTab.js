@@ -19,6 +19,7 @@ import {
   isRiskyContextWindowEntryOpen,
   normalizeAutoConfigureLaunch as normalizeClientAutoConfigureLaunch,
   normalizeEnableRemoteSshTelemetry as normalizeClientEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration as normalizeClientEnableVsCodeIntegration,
   normalizeExperimentalQuotaReservation as normalizeClientExperimentalQuotaReservation,
 } from '../../../shared/settings-normalization.mjs';
 import {
@@ -61,6 +62,7 @@ export const SettingsOtherTab = defineComponent({
   setup({ onCleanup, getProps }) {
     let disposed = false;
     let draftAutoConfigureLaunch = true;
+    let draftEnableVsCodeIntegration = true;
     let draftEnableRemoteSshTelemetry = true;
     let draftDetectExternalQuotaUsage = false;
     let draftEnableCliUsageHook = false;
@@ -177,6 +179,26 @@ export const SettingsOtherTab = defineComponent({
         draftAutoConfigureLaunch = nextEnabled;
         autoLaunchToggle.setProps({ modelValue: nextEnabled ? 'on' : 'off' });
         await savePreferencePatch({ autoConfigureLaunch: nextEnabled }, showHostFeedback);
+      },
+    });
+
+    const vsCodeIntegrationLabelEl = h('span', {
+      className: 'settings-action-title',
+      text: t('settings.oth.vsCodeIntegrationLabel'),
+    });
+    const vsCodeIntegrationDescEl = h('span', {
+      className: 'settings-action-desc',
+      text: t('settings.oth.vsCodeIntegrationDesc'),
+    });
+    const vsCodeIntegrationToggle = ToggleSwitch({
+      modelValue: 'on',
+      ariaLabelKey: 'settings.oth.vsCodeIntegrationLabel',
+      preset: 'enable',
+      onUpdateModelValue: async (val) => {
+        const nextEnabled = val === 'on';
+        draftEnableVsCodeIntegration = nextEnabled;
+        vsCodeIntegrationToggle.setProps({ modelValue: nextEnabled ? 'on' : 'off' });
+        await savePreferencePatch({ enableVsCodeIntegration: nextEnabled }, showHostFeedback);
       },
     });
 
@@ -350,6 +372,13 @@ export const SettingsOtherTab = defineComponent({
         h('div', { className: 'settings-action-block' }, [
           h('div', { className: 'settings-action-info' }, [autoLaunchLabelEl, autoLaunchDescEl]),
           autoLaunchToggle.el,
+        ]),
+        h('div', { className: 'settings-action-block' }, [
+          h('div', { className: 'settings-action-info' }, [
+            vsCodeIntegrationLabelEl,
+            vsCodeIntegrationDescEl,
+          ]),
+          vsCodeIntegrationToggle.el,
         ]),
         h('div', { className: 'settings-action-block' }, [
           h('div', { className: 'settings-action-info' }, [remoteSshLabelEl, remoteSshDescEl]),
@@ -1548,6 +1577,9 @@ export const SettingsOtherTab = defineComponent({
       syncRebuildButtonState();
       modelDisplayCard.refs.renderSettings(settings);
       draftAutoConfigureLaunch = normalizeClientAutoConfigureLaunch(settings.autoConfigureLaunch);
+      draftEnableVsCodeIntegration = normalizeClientEnableVsCodeIntegration(
+        settings.enableVsCodeIntegration
+      );
       draftEnableRemoteSshTelemetry = normalizeClientEnableRemoteSshTelemetry(
         settings.enableRemoteSshTelemetry
       );
@@ -1582,6 +1614,9 @@ export const SettingsOtherTab = defineComponent({
       autoLaunchToggle.setProps({
         modelValue: draftAutoConfigureLaunch ? 'on' : 'off',
       });
+      vsCodeIntegrationToggle.setProps({
+        modelValue: draftEnableVsCodeIntegration ? 'on' : 'off',
+      });
       remoteSshToggle.setProps({
         modelValue: draftEnableRemoteSshTelemetry ? 'on' : 'off',
       });
@@ -1614,6 +1649,8 @@ export const SettingsOtherTab = defineComponent({
       patchText(hostPanelTitleEl, t('settings.oth.hostTitle'));
       patchText(autoLaunchLabelEl, t('settings.oth.autoLaunchLabel'));
       patchText(autoLaunchDescEl, t('settings.oth.autoLaunchDesc'));
+      patchText(vsCodeIntegrationLabelEl, t('settings.oth.vsCodeIntegrationLabel'));
+      patchText(vsCodeIntegrationDescEl, t('settings.oth.vsCodeIntegrationDesc'));
       patchText(remoteSshLabelEl, t('settings.oth.remoteSshLabel'));
       patchText(remoteSshDescEl, t('settings.oth.remoteSshDesc'));
       patchText(detectExternalQuotaLabelEl, t('settings.oth.detectExternalQuotaLabel'));
@@ -1624,6 +1661,9 @@ export const SettingsOtherTab = defineComponent({
       patchText(macWrapperRemoveBtnText, t('settings.oth.macRemoveWrapperBtn'));
       autoLaunchToggle.setProps({
         modelValue: draftAutoConfigureLaunch ? 'on' : 'off',
+      });
+      vsCodeIntegrationToggle.setProps({
+        modelValue: draftEnableVsCodeIntegration ? 'on' : 'off',
       });
       remoteSshToggle.setProps({
         modelValue: draftEnableRemoteSshTelemetry ? 'on' : 'off',
@@ -1684,6 +1724,7 @@ export const SettingsOtherTab = defineComponent({
       if (resetConfirmTimer) clearTimeout(resetConfirmTimer);
       modelDisplayCard.destroy();
       autoLaunchToggle.destroy();
+      vsCodeIntegrationToggle.destroy();
       remoteSshToggle.destroy();
       detectExternalQuotaToggle.destroy();
       promptCacheConfig.destroy();
@@ -1708,6 +1749,7 @@ export const SettingsOtherTab = defineComponent({
         stepModelSelect,
         modelDisplayCard,
         autoLaunchToggle,
+        vsCodeIntegrationToggle,
         remoteSshToggle,
         detectExternalQuotaToggle,
         promptCacheConfig,

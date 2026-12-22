@@ -6,7 +6,10 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { LOCAL_ENDPOINT_ID, detectVsCodeVariantFromUrl, isVsCodeHostUrl } from '../../shared/window-bridge-protocol.mjs';
 import { parseIdeRemoteAuthority, parseIdeWslAuthority } from '../../shared/workspace-uri.mjs';
-import { normalizeEnableRemoteSshTelemetry } from '../settings/schema.mjs';
+import {
+  normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
+} from '../settings/schema.mjs';
 import { resolveVsCodeDevToolsPortCandidates } from '../host/vscode-support.mjs';
 import { lsRuntimeEndpoint } from '../core/environment.mjs';
 import { fetchLocalCdpJsonList, rememberAllowedDynamicOrigin } from './transports.mjs';
@@ -902,12 +905,14 @@ export function createWindowTargetDiscovery({
     const remoteSshEnabled = normalizeEnableRemoteSshTelemetry(
       curSettings.enableRemoteSshTelemetry
     );
+    const vsCodeEnabled = normalizeEnableVsCodeIntegration(curSettings.enableVsCodeIntegration);
     const primaryCandidates = resolveDevToolsPortCandidates(env, platform, homeDir);
     const vsCodeCandidates = includeVsCode
       ? Array.from(
           new Set([
             ...resolveVsCodeDevToolsPortCandidates(env, platform, homeDir, null, {
               enableRemoteSsh: remoteSshEnabled,
+              enableVsCode: vsCodeEnabled,
             }),
             ...rememberedVsCodePortFiles,
           ])

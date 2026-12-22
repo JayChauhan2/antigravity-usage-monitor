@@ -1565,6 +1565,23 @@ export function normalizeEnableRemoteSshTelemetry(val) {
 }
 
 /**
+ * 归一化标准 VS Code / VS Code Insiders 集成开关（控制 `argv.json` 维护、端口探测和窗口胶囊注入，默认 `true`）。
+ *
+ * @param {unknown} val
+ * @returns {boolean}
+ */
+export function normalizeEnableVsCodeIntegration(val) {
+  if (val === undefined || val === null || val === '') return true;
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (lower === 'false' || lower === '0' || lower === 'off') return false;
+    if (lower === 'true' || lower === '1' || lower === 'on') return true;
+    return true;
+  }
+  return Boolean(val);
+}
+
+/**
  * 归一化 Antigravity CLI `#usage` / `#history` `PreInvocation` Hook 开关（默认 `false`，按需显式开启）。
  *
  * @param {unknown} val
