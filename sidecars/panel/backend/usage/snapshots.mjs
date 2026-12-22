@@ -15,7 +15,11 @@ import {
   finishSpeed,
   roundMetric,
 } from '../metrics/measurement.mjs';
-import { formatUpstreamModelId } from '../pricing/model-pricing.mjs';
+import {
+  formatUpstreamModelId,
+  getCanonicalModelGroupKey,
+  preferCanonicalModelGroupLabel,
+} from '../pricing/model-pricing.mjs';
 import { computeModelHourlyCongestionScore } from '../../shared/telemetry-display-rules.mjs';
 import { normalizeWorkspaceBucket } from '../../shared/workspace-uri.mjs';
 import { getEndpointCacheStore, isTrueRemoteEndpoint } from '../upstream/endpoints.mjs';
@@ -570,13 +574,14 @@ export function accumulateStepIntoCongestion(acc, st, mInfo, tMs = 0) {
   );
   if (isFailed && !hasKnownModel) return;
 
-  const baseLabel = String(mInfo?.baseLabel || mInfo?.label || rawKey || 'Unknown').trim();
-  let mAgg = acc.perModel.get(baseLabel);
+  const rawBaseLabel = String(mInfo?.baseLabel || mInfo?.label || rawKey || 'Unknown').trim();
+  const groupKey = getCanonicalModelGroupKey(rawBaseLabel) || rawBaseLabel;
+  let mAgg = acc.perModel.get(groupKey);
   if (!mAgg) {
     mAgg = {
-      label: baseLabel,
-      baseLabel,
-      shortName: mInfo?.shortName || baseLabel,
+      label: rawBaseLabel,
+      baseLabel: rawBaseLabel,
+      shortName: mInfo?.shortName || rawBaseLabel,
       shortNameCounts: new Map(),
       fallbackModelId:
         mInfo?.modelId && mInfo.modelId !== 'unknown'
@@ -591,8 +596,11 @@ export function accumulateStepIntoCongestion(acc, st, mInfo, tMs = 0) {
       rateLimitCount: 0,
       hourlyBuckets: new Map(),
     };
-    acc.perModel.set(baseLabel, mAgg);
+    acc.perModel.set(groupKey, mAgg);
   }
+  const preferredLabel = preferCanonicalModelGroupLabel(mAgg.label, rawBaseLabel);
+  mAgg.label = preferredLabel;
+  mAgg.baseLabel = preferredLabel;
 
   if (mInfo?.shortName) {
     mAgg.shortNameCounts.set(mInfo.shortName, (mAgg.shortNameCounts.get(mInfo.shortName) || 0) + 1);

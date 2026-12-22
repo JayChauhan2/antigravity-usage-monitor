@@ -49,6 +49,7 @@ import { formatAgentLabel } from '../domain/agentPresentation.js';
 import { getDefaultCtxInspectorAgentId, resolveScopedConversation } from '../domain/telemetrySelectors.js';
 import { telemetryStore } from '../store/telemetryState.js';
 import { getVisibleMonitorView, uiStore } from '../store/uiStore.js';
+import { preferCanonicalModelGroupLabel } from '../../shared/telemetry-display-rules.mjs';
 import { MODEL_COLOR_VARS, getStepModelGroupKey } from '../components/charts/stepChartMath.js';
 
 
@@ -633,12 +634,16 @@ export const StepsDetailView = defineComponent({
         const stepModelOptionMap = new Map();
         for (const st of steps) {
           const gk = getStepModelGroupKey(st);
+          const disp = resolveModelDisplayInfo(st, displaySettings, { fallback: gk });
+          const dispLabel = disp.baseText || disp.text || gk;
           if (!stepModelOptionMap.has(gk)) {
-            const disp = resolveModelDisplayInfo(st, displaySettings, { fallback: gk });
             stepModelOptionMap.set(gk, {
-              label: disp.baseText || disp.text || gk,
+              label: dispLabel,
               calls: 0,
             });
+          } else {
+            const entry = stepModelOptionMap.get(gk);
+            entry.label = preferCanonicalModelGroupLabel(entry.label, dispLabel);
           }
           stepModelOptionMap.get(gk).calls += 1;
         }

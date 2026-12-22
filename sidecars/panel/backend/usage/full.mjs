@@ -8,7 +8,7 @@
 
 
 import { ALL_CONSUMPTION_COMPUTE_FLAGS } from '../../shared/settings-normalization.mjs';
-import { sameStableDynamicModelMap } from '../pricing/model-pricing.mjs';
+import { getCanonicalModelGroupKey, sameStableDynamicModelMap } from '../pricing/model-pricing.mjs';
 import {
   MAX_TREND_TIMESTAMP_MS,
   accumulateStepIntoBucket,
@@ -652,7 +652,7 @@ export function aggregateMultiWindowUsage({
               externalChannelBuckets.set(stepPool.billingChannel, chBucket);
             }
             accumulateStepIntoBucket(chBucket.bTotal, stepUsage, cascadeId);
-            const cleanModel = mInfo.baseLabel || mInfo.label || '';
+            const cleanModel = getCanonicalModelGroupKey(mInfo.baseLabel || mInfo.label || '');
             if (cleanModel && !chBucket.models.includes(cleanModel) && chBucket.models.length < 6) {
               chBucket.models.push(cleanModel);
             }
@@ -685,7 +685,7 @@ export function aggregateMultiWindowUsage({
             sessStat.calls += 1;
             if (qMs > sessStat.lastActivityMs) sessStat.lastActivityMs = qMs;
           }
-          const quotaModelKey = mInfo.baseLabel || mInfo.label || '';
+          const quotaModelKey = getCanonicalModelGroupKey(mInfo.baseLabel || mInfo.label || '');
           if (qMs >= poolBucketEntry.start5hMs) {
             accumulateStepIntoBucket(poolBucketEntry.b5h, stepUsage, cascadeId);
             if (stepUsage.resolvedCost > 0 && stepTotalTokens > 0) {

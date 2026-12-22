@@ -22,6 +22,65 @@ export const THIRD_PARTY_POOL_RE =
   /3p|claude|anthropic|fable|gpt|openai|oss|sonnet|opus|haiku|third[-_\s]?party/i;
 
 /**
+ * 匹配 Google 已正式去掉版本号 `"4"` 的 6 个 Gemini 元素代号展示名（`Gemini 4 Neon` 等）。
+ * 严格限定 6 个无跨代重名风险的元素代号，不触碰 `Gemini 3.x / 2.5` 等数字版本模型，
+ * 替换时完整保留档位后缀（如 `(XHigh)`）和外部渠道后缀（如 ` · <来源>`）。
+ */
+const LEGACY_GEMINI4_ELEMENT_LABEL_RE =
+  /^(Gemini)\s+4\s+(Argon|Carbon|Neon|Hydrogen|Helium|Helix)\b/i;
+
+/**
+ * 判断模型展示名是否属于旧版带 `"4"` 的 Gemini 元素系列标签（如 `Gemini 4 Neon`）。
+ *
+ * @param {unknown} label
+ * @returns {boolean}
+ */
+export function isLegacyGemini4ElementLabel(label = '') {
+  return LEGACY_GEMINI4_ELEMENT_LABEL_RE.test(String(label || '').trim());
+}
+
+/**
+ * 将旧版带 `"4"` 的 Gemini 元素展示名归一化为去 `"4"` 现行官方名（保留档位和外部渠道后缀）。
+ * 非元素模型原样返回。
+ *
+ * @param {unknown} label
+ * @returns {string}
+ */
+export function stripLegacyGemini4ElementVersion(label = '') {
+  const s = String(label || '').trim();
+  if (!s || !LEGACY_GEMINI4_ELEMENT_LABEL_RE.test(s)) return s;
+  return s.replace(LEGACY_GEMINI4_ELEMENT_LABEL_RE, '$1 $2');
+}
+
+/**
+ * 提取跨后端聚合、配额单模型校准、CLI 报表和前端图表筛选共用的规范模型分组键。
+ *
+ * @param {unknown} label
+ * @returns {string}
+ */
+export function getCanonicalModelGroupKey(label = '') {
+  return stripLegacyGemini4ElementVersion(label);
+}
+
+/**
+ * 在同一模型分组桶内合并展示名：若新旧名称同桶共存，优先升级为去掉 `"4"` 的官方现行名。
+ *
+ * @param {unknown} currentLabel
+ * @param {unknown} candidateLabel
+ * @returns {string}
+ */
+export function preferCanonicalModelGroupLabel(currentLabel = '', candidateLabel = '') {
+  const cur = String(currentLabel || '').trim();
+  const cand = String(candidateLabel || '').trim();
+  if (!cur) return cand;
+  if (!cand) return cur;
+  if (isLegacyGemini4ElementLabel(cur) && !isLegacyGemini4ElementLabel(cand)) {
+    return cand;
+  }
+  return cur;
+}
+
+/**
  * 判断模型或配额桶文本是否归属第三方模型池（Claude & GPT / OSS / 3P）。
  *
  * @param {unknown} text
