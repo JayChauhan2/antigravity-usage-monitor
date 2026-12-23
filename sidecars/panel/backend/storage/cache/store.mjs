@@ -18,6 +18,7 @@ import {
   tcsRekeyBackup,
 } from './json-files.mjs';
 import { hasBuiltinNodeSqlite } from '../sqlite/client.mjs';
+import { existsSync } from 'node:fs';
 import { createTrajectorySqliteLedger } from '../ledger/store.mjs';
 import { searchInMemoryTrajectoryEntries } from '../ledger/search.mjs';
 import { tslReadLedgerVersionMeta } from '../ledger/read.mjs';
@@ -469,6 +470,7 @@ export function createTrajectoryCacheStore({
     }
 
     cancelFlushTimer();
+    cancelSearchBackfill();
     loadedOnce = true;
     cacheObj = retainedEntries;
     sharedEntries = null;
@@ -491,7 +493,27 @@ export function createTrajectoryCacheStore({
     return true;
   }
 
+  let searchTimer = null;
+  function cancelSearchBackfill() {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+
+  // 每轮只构建少量文档，在事务之间让出事件循环。失败时由下一次搜索恢复。
+  function scheduleSearchBackfill(progress, dirs, geminiDir) {
+    if (!progress?.remaining || !progress.indexed || searchTimer || typeof setTimeout !== 'function') return;
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      try {
+        const batch = sqliteLedger.backfillSearchIndex({ maxBatch: 8, budgetMs: 10, brainDirs: dirs, geminiDir });
+        scheduleSearchBackfill(batch, dirs, geminiDir);
+      } catch { /* retry on demand */ }
+    }, 40);
+    searchTimer.unref?.();
+  }
+
   function closeSqliteConnection() {
+    cancelSearchBackfill();
     try {
       sqliteLedger?.close?.();
     } catch {
@@ -895,14 +917,27 @@ export function createTrajectoryCacheStore({
       return { indexed: 0, remaining: 0 };
     },
     searchSessions(options = {}) {
-      ensureLoaded();
-      syncExternalIfDue();
       if (useSqlite && sqliteLedger) {
+        // 已有账本可直接查索引；首次迁移和异常恢复仍走正常初始化。
+        if (!loadedOnce && (!existsSync(sqliteFilePath) || (cacheFilePath && existsSync(cacheFilePath)))) ensureLoaded();
+        if (loadedOnce) syncExternalIfDue();
         if (dirtyUpserts.size > 0 || dirtyRemovals.size > 0 || pendingEpochBump) {
           flushTrajectoryCacheNow();
         }
-        return sqliteLedger.searchSessions(options);
+        let result;
+        try {
+          result = sqliteLedger.searchSessions(options);
+        } catch (err) {
+          if (loadedOnce) throw err;
+          ensureLoaded();
+          result = sqliteLedger.searchSessions(options);
+        }
+        if (!options.readOnly && options.allowWriteBackfill !== false && options.maxBackfill == null) {
+          scheduleSearchBackfill(result.backfill, options.brainDirs, options.geminiDir);
+        }
+        return result;
       }
+      ensureLoaded();
       return searchInMemoryTrajectoryEntries(Object.entries(cacheObj), {
         ...options,
         brainDirs: options.brainDirs || brainDirs,

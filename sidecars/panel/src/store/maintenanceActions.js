@@ -134,19 +134,24 @@ function compareClientSemver(a, b) {
   return pa.pre < pb.pre ? -1 : pa.pre > pb.pre ? 1 : 0;
 }
 
-export async function triggerPluginUpdate({ pollIntervalMs = 750, maxWaitMs = 300_000 } = {}) {
-  clearPluginUpdateNotice();
+let pendingPluginUpdate = null;
+
+export function triggerPluginUpdate(options = {}) {
+  if (pendingPluginUpdate?.context.isValid()) return pendingPluginUpdate.promise;
   const context = captureEndpointContext();
+  const promise = runPluginUpdate(context, options).finally(() => {
+    if (pendingPluginUpdate?.context === context) pendingPluginUpdate = null;
+  });
+  pendingPluginUpdate = { context, promise };
+  return promise;
+}
+
+async function runPluginUpdate(context, { pollIntervalMs = 750, maxWaitMs = 300_000 }) {
+  clearPluginUpdateNotice();
   let res = await postPluginUpdate(context);
   assertRequestContext(context);
-  if (res?.cloudStatus) {
-    const cur = telemetryStore.getState().telemetry;
-    if (cur) {
-      telemetryStore.setState({
-        telemetry: { ...cur, cloudStatus: res.cloudStatus },
-      });
-    }
-  }
+  const cur = telemetryStore.getState().telemetry;
+  if (cur && res?.cloudStatus) telemetryStore.setState({ telemetry: { ...cur, cloudStatus: res.cloudStatus } });
   if ((res?.accepted || res?.inProgress) && !res?.restarting && res?.ok !== false) {
     const startingVersion =
       res?.previousVersion ||
@@ -165,21 +170,24 @@ export async function triggerPluginUpdate({ pollIntervalMs = 750, maxWaitMs = 30
     let consecutiveIdleWithoutResult = 0;
     let settledRes = null;
 
+    let missedSince = 0;
     while (Date.now() < deadlineMs) {
-      await new Promise((r) => setTimeout(r, stepDelayMs));
+      const delay = stepDelayMs * (1 + Math.min(3, consecutiveNulls));
+      await new Promise((r) => setTimeout(r, Math.min(delay, deadlineMs - Date.now())));
       assertRequestContext(context);
       const tel = await fetchTelemetry({ silent: true }).catch(() => null);
       assertRequestContext(context);
-      if (!tel) {
+      if (!tel?.cloudStatus) {
+        if (!consecutiveNulls) missedSince = Date.now();
         consecutiveNulls += 1;
-        if (consecutiveNulls >= 30) {
+        if (consecutiveNulls >= 30 || Date.now() - missedSince >= 29 * stepDelayMs) {
           settledRes = { ok: false, message: '' };
           break;
         }
         continue;
       }
       consecutiveNulls = 0;
-      const cs = tel.cloudStatus || null;
+      const cs = tel.cloudStatus;
       if (
         cs?.currentPluginVersion &&
         startingVersion &&
@@ -249,6 +257,7 @@ export async function triggerPluginUpdate({ pollIntervalMs = 750, maxWaitMs = 30
   }
   if (res?.ok && res?.restarting) {
     await new Promise((r) => setTimeout(r, 1100));
+    assertRequestContext(context);
     const reloadAction = triggerSidecarBundleReload(`plugin-update-${Date.now()}`);
     if (reloadAction.mode === 'location') {
       return res;

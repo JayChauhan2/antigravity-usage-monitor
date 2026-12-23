@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { saveSettingsPatch, resetAllSettings } from '../src/store/settingsActions.js';
 import { telemetryStore } from '../src/store/telemetryState.js';
-import { captureEndpointContext, resetTelemetryForEndpointSwitch, stopAsyncTelemetryLoop, fetchTelemetry, prefetchConsumptionPresets, selectConsumptionTimeRange } from '../src/store/telemetryActions.js';
+import { captureEndpointContext, resetTelemetryForEndpointSwitch, stopAsyncTelemetryLoop, fetchTelemetry, prefetchConsumptionPresets, selectConsumptionTimeRange, selectConversation } from '../src/store/telemetryActions.js';
 import { recordConsumptionSliceToCache, recordConversationViewToCache, getConsumptionRangeCacheEntry, getConversationViewCacheEntry } from '../src/store/telemetryCache.js';
 import { callSidecarApi, canSafelyReloadSidecarWindow, deliverCdpBridgeResponses } from '../src/core/httpClient.js';
 import {
@@ -148,6 +148,356 @@ test('frontend:F01: revision-only telemetry reuses omitted arrays and explicit e
   assert.deepEqual(state.activeConversation.recentSteps, []);
   assert.deepEqual(state.activeConversation.agents[0].recentSteps, []);
   assert.deepEqual(state.conversations, []);
+});
+
+test('Wave 2D restores ordered lists before step patches and retries one full snapshot on a bad base', async (t) => {
+  const previous = telemetryStore.getState();
+  resetTelemetryForEndpointSwitch();
+  t.after(() => { resetTelemetryForEndpointSwitch(); stopAsyncTelemetryLoop(); telemetryStore.setState(previous, { sync: true }); });
+  const first = {
+    displayDelta: 1, conversationsRevision: 'c1', usageDisplayRevision: 'u1', agentRevision: 'a1',
+    stepRevision: 's1', conversations: [{ cascadeId: 'root' }, { cascadeId: 'b' }],
+    activeConversation: { cascadeId: 'root', recentSteps: [{ stepIndex: 0 }], agents: [
+      { agentId: 'main', cascadeId: 'root', label: 'old' },
+      { agentId: 'sub', cascadeId: 'sub', recentSteps: [{ stepIndex: 3 }] },
+    ] },
+    consumption: { trendSeries: [{ startMs: 1 }, { startMs: 2 }] },
+  };
+  const immutable = structuredClone(first);
+  const patch = (key, ops) => ({ baseRevision: key + '1', revision: key + '2', oldLength: 2, newLength: 2, ops });
+  const second = {
+    displayDelta: 1, conversationsRevision: 'c2', conversationsUnchanged: false,
+    conversationsPatch: patch('c', [[1, 1], { cascadeId: 'new' }]),
+    agentRevision: 'a2', agentsUnchanged: false,
+    agentSummariesPatch: patch('a', [{ agentId: 'main', cascadeId: 'root', label: 'changed' }, [1, 1]]),
+    usageDisplayRevision: 'u2', usageDisplayUnchanged: false,
+    trendSeriesPatch: patch('u', [[0, 1], { startMs: 2, calls: 3 }]),
+    stepRevision: 's2', stepsUnchanged: false, stepPatch: { baseRevision: 's1', lists: [
+      { listIndex: 0, agentId: 'main', agentCascadeId: 'root', oldLength: 1, newLength: 2,
+        prefix: 0, suffix: 1, items: [{ stepIndex: 1 }] },
+      { listIndex: 2, agentId: 'sub', agentCascadeId: 'sub', oldLength: 1, newLength: 1,
+        prefix: 1, suffix: 0, items: [] },
+    ] },
+    activeConversation: { cascadeId: 'root' }, consumption: {},
+  };
+  const bad = structuredClone(second);
+  bad.agentSummariesPatch.baseRevision = 'expired';
+  delete bad.conversationsPatch;
+  delete bad.trendSeriesPatch;
+  delete bad.stepPatch;
+  bad.stepsUnchanged = true;
+  const fresh = { ...structuredClone(first), conversationsRevision: 'c3', conversations: [{ cascadeId: 'fresh' }] };
+  const replies = [first, second, bad, fresh];
+  const calls = [];
+  installWindow(t, { sidecar: { fetch: async path => {
+    calls.push(new URL(path, 'http://local').searchParams);
+    return response(replies.shift());
+  } } });
+  telemetryStore.setState({ selectedTimeRange: 'today', hostRouteConversationId: '' });
+  await fetchTelemetry();
+  const actual = await fetchTelemetry();
+  assert.equal(calls[1].get('listPatches'), '1');
+  assert.deepStrictEqual(actual.conversations, [{ cascadeId: 'b' }, { cascadeId: 'new' }]);
+  assert.equal(actual.activeConversation.agents[0].label, 'changed');
+  assert.deepStrictEqual(actual.activeConversation.agents[1].recentSteps, [{ stepIndex: 3 }]);
+  assert.deepStrictEqual(actual.activeConversation.recentSteps, [{ stepIndex: 1 }, { stepIndex: 0 }]);
+  assert.deepStrictEqual(actual.consumption.trendSeries, [{ startMs: 1 }, { startMs: 2, calls: 3 }]);
+  assert.deepStrictEqual(first, immutable);
+  const recovered = await fetchTelemetry();
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3].has('listPatches'), false);
+  assert.equal(calls[3].has('displayDelta'), false);
+  for (const key of ['stepRevision', 'conversationsRevision', 'usageDisplayRevision', 'agentRevision', 'rankRevision']) {
+    assert.equal(calls[3].get(key), '');
+  }
+  assert.deepStrictEqual(recovered.conversations, fresh.conversations);
+});
+
+test('Wave 2D malformed list intervals, duplicate rows, scope and step identity mismatches reject atomically', async () => {
+  const { restoreDisplayListPatches } = await import('../src/store/telemetryReconcile.js');
+  const list = { revision: 'c1', conversations: [{ cascadeId: 'a' }, { cascadeId: 'b' }] };
+  const agents = { revision: 'a1', cascadeId: 'a', summaries: [{ agentId: 'main' }, { agentId: 'sub' }] };
+  const steps = { cascadeId: 'a', agentIds: ['main', 'sub'], agentCascadeIds: ['', ''] };
+  const valid = {
+    displayDelta: 1, conversationsUnchanged: false, conversationsRevision: 'c2',
+    conversationsPatch: { revision: 'c2', baseRevision: 'c1', oldLength: 2, newLength: 2, ops: [[0, 2]] },
+    agentRevision: 'a2', agentsUnchanged: false, stepsUnchanged: true, activeConversation: { cascadeId: 'a' },
+    agentSummariesPatch: { revision: 'a2', baseRevision: 'a1', oldLength: 2, newLength: 2, ops: [[0, 2]] },
+  };
+  for (const change of [
+    p => { p.displayDelta = 0; }, p => { p.conversationsUnchanged = true; },
+    p => { p.conversationsPatch.baseRevision = 'stale'; }, p => { p.conversationsPatch.oldLength = 1; },
+    p => { p.agentRevision = 'stale'; }, p => { p.agentSummariesPatch.newLength = 4; },
+    p => { p.activeConversation.cascadeId = 'other'; }, p => { p.agentsUnchanged = true; },
+    ...[[[0, 3]], [[1, 1], [1, 1]], [[1, 1], [0, 1]], [[0, 1], { agentId: 'sub', recentSteps: [] }],
+      [[0, 1], { agentId: 'changed' }], [[0.5, 1]], [[0, -1]]].map(ops => p => { p.agentSummariesPatch.ops = ops; }),
+  ]) {
+    const data = structuredClone(valid);
+    change(data);
+    const before = structuredClone(data);
+    assert.equal(restoreDisplayListPatches(data, list, agents, null, steps), false);
+    assert.deepStrictEqual(data, before);
+  }
+});
+
+test('frontend:F01b: displayDelta=1 restores omitted agent summaries and rankings and retries cleanly on mismatch', async (t) => {
+  const previous = telemetryStore.getState();
+  resetTelemetryForEndpointSwitch();
+  t.after(() => { resetTelemetryForEndpointSwitch(); stopAsyncTelemetryLoop(); telemetryStore.setState(previous, { sync: true }); });
+  const steps = [{ stepIndex: 1 }];
+  const childSteps = [{ stepIndex: 2 }];
+  const topConvs = [{ cascadeId: 'same', title: 'Top' }];
+  const topWs = [{ workspaceKey: 'ws', label: 'WS' }];
+  const congestion = [{ modelKey: 'm1', calls: 3, hourly: [] }];
+  const modelBreakdown = [{ modelKey: 'm1', costUsd: 0.2 }];
+  const payloads = [
+    {
+      displayDelta: 1,
+      stepRevision: 's1',
+      agentRevision: 'a1',
+      rankRevision: 'r1',
+      activeConversation: {
+        cascadeId: 'same',
+        recentSteps: steps,
+        agents: [
+          { agentId: 'main', isMain: true, label: 'Main' },
+          { agentId: 'child', cascadeId: 'c1', label: 'Child', recentSteps: childSteps },
+        ],
+      },
+      consumption: {
+        topConversations: topConvs,
+        topWorkspaces: topWs,
+        modelCongestion: congestion,
+      },
+      modelBreakdown,
+    },
+    {
+      displayDelta: 1,
+      stepRevision: 's1',
+      stepsUnchanged: true,
+      agentRevision: 'a1',
+      agentsUnchanged: true,
+      rankRevision: 'r1',
+      rankingsUnchanged: true,
+      activeConversation: { cascadeId: 'same' },
+      consumption: {},
+    },
+    {
+      displayDelta: 1,
+      stepRevision: 's1',
+      stepsUnchanged: true,
+      agentRevision: 'stale-agent',
+      agentsUnchanged: true,
+      rankRevision: 'r1',
+      rankingsUnchanged: true,
+      activeConversation: { cascadeId: 'same' },
+      consumption: {},
+    },
+    {
+      displayDelta: 1,
+      stepRevision: 's1',
+      stepsUnchanged: true,
+      agentRevision: 'a2',
+      agentsUnchanged: false,
+      rankRevision: 'r1',
+      rankingsUnchanged: true,
+      activeConversation: {
+        cascadeId: 'same',
+        agents: [
+          { agentId: 'main', isMain: true, label: 'Main 2' },
+          { agentId: 'child', cascadeId: 'c1', label: 'Child 2' },
+        ],
+      },
+      consumption: {},
+    },
+  ];
+  const calls = [];
+  installWindow(t, { sidecar: { fetch: async (path) => { calls.push(new URL(path, 'http://local').searchParams); return response(payloads.shift()); } } });
+  telemetryStore.setState({ selectedTimeRange: 'today', hostRouteConversationId: '' });
+  const first = await fetchTelemetry();
+  const second = await fetchTelemetry();
+  assert.equal(calls[1].get('displayDelta'), '1');
+  assert.equal(calls[1].get('agentRevision'), 'a1');
+  assert.equal(calls[1].get('rankRevision'), 'r1');
+  assert.equal(second.activeConversation.agents, first.activeConversation.agents);
+  assert.equal(second.activeConversation.recentSteps, steps);
+  assert.equal(second.consumption.topConversations, topConvs);
+  assert.equal(second.consumption.topWorkspaces, topWs);
+  assert.equal(second.consumption.modelCongestion, congestion);
+  assert.equal(second.modelBreakdown, modelBreakdown);
+
+  const recovered = await fetchTelemetry();
+  assert.equal(calls[3].get('agentRevision'), '');
+  assert.equal(recovered.activeConversation.agents[1].label, 'Child 2');
+  assert.equal(recovered.activeConversation.agents[1].recentSteps, childSteps);
+  assert.equal(recovered.modelBreakdown, modelBreakdown);
+});
+
+test('frontend:F01c: displayDelta=1 applies single-interval stepPatch without mutating cached bases and falls back on malformed patch', async (t) => {
+  const previous = telemetryStore.getState();
+  resetTelemetryForEndpointSwitch();
+  t.after(() => { resetTelemetryForEndpointSwitch(); stopAsyncTelemetryLoop(); telemetryStore.setState(previous, { sync: true }); });
+  const s1 = { stepIndex: 1, outputTokens: 10 };
+  const s2 = { stepIndex: 2, outputTokens: 20 };
+  const s3 = { stepIndex: 3, outputTokens: 30 };
+  const c1 = { stepIndex: 10, outputTokens: 5 };
+  const payloads = [
+    {
+      displayDelta: 1,
+      stepRevision: 'rev-1',
+      agentRevision: 'ag-1',
+      activeConversation: {
+        cascadeId: 'same',
+        recentSteps: [s2, s1],
+        agents: [
+          { agentId: 'main', cascadeId: 'same', isMain: true },
+          { agentId: 'child-1', cascadeId: 'c-1', recentSteps: [c1] },
+        ],
+      },
+    },
+    {
+      displayDelta: 1,
+      stepRevision: 'rev-2',
+      stepsUnchanged: false,
+      agentRevision: 'ag-1',
+      agentsUnchanged: true,
+      stepPatch: {
+        baseRevision: 'rev-1',
+        lists: [
+          { listIndex: 0, agentId: 'main', agentCascadeId: 'same', oldLength: 2, newLength: 3, prefix: 0, suffix: 2, items: [s3] },
+          { listIndex: 2, agentId: 'child-1', agentCascadeId: 'c-1', oldLength: 1, newLength: 1, prefix: 1, suffix: 0, items: [] },
+        ],
+      },
+      activeConversation: { cascadeId: 'same' },
+    },
+    {
+      displayDelta: 1,
+      stepRevision: 'rev-3',
+      stepsUnchanged: false,
+      stepPatch: {
+        baseRevision: 'rev-2',
+        lists: [
+          { listIndex: 0, agentId: 'main', agentCascadeId: 'same', oldLength: 99, newLength: 100, prefix: 0, suffix: 99, items: [s3] },
+        ],
+      },
+      activeConversation: { cascadeId: 'same', agents: [{ agentId: 'main', cascadeId: 'same', isMain: true }] },
+    },
+    {
+      stepRevision: 'rev-3',
+      activeConversation: {
+        cascadeId: 'same',
+        recentSteps: [s3, s2, s1],
+        agents: [
+          { agentId: 'main', cascadeId: 'same', isMain: true },
+          { agentId: 'child-1', cascadeId: 'c-1', recentSteps: [c1] },
+        ],
+      },
+    },
+  ];
+  const calls = [];
+  installWindow(t, { sidecar: { fetch: async (path) => { calls.push(new URL(path, 'http://local').searchParams); return response(payloads.shift()); } } });
+  telemetryStore.setState({ selectedTimeRange: 'today', hostRouteConversationId: '' });
+
+  await fetchTelemetry();
+  const patched = await fetchTelemetry();
+  assert.deepEqual(patched.activeConversation.recentSteps, [s3, s2, s1]);
+  assert.equal(patched.activeConversation.recentSteps[1], s2);
+  assert.equal(patched.activeConversation.agents[1].recentSteps[0], c1);
+
+  const recovered = await fetchTelemetry();
+  assert.equal(calls[3].get('stepRevision'), '');
+  assert.equal(calls[3].get('displayDelta'), null);
+  assert.equal(recovered.activeConversation.recentSteps.length, 3);
+});
+
+test('frontend:F01d: store publishes stepRevision changes on isReverted/rootTurnPromptClean and blocks late switch responses', async (t) => {
+  const previous = telemetryStore.getState();
+  resetTelemetryForEndpointSwitch();
+  t.after(() => { resetTelemetryForEndpointSwitch(); stopAsyncTelemetryLoop(); telemetryStore.setState(previous, { sync: true }); });
+
+  const s1 = { stepIndex: 1, outputTokens: 10, rootTurnPromptClean: 'v1' };
+  const s2 = { stepIndex: 2, outputTokens: 20, rootTurnPromptClean: 'v1' };
+  const payloads = [
+    {
+      displayDelta: 1,
+      stepRevision: 'r1',
+      activeConversation: {
+        cascadeId: 'conv-a',
+        recentSteps: [s2, s1],
+        agents: [{ agentId: 'main', cascadeId: 'conv-a', isMain: true }],
+      },
+    },
+    {
+      displayDelta: 1,
+      stepRevision: 'r2',
+      stepsUnchanged: false,
+      stepPatch: {
+        baseRevision: 'r1',
+        lists: [
+          { listIndex: 0, agentId: 'main', agentCascadeId: 'conv-a', oldLength: 2, newLength: 2, prefix: 1, suffix: 0, items: [{ ...s1, isReverted: true }] },
+        ],
+      },
+      activeConversation: {
+        cascadeId: 'conv-a',
+        agents: [{ agentId: 'main', cascadeId: 'conv-a', isMain: true }],
+      },
+    },
+    {
+      displayDelta: 1,
+      stepRevision: 'r3',
+      stepsUnchanged: false,
+      stepPatch: {
+        baseRevision: 'r2',
+        lists: [
+          { listIndex: 0, agentId: 'main', agentCascadeId: 'conv-a', oldLength: 2, newLength: 2, prefix: 1, suffix: 0, items: [{ ...s1, isReverted: true, rootTurnPromptClean: 'v2' }] },
+        ],
+      },
+      activeConversation: {
+        cascadeId: 'conv-a',
+        agents: [{ agentId: 'main', cascadeId: 'conv-a', isMain: true }],
+      },
+    },
+  ];
+  installWindow(t, { sidecar: { fetch: async () => response(payloads.shift()) } });
+  telemetryStore.setState({ selectedTimeRange: 'today', hostRouteConversationId: '' });
+
+  await fetchTelemetry();
+  await fetchTelemetry();
+  assert.equal(telemetryStore.getState().telemetry.activeConversation.recentSteps[1].isReverted, true);
+  await fetchTelemetry();
+  assert.equal(telemetryStore.getState().telemetry.activeConversation.recentSteps[1].rootTurnPromptClean, 'v2');
+
+  // Reverse-order publication race: regular poll finishes before an earlier selectConversation response
+  let resolveSwitch;
+  let resolveFull;
+  installWindow(t, {
+    sidecar: {
+      fetch: (path) => {
+        const p = new URL(path, 'http://local').searchParams;
+        if (p.get('scope') === 'conversation') {
+          return new Promise((res) => { resolveSwitch = res; });
+        }
+        return new Promise((res) => { resolveFull = res; });
+      },
+    },
+  });
+  const switchPromise = selectConversation('conv-b');
+  const fullPromise = fetchTelemetry();
+  resolveFull(response({
+    stepRevision: 'rev-newer',
+    activeConversation: { cascadeId: 'conv-b', recentSteps: [{ stepIndex: 99 }], agents: [{ agentId: 'main', cascadeId: 'conv-b', isMain: true }] },
+  }));
+  await fullPromise;
+  assert.equal(telemetryStore.getState().telemetry.stepRevision, 'rev-newer');
+
+  resolveSwitch(response({
+    scope: 'conversation',
+    stepRevision: 'rev-older',
+    activeConversation: { cascadeId: 'conv-b', recentSteps: [{ stepIndex: 1 }], agents: [{ agentId: 'main', cascadeId: 'conv-b', isMain: true }] },
+  }));
+  await switchPromise;
+  assert.equal(telemetryStore.getState().telemetry.stepRevision, 'rev-newer');
+  assert.equal(telemetryStore.getState().telemetry.activeConversation.recentSteps[0].stepIndex, 99);
 });
 
 test('frontend:F02: malformed JSON and unknown failures retain their original errors without fallback', async (t) => {
@@ -1041,6 +1391,8 @@ test('maintenanceApi propagates extended cdpTimeoutMs budgets and triggerPluginU
 
   // 2. triggerPluginUpdate polls /api/telemetry after 202 accepted and handles upgrade, concurrent click, and error notices
   let telemetryCount = 0;
+  let updateRequests = 0;
+  const polls = [];
   let scenario = 'success';
   const httpBridge = {
     port: 43824,
@@ -1055,6 +1407,7 @@ test('maintenanceApi propagates extended cdpTimeoutMs budgets and triggerPluginU
     fetch: async (url) => {
       const target = String(url || '');
       if (target.includes('/api/plugin-update')) {
+        updateRequests++;
         if (scenario === 'concurrent') {
           return response({
             ok: true,
@@ -1076,7 +1429,11 @@ test('maintenanceApi propagates extended cdpTimeoutMs budgets and triggerPluginU
         }, 202);
       }
       if (target.includes('/api/telemetry')) {
+        polls.push(new URL(target).searchParams.get('scope'));
         telemetryCount += 1;
+        if (scenario === 'idle') {
+          return response({ cloudStatus: { currentPluginVersion: '1.6.4', isUpdating: false } });
+        }
         if (scenario === 'failure') {
           return response({
             cloudStatus: {
@@ -1123,7 +1480,13 @@ test('maintenanceApi propagates extended cdpTimeoutMs budgets and triggerPluginU
   });
   uiStore.setState({ pluginUpdateNotice: null });
 
-  const okRes = await triggerPluginUpdate({ pollIntervalMs: 15, maxWaitMs: 2000 });
+  const pending = triggerPluginUpdate({ pollIntervalMs: 15, maxWaitMs: 2000 });
+  assert.equal(triggerPluginUpdate(), pending);
+  const okRes = await pending;
+  assert.equal(updateRequests, 1);
+  assert.deepEqual(polls, ['update-status', 'update-status', null]);
+  await new Promise(resolve => setTimeout(resolve, 45));
+  assert.equal(polls.length, 3, 'finished update leaves no polling timer');
   assert.equal(okRes.ok, true);
   assert.equal(okRes.currentVersion, '1.6.5');
   assert.equal(uiStore.getState().pluginUpdateNotice, null);
@@ -1138,4 +1501,11 @@ test('maintenanceApi propagates extended cdpTimeoutMs budgets and triggerPluginU
   const concurrentRes = await triggerPluginUpdate({ pollIntervalMs: 15, maxWaitMs: 2000 });
   assert.equal(concurrentRes.ok, true);
   assert.equal(concurrentRes.currentVersion, '1.6.5');
+
+  scenario = 'idle';
+  polls.length = 0;
+  const idle = await triggerPluginUpdate({ pollIntervalMs: 15, maxWaitMs: 2000 });
+  assert.equal(idle.skipped, true);
+  await new Promise(resolve => setTimeout(resolve, 45));
+  assert.deepEqual(polls, ['update-status', 'update-status', null], 'two idle responses end polling');
 });

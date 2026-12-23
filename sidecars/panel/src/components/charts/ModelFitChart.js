@@ -150,7 +150,7 @@ export function createModelFitChart() {
   let hoveredIdx = -1;
   let lastFitPointer = null;
   let lastSig = '';
-  let lastDataPreSig = '';
+  let lastInputKey = '';
   let lastLegendDataSig = '';
   let cachedPrepared = null;
   let lastRenderedViewW = 0;
@@ -297,7 +297,7 @@ export function createModelFitChart() {
       renderProjectedFromPrepared(cachedPrepared, { skipMorph: true });
     } else if (widthChanged && lastUpdateParams) {
       lastSig = '';
-      lastDataPreSig = '';
+      lastInputKey = '';
       update({ ...lastUpdateParams, _skipMorph: true });
     }
   }
@@ -490,7 +490,7 @@ export function createModelFitChart() {
           renderProjectedFromPrepared(cachedPrepared, { skipMorph: true });
         } else if (lastUpdateParams) {
           lastSig = '';
-          lastDataPreSig = '';
+          lastInputKey = '';
           update({ ...lastUpdateParams, _skipMorph: true });
         }
       }
@@ -670,6 +670,7 @@ export function createModelFitChart() {
     displaySettings = {},
     _skipMorph = false,
   } = {}) {
+    const previousSteps = lastUpdateParams?.steps;
     lastUpdateParams = {
       steps,
       modelGroupKey,
@@ -706,36 +707,18 @@ export function createModelFitChart() {
     patchText(obsLegendTextEl, t('chart.fit.observed'));
     patchText(olsLegendTextEl, t('chart.fit.olsLinear'));
 
-    const extColorSig = modelColorByGroup
-      ? Array.from(modelColorByGroup.entries())
-          .map(([k, v]) => `${k}=${v}`)
-          .join(',')
-      : '';
-    let preStepParts = `${steps.length}:`;
-    for (let i = 0; i < steps.length; i += 1) {
-      const s = steps[i];
-      if (!s || typeof s !== 'object') continue;
-      const metricRaw =
-        metric === 'tps'
-          ? s.tokPerSec ?? ''
-          : metric === 'ttft'
-            ? s.ttftSec ?? ''
-            : metric === 'cache'
-              ? s.cacheHitPct ?? ''
-              : s.costUsd ?? '';
-      preStepParts += `${s.stepIndex ?? i},${s.agentIndex ?? 0},${s.isFailedAttemptStep ? 1 : 0},${s.isCompactionStep ? 1 : 0},${s.modelKey || s.modelShort || s.modelLabel || ''},${metricRaw},${s.contextTokens || 0},${s.cacheHitPct ?? ''},${s.anomalySig || ''};`;
-    }
     const tokenUnitSig = getEffectiveTokenUnitSig(locale);
-    const dataPreSig = `${locale}|${tokenUnitSig}|${metric}|${showAgentPrefix}|${buildModelDisplaySettingsSig(displaySettings)}|${targetKeys.join(',')}|${extColorSig}|${preStepParts}`;
-    if (dataPreSig === lastDataPreSig && cachedPrepared) {
+    const inputKey = JSON.stringify([steps.length, locale, tokenUnitSig, metric, showAgentPrefix,
+      buildModelDisplaySettingsSig(displaySettings), targetKeys, modelColorByGroup && [...modelColorByGroup]]);
+    if (cachedPrepared && inputKey === lastInputKey &&
+        (previousSteps === steps || (previousSteps?.length === steps.length &&
+          steps.every((step, i) => step === previousSteps[i])))) {
       if (lastRenderedViewW !== viewW) {
         renderProjectedFromPrepared(cachedPrepared, { skipMorph: _skipMorph });
       }
-      return {
-        sampleCount: cachedPrepared.sampleCount,
-        summaryBadge: cachedPrepared.summaryBadge,
-      };
+      return { sampleCount: cachedPrepared.sampleCount, summaryBadge: cachedPrepared.summaryBadge };
     }
+    lastInputKey = inputKey;
 
     const matchedItems = [];
     const modelDispCache = new Map();
@@ -800,7 +783,7 @@ export function createModelFitChart() {
       fitCache.clear();
       fitMorphCtrl.reset();
       cachedPrepared = null;
-      lastDataPreSig = '';
+      lastInputKey = '';
       lastLegendDataSig = '';
       lastRenderedViewW = 0;
       lastFitMode = '';
@@ -832,10 +815,12 @@ export function createModelFitChart() {
 
     // 分支 A：多模型同图独立拟合曲线对比模式（勾选 >= 2 个模型）
     if (isMultiCompare) {
+      const grouped = new Map(targetKeys.map(key => [key, []]));
+      for (const item of matchedItems) grouped.get(item.gk).push(item);
       const seriesList = [];
       for (let kIdx = 0; kIdx < targetKeys.length; kIdx++) {
         const key = targetKeys[kIdx];
-        const items = matchedItems.filter((it) => it.gk === key);
+        const items = grouped.get(key);
         if (items.length === 0) continue;
         const xs = items.map((d) => d.xVal);
         const rawYs = items.map((d) => d.rawVal);
@@ -957,7 +942,6 @@ export function createModelFitChart() {
         sampleCount: totalSampleCount,
         summaryBadge,
       };
-      lastDataPreSig = dataPreSig;
       renderProjectedFromPrepared(cachedPrepared, { skipMorph: _skipMorph });
       return { sampleCount: totalSampleCount, summaryBadge };
     }
@@ -1060,7 +1044,6 @@ export function createModelFitChart() {
       sampleCount: baseSamples.length,
       summaryBadge,
     };
-    lastDataPreSig = dataPreSig;
     renderProjectedFromPrepared(cachedPrepared, { skipMorph: _skipMorph });
     return { sampleCount: baseSamples.length, summaryBadge };
   }

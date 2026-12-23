@@ -46,6 +46,14 @@ export function isEquivalentTelemetry(prev, next) {
   if (!prev || !next) return false;
   if (prev === next) return true;
   if (Boolean(prev.stepsOmitted) !== Boolean(next.stepsOmitted)) return false;
+  if (
+    prev.stepRevision &&
+    next.stepRevision &&
+    prev.stepRevision !== next.stepRevision &&
+    prev.activeConversation?.cascadeId === next.activeConversation?.cascadeId
+  ) {
+    return false;
+  }
 
   const sameDetailList = (a, b) => {
     if (a === b) return true;
@@ -737,10 +745,13 @@ export function isEquivalentTelemetry(prev, next) {
 
   const pAgents = pAct?.agents || [];
   const nAgents = nAct?.agents || [];
-  if (pAgents.length !== nAgents.length) return false;
-  for (let i = 0; i < pAgents.length; i++) {
+  if (pAgents !== nAgents) {
+    if (pAgents.length !== nAgents.length) return false;
+  }
+  for (let i = 0; pAgents !== nAgents && i < pAgents.length; i++) {
     const pa = pAgents[i];
     const na = nAgents[i];
+    if (pa === na) continue;
     if (
       pa?.agentId !== na?.agentId ||
       pa?.agentKind !== na?.agentKind ||
@@ -1069,6 +1080,7 @@ export function isEquivalentTelemetry(prev, next) {
       if (
         pTopConvs[i]?.cascadeId !== nTopConvs[i]?.cascadeId ||
         pTopConvs[i]?.title !== nTopConvs[i]?.title ||
+        Boolean(pTopConvs[i]?.canJump) !== Boolean(nTopConvs[i]?.canJump) ||
         pTopConvs[i]?.totalTokens !== nTopConvs[i]?.totalTokens ||
         pTopConvs[i]?.costUsd !== nTopConvs[i]?.costUsd ||
         pTopConvs[i]?.calls !== nTopConvs[i]?.calls ||
@@ -1087,6 +1099,8 @@ export function isEquivalentTelemetry(prev, next) {
       if (
         pTopWs[i]?.workspaceKey !== nTopWs[i]?.workspaceKey ||
         pTopWs[i]?.label !== nTopWs[i]?.label ||
+        Boolean(pTopWs[i]?.canJump) !== Boolean(nTopWs[i]?.canJump) ||
+        (pTopWs[i]?.latestCascadeId || '') !== (nTopWs[i]?.latestCascadeId || '') ||
         pTopWs[i]?.sessionCount !== nTopWs[i]?.sessionCount ||
         pTopWs[i]?.totalTokens !== nTopWs[i]?.totalTokens ||
         pTopWs[i]?.costUsd !== nTopWs[i]?.costUsd ||
@@ -1385,11 +1399,312 @@ export function applyCachedConsumptionSlice(baseTelemetry, cachedEntry, targetRe
 export function readDisplaySteps(payload) {
   const active = payload?.activeConversation;
   if (!payload?.stepRevision || !Array.isArray(active?.recentSteps)) return null;
+  const agents = Array.isArray(active.agents) ? active.agents : [];
   return {
     revision: payload.stepRevision,
+    cascadeId: String(active.cascadeId || ''),
     recentSteps: active.recentSteps,
-    agentSteps: active.agents.map((agent) => agent.recentSteps === active.recentSteps
-      ? undefined
-      : agent.recentSteps),
+    agentIds: agents.map((agent) => String(agent?.agentId || '')),
+    agentCascadeIds: agents.map((agent) => String(agent?.cascadeId || '')),
+    agentSteps: agents.map((agent) =>
+      agent.recentSteps === active.recentSteps ? undefined : agent.recentSteps
+    ),
   };
+}
+
+function stripDisplayAgentSteps(agent) {
+  if (!agent || typeof agent !== 'object') return agent;
+  if (!Object.prototype.hasOwnProperty.call(agent, 'recentSteps')) return agent;
+  const { recentSteps: _ignored, ...summary } = agent;
+  return summary;
+}
+
+export function readDisplayAgentSummaries(payload) {
+  const active = payload?.activeConversation;
+  if (!payload?.agentRevision || !Array.isArray(active?.agents)) return null;
+  return {
+    revision: payload.agentRevision,
+    cascadeId: String(active.cascadeId || ''),
+    summaries: active.agents.map(stripDisplayAgentSteps),
+    fullAgents: active.agents,
+    stepRevision: String(payload.stepRevision || ''),
+    stepsOmitted: Boolean(payload.stepsOmitted),
+  };
+}
+
+export function readDisplayRankings(payload) {
+  const cons = payload?.consumption;
+  if (!payload?.rankRevision || !cons || typeof cons !== 'object') return null;
+  return {
+    revision: payload.rankRevision,
+    hasTopConversations: Object.prototype.hasOwnProperty.call(cons, 'topConversations'),
+    topConversations: cons.topConversations,
+    hasTopWorkspaces: Object.prototype.hasOwnProperty.call(cons, 'topWorkspaces'),
+    topWorkspaces: cons.topWorkspaces,
+    hasModelCongestion: Object.prototype.hasOwnProperty.call(cons, 'modelCongestion'),
+    modelCongestion: cons.modelCongestion,
+    hasModelBreakdown: Object.prototype.hasOwnProperty.call(payload, 'modelBreakdown'),
+    modelBreakdown: payload.modelBreakdown,
+  };
+}
+
+function restoreDisplayList(patch, base, current, previous, kind) {
+  if (!patch || !Array.isArray(base) || !previous || patch.baseRevision !== previous ||
+      typeof current !== 'string' || !current || patch.revision !== current || current === previous ||
+      patch.oldLength !== base.length || !base.length || base.length > 8192 ||
+      !Number.isInteger(patch.newLength) || patch.newLength < 1 || patch.newLength > 8192 ||
+      !Array.isArray(patch.ops) || patch.ops.length > 128) return null;
+  const rows = [];
+  const seen = new Set();
+  let reused = 0;
+  function append(row) {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || rows.length >= patch.newLength) return false;
+    const key = kind === 'trend' ? row.startMs : kind === 'agents' ? row.agentId : row.cascadeId;
+    if (kind === 'trend' ? !Number.isFinite(key) : typeof key !== 'string' || !key) return false;
+    if (seen.has(key) || (kind === 'agents' && Object.hasOwn(row, 'recentSteps'))) return false;
+    seen.add(key);
+    rows.push(row);
+    return true;
+  }
+  for (const op of patch.ops) {
+    if (Array.isArray(op)) {
+      const [index, count] = op;
+      if (op.length !== 2 || !Number.isInteger(index) || !Number.isInteger(count) ||
+          index < 0 || count < 1 || index + count > base.length) return null;
+      for (let i = index; i < index + count; i++) if (!append(base[i])) return null;
+      reused += count;
+    } else if (!append(op)) return null;
+  }
+  if (!reused || rows.length !== patch.newLength || rows.length - reused > 64 ||
+      base.length - reused > 64) return null;
+  return rows;
+}
+
+// 先验证所有基线，再一次性挂回新响应。步骤差量随后核对恢复后的代理身份。
+export function restoreDisplayListPatches(payload, list, agents, usage, steps) {
+  if (!payload || (payload.conversationsPatch === undefined && payload.agentSummariesPatch === undefined &&
+      payload.trendSeriesPatch === undefined)) return true;
+  if (payload.displayDelta !== 1) return false;
+  const active = payload.activeConversation;
+  const cons = payload.consumption;
+  let conversations, summaries, trend;
+  if (payload.conversationsPatch !== undefined) {
+    if (payload.conversationsUnchanged !== false || payload.conversations !== undefined) return false;
+    conversations = restoreDisplayList(payload.conversationsPatch, list?.conversations,
+      payload.conversationsRevision, list?.revision, 'conversations');
+    if (!conversations) return false;
+  }
+  if (payload.agentSummariesPatch !== undefined) {
+    if (payload.agentsUnchanged !== false || !active || active.agents !== undefined ||
+        !agents || agents.cascadeId !== String(active.cascadeId || '') ||
+        !(payload.stepsOmitted || payload.stepsUnchanged || payload.stepPatch)) return false;
+    summaries = restoreDisplayList(payload.agentSummariesPatch, agents.summaries,
+      payload.agentRevision, agents.revision, 'agents');
+    if (!summaries) return false;
+    if (payload.stepsUnchanged || payload.stepPatch) {
+      if (!steps || payload.stepsOmitted || steps.cascadeId !== agents.cascadeId ||
+          summaries.length !== steps.agentIds.length ||
+          summaries.some((a, i) => a.agentId !== steps.agentIds[i] ||
+            String(a.cascadeId || '') !== steps.agentCascadeIds[i])) return false;
+    }
+  }
+  if (payload.trendSeriesPatch !== undefined) {
+    if (payload.usageDisplayUnchanged !== false || !cons || cons.trendSeries !== undefined) return false;
+    trend = restoreDisplayList(payload.trendSeriesPatch, usage?.trendSeries,
+      payload.usageDisplayRevision, usage?.revision, 'trend');
+    if (!trend) return false;
+  }
+  if (conversations) payload.conversations = conversations;
+  if (summaries) active.agents = summaries;
+  if (trend) cons.trendSeries = trend;
+  delete payload.conversationsPatch;
+  delete payload.agentSummariesPatch;
+  delete payload.trendSeriesPatch;
+  return true;
+}
+
+export function isDisplayAgentSummariesValidForRestore(payload, previousAgentSummaries) {
+  if (!payload?.agentsUnchanged) return true;
+  const active = payload?.activeConversation;
+  return Boolean(
+    payload.displayDelta === 1 &&
+      active &&
+      previousAgentSummaries &&
+      payload.agentRevision === previousAgentSummaries.revision &&
+      String(active.cascadeId || '') === previousAgentSummaries.cascadeId &&
+      Array.isArray(previousAgentSummaries.summaries)
+  );
+}
+
+export function isDisplayRankingsValidForRestore(payload, previousRankings) {
+  if (!payload?.rankingsUnchanged) return true;
+  return Boolean(
+    payload.displayDelta === 1 &&
+      payload.consumption &&
+      previousRankings &&
+      payload.rankRevision === previousRankings.revision
+  );
+}
+
+export function restoreDisplayAgentSummaries(payload, previousAgentSummaries, previousSteps = null) {
+  const active = payload?.activeConversation;
+  if (!active || !payload?.agentsUnchanged || !previousAgentSummaries) return;
+  const canReuseFullAgents =
+    Boolean(payload.stepsUnchanged) &&
+    !payload.stepsOmitted &&
+    !previousAgentSummaries.stepsOmitted &&
+    Boolean(previousSteps) &&
+    previousAgentSummaries.stepRevision === previousSteps.revision &&
+    Array.isArray(previousAgentSummaries.fullAgents);
+  if (canReuseFullAgents) {
+    active.agents = previousAgentSummaries.fullAgents;
+    return;
+  }
+  const canReuseOmittedAgents =
+    Boolean(payload.stepsOmitted) &&
+    previousAgentSummaries.stepsOmitted &&
+    Array.isArray(previousAgentSummaries.fullAgents);
+  if (canReuseOmittedAgents) {
+    active.agents = previousAgentSummaries.fullAgents;
+    return;
+  }
+  active.agents = previousAgentSummaries.summaries.map((summary) => ({ ...summary }));
+}
+
+export function restoreDisplayRankings(payload, previousRankings) {
+  if (!payload?.rankingsUnchanged || !payload.consumption || !previousRankings) return;
+  if (previousRankings.hasTopConversations) {
+    payload.consumption.topConversations = previousRankings.topConversations;
+  }
+  if (previousRankings.hasTopWorkspaces) {
+    payload.consumption.topWorkspaces = previousRankings.topWorkspaces;
+  }
+  if (previousRankings.hasModelCongestion) {
+    payload.consumption.modelCongestion = previousRankings.modelCongestion;
+  }
+  if (previousRankings.hasModelBreakdown) {
+    payload.modelBreakdown = previousRankings.modelBreakdown;
+  }
+}
+
+export function isDisplayStepPatchValid(payload, previousSteps, { requireAgentsArray = false } = {}) {
+  const patch = payload?.stepPatch;
+  if (!patch) return true;
+  const active = payload?.activeConversation;
+  if (
+    payload.displayDelta !== 1 ||
+    typeof payload.stepRevision !== 'string' ||
+    payload.stepRevision.length === 0 ||
+    payload.stepRevision === patch.baseRevision ||
+    payload.stepsUnchanged !== false ||
+    Boolean(payload.stepsOmitted) ||
+    !active ||
+    !previousSteps ||
+    typeof patch !== 'object' ||
+    patch.baseRevision !== previousSteps.revision ||
+    String(active.cascadeId || '') !== previousSteps.cascadeId ||
+    !Array.isArray(patch.lists) ||
+    patch.lists.length === 0
+  ) {
+    return false;
+  }
+  const agents = Array.isArray(active.agents) ? active.agents : null;
+  if (!agents && (requireAgentsArray || !payload.agentsUnchanged)) {
+    return false;
+  }
+  if (
+    agents &&
+    (agents.length !== previousSteps.agentIds.length ||
+      agents.some(
+        (ag, idx) =>
+          String(ag?.agentId || '') !== previousSteps.agentIds[idx] ||
+          String(ag?.cascadeId || '') !== previousSteps.agentCascadeIds[idx]
+      ))
+  ) {
+    return false;
+  }
+  const seenIndices = new Set();
+  for (const entry of patch.lists) {
+    if (!entry || typeof entry !== 'object') return false;
+    const { listIndex, agentId, agentCascadeId, oldLength, newLength, prefix, suffix, items } = entry;
+    if (!Number.isInteger(listIndex) || listIndex < 0 || seenIndices.has(listIndex)) return false;
+    seenIndices.add(listIndex);
+    let prevArr;
+    if (listIndex === 0) {
+      if (agentId !== 'main' || String(agentCascadeId || '') !== previousSteps.cascadeId) return false;
+      prevArr = previousSteps.recentSteps;
+    } else {
+      const agIdx = listIndex - 1;
+      if (agIdx >= previousSteps.agentSteps.length) return false;
+      if (
+        String(agentId || '') !== previousSteps.agentIds[agIdx] ||
+        String(agentCascadeId || '') !== previousSteps.agentCascadeIds[agIdx]
+      ) {
+        return false;
+      }
+      prevArr = previousSteps.agentSteps[agIdx];
+    }
+    if (
+      !Array.isArray(prevArr) ||
+      !Number.isInteger(oldLength) ||
+      oldLength !== prevArr.length ||
+      !Number.isInteger(newLength) ||
+      newLength < 0 ||
+      !Number.isInteger(prefix) ||
+      prefix < 0 ||
+      !Number.isInteger(suffix) ||
+      suffix < 0 ||
+      prefix + suffix > oldLength ||
+      !Array.isArray(items) ||
+      prefix + items.length + suffix !== newLength ||
+      !items.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item))
+    ) {
+      return false;
+    }
+  }
+  if (!seenIndices.has(0)) return false;
+  for (let i = 0; i < previousSteps.agentSteps.length; i += 1) {
+    if (Array.isArray(previousSteps.agentSteps[i]) && !seenIndices.has(i + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function splicePatchedStepsArray(prevArr, entry) {
+  const { oldLength, newLength, prefix, suffix, items } = entry;
+  if (prefix === oldLength && suffix === 0 && items.length === 0 && newLength === oldLength) {
+    return prevArr;
+  }
+  const next = new Array(newLength);
+  for (let i = 0; i < prefix; i += 1) next[i] = prevArr[i];
+  for (let i = 0; i < items.length; i += 1) next[prefix + i] = items[i];
+  const suffixStart = oldLength - suffix;
+  const dstStart = prefix + items.length;
+  for (let i = 0; i < suffix; i += 1) next[dstStart + i] = prevArr[suffixStart + i];
+  return next;
+}
+
+export function applyDisplayStepPatch(payload, previousSteps) {
+  const active = payload?.activeConversation;
+  const patch = payload?.stepPatch;
+  if (!active || !patch || !previousSteps) return;
+  const childStepsByIdx = new Map();
+  let nextRootSteps = previousSteps.recentSteps;
+  for (const entry of patch.lists) {
+    if (entry.listIndex === 0) {
+      nextRootSteps = splicePatchedStepsArray(previousSteps.recentSteps, entry);
+    } else {
+      const agIdx = entry.listIndex - 1;
+      childStepsByIdx.set(agIdx, splicePatchedStepsArray(previousSteps.agentSteps[agIdx], entry));
+    }
+  }
+  active.recentSteps = nextRootSteps;
+  if (Array.isArray(active.agents)) {
+    active.agents = active.agents.map((agent, idx) => {
+      const patched = childStepsByIdx.get(idx);
+      return patched ? { ...agent, recentSteps: patched } : agent;
+    });
+  }
+  delete payload.stepPatch;
 }

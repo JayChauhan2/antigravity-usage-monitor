@@ -804,6 +804,49 @@ test('persistTrajectoryCacheIfNeeded throttles RUNNING disk writes to 30s and fl
   assert.deepEqual(h.state.saves.at(-1).data, {});
 });
 
+test('Wave 3 selective generator decode preserves map order, partial fields and 64-bit varints', async () => {
+  const { decodeProtoGeneratorMeta } = await import('../backend/storage/sqlite/native-metadata.mjs');
+  const {
+    encodeProtoVarint, encodeProtoBytesField: bytes, encodeProtoStringField: str, encodeProtoVarintField: num,
+    readProtoVarint, skipProtoField, decodeUtf8Slice,
+  } = await import('../backend/storage/proto-wire.mjs');
+  for (const n of [0n, 127n, 128n, 4294967295n, (1n << 49n) - 1n, 1n << 49n, (1n << 64n) - 1n]) {
+    const buf = encodeProtoVarint(n);
+    for (let end = 0; end <= buf.length; end++) {
+      const read = { off: 0 };
+      const skip = { off: 0 };
+      assert.equal(readProtoVarint(buf, read, end), BigInt.asUintN(7 * end, n));
+      skipProtoField(buf, skip, 0, end);
+      assert.equal(read.off, end);
+      assert.equal(skip.off, end);
+    }
+  }
+  const malformed = Buffer.from([...Array(15).fill(255), 1, 42]);
+  const cursor = { off: 0 };
+  assert.equal(readProtoVarint(malformed, cursor), (1n << 64n) - 1n);
+  assert.equal(cursor.off, 16);
+  for (const buf of [Buffer.from([239, 187, 191, 65]), Buffer.from([0xf0, 0x9f]), Buffer.from('測試')]) {
+    assert.equal(decodeUtf8Slice(buf, 0, buf.length), new TextDecoder().decode(buf));
+  }
+  const map = (k, v) => bytes(20, Buffer.concat([str(2, 'old'), str(2, v), str(1, k)]));
+  const chat = Buffer.concat([
+    map('noise', '中文'.repeat(4000)), map('model_enum', 'MODEL_X'), map('last_step_index', '24'),
+    bytes(2, str(3, 'prompt')), bytes(8, str(1, 'tool')), bytes(16, str(1, 'section')),
+  ]);
+  const blob = Buffer.concat([bytes(1, chat), num(2, 24)]);
+  const keys = new Set(['model_enum', 'last_step_index']);
+  const all = decodeProtoGeneratorMeta(blob);
+  const filtered = decodeProtoGeneratorMeta(blob, true, keys);
+  assert.equal(all.extraMeta.noise.length, 8000);
+  delete all.extraMeta.noise;
+  assert.deepEqual(filtered, all);
+  assert.equal(filtered.lastStepIndex, 24);
+  const light = decodeProtoGeneratorMeta(blob, false, keys);
+  assert.equal(light.skippedBreakdown, true);
+  assert.equal(light.chatModel.messagePrompts, undefined);
+  assert.equal(decodeProtoGeneratorMeta(bytes(1, map('model_enum', 'MODEL_X')), false, keys).skippedBreakdown, undefined);
+});
+
 test('SQLite trajectory reader scans backwards past trailing plannerConfig-only gen_metadata rows to preserve pre-compaction tokenBreakdown', (t) => {
   const sqliteMod =
     typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('node:sqlite') : null;

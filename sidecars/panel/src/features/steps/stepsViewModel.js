@@ -2,12 +2,69 @@
  * @fileoverview Agent aggregation and model-selection projections for the steps view.
  */
 
-import { t } from '../../i18n/index.js';
+import { preferCanonicalModelGroupLabel } from '../../../shared/telemetry-display-rules.mjs';
+import { getEffectiveLocale, t } from '../../i18n/index.js';
 import { getStepModelGroupKey } from '../../components/charts/stepChartMath.js';
+import { findStepInsertion } from '../../domain/telemetrySelectors.js';
 import { CACHE_MISS_REASON_ORDER } from '../../domain/stepDiagnostics.js';
 
-export function mergeSelectedAgentUnits(units) {
-  const combinedSteps = [];
+// Keep just the current selection. Agent summaries can change independently of the step lists.
+export function createStepViewSelector() {
+  let merged = null;
+  let filtered = null;
+  let fallback = null;
+  return {
+    merge(units) {
+      const same = merged && merged.refs.length === units.length &&
+        units.every((unit, i) => unit?.recentSteps === merged.refs[i] &&
+          unit?.recentSteps?.length === merged.lengths[i]);
+      const result = mergeSelectedAgentUnits(units, same ? merged.steps : null);
+      if (!same) merged = { steps: result.steps, refs: units.map(u => u?.recentSteps),
+        lengths: units.map(u => u?.recentSteps?.length) };
+      return result;
+    },
+    filter(steps, keys) {
+      if (keys.includes('__all__')) return steps;
+      const sig = JSON.stringify([getEffectiveLocale(), keys]);
+      const previous = filtered?.sig === sig && filtered.length === filtered.steps.length ? filtered : null;
+      if (previous?.steps === steps) return previous.rows;
+      const selected = new Set(keys);
+      const added = findStepInsertion(steps, previous?.steps);
+      const source = added ? steps.slice(added.offset, added.offset + added.count) : steps;
+      let rows = source.filter(st => selected.has(getStepModelGroupKey(st)));
+      if (added) {
+        if (!rows.length) rows = previous.rows;
+        else rows = added.offset ? previous.rows.concat(rows) : rows.concat(previous.rows);
+      }
+      filtered = { steps, length: steps.length, sig, rows };
+      return rows;
+    },
+    fallbackModels(steps) {
+      const locale = getEffectiveLocale();
+      if (fallback?.steps === steps && fallback.length === steps.length && fallback.locale === locale) return fallback.groups;
+      const groups = new Map();
+      for (const step of steps) {
+        const key = getStepModelGroupKey(step);
+        const group = groups.get(key);
+        if (group) {
+          group.calls++;
+          const curRaw = String(group.step?.baseModelLabel || group.step?.modelLabel || group.step?.label || '');
+          const nextRaw = String(step?.baseModelLabel || step?.modelLabel || step?.label || '');
+          if (preferCanonicalModelGroupLabel(curRaw, nextRaw) !== curRaw) {
+            group.step = step;
+          }
+        } else {
+          groups.set(key, { step, calls: 1 });
+        }
+      }
+      fallback = { steps, length: steps.length, locale, groups };
+      return groups;
+    },
+  };
+}
+
+export function mergeSelectedAgentUnits(units, sortedSteps = null) {
+  const combinedSteps = sortedSteps || [];
   const modelMap = new Map();
   const cacheMissByReason = new Map();
   let cacheMissTotalCount = 0;
@@ -36,7 +93,7 @@ export function mergeSelectedAgentUnits(units) {
         }
       }
     }
-    if (Array.isArray(ag.recentSteps)) {
+    if (!sortedSteps && Array.isArray(ag.recentSteps)) {
       for (const step of ag.recentSteps) combinedSteps.push(step);
     }
     const breakdown = Array.isArray(ag.modelBreakdown) ? ag.modelBreakdown : [];
@@ -81,6 +138,7 @@ export function mergeSelectedAgentUnits(units) {
         if (acc.upstreamName) acc.upstreamSet.add(acc.upstreamName);
         modelMap.set(gk, acc);
       }
+      acc.label = preferCanonicalModelGroupLabel(acc.label, m.label || gk);
       if (!acc.upstreamName && (m.upstreamName || m.upstreamModel)) {
         acc.upstreamName = m.upstreamName || m.upstreamModel;
       }
@@ -170,7 +228,7 @@ export function mergeSelectedAgentUnits(units) {
     }
   }
 
-  combinedSteps.sort(
+  if (!sortedSteps) combinedSteps.sort(
     (a, b) =>
       (Number(b?.createdAtMs) || 0) - (Number(a?.createdAtMs) || 0) ||
       (Number(b?.agentIndex) || 0) - (Number(a?.agentIndex) || 0) ||

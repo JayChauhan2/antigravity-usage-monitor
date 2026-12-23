@@ -189,32 +189,71 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
   let cachedChronoSrc = null;
   let cachedChronoMerged = false;
   let cachedChronoOut = [];
+  let fallbackStats = null;
+  let fallbackMissSummary = null;
 
   function getMemoizedChronoSteps(steps, isMergedMultiAgents) {
-    if (cachedChronoSrc === steps && cachedChronoMerged === isMergedMultiAgents) {
+    if (cachedChronoSrc === steps && cachedChronoOut.length === steps.length && cachedChronoMerged === isMergedMultiAgents) {
       return cachedChronoOut;
     }
     cachedChronoSrc = steps;
+    fallbackStats = null;
+    fallbackMissSummary = null;
     cachedChronoMerged = isMergedMultiAgents;
     cachedChronoOut = toChronologicalSteps(steps, isMergedMultiAgents);
     return cachedChronoOut;
   }
 
-  function render({ steps, isMergedMultiAgents, models, activeModelSource, availableModelKeys, hasMultipleModels, modelSelectOptions, modelColorByGroup, showAgentPrefix, displaySettings, locale, cacheMissSummary = null, currencyOpts = null, skipChartMorph = false }) {
-    const chronoSteps = getMemoizedChronoSteps(steps, isMergedMultiAgents);
+  function getFallbackStats(chronoSteps, locale) {
+    if (fallbackStats?.steps === chronoSteps && fallbackStats.locale === locale) return fallbackStats;
     const stepTtftFallbackMap = new Map();
-    const needTtftFallback = models.some((m) => m && m.avgTtftSec == null);
-    if (needTtftFallback) {
-      for (const st of chronoSteps) {
-        if (!st.isCompactionStep && !st.isFailedAttemptStep && Number.isFinite(st.ttftSec) && st.ttftSec >= 0) {
-          const gk = getStepModelGroupKey(st);
-          const prev = stepTtftFallbackMap.get(gk) || { sum: 0, count: 0 };
-          prev.sum += Number(st.ttftSec);
-          prev.count += 1;
-          stepTtftFallbackMap.set(gk, prev);
+    let stepAnomalyByGroup = null;
+    for (const st of chronoSteps) {
+      if (!st.isCompactionStep && !st.isFailedAttemptStep && Number.isFinite(st.ttftSec) && st.ttftSec >= 0) {
+        const gk = getStepModelGroupKey(st);
+        const prev = stepTtftFallbackMap.get(gk) || { sum: 0, count: 0 };
+        prev.sum += Number(st.ttftSec);
+        prev.count += 1;
+        stepTtftFallbackMap.set(gk, prev);
+      }
+      const a = st?.anomaly;
+      if (!a || !(Number(a.count) > 0)) continue;
+      if (!stepAnomalyByGroup) stepAnomalyByGroup = new Map();
+      const gk = getStepModelGroupKey(st);
+      let acc = stepAnomalyByGroup.get(gk);
+      if (!acc) {
+        acc = {
+          anomalySteps: 0,
+          anomalyCount: 0,
+          anomalyDangerCount: 0,
+          anomalyTotalDelaySec: 0,
+          anomalyByKind: {},
+        };
+        stepAnomalyByGroup.set(gk, acc);
+      }
+      acc.anomalySteps += 1;
+      acc.anomalyCount += Number(a.count) || 0;
+      if (a.severity === 'danger') acc.anomalyDangerCount += 1;
+      acc.anomalyTotalDelaySec += Number(a.totalDelaySec) || 0;
+      if (a.kinds && typeof a.kinds === 'object') {
+        for (const [k, cnt] of Object.entries(a.kinds)) {
+          const n = Math.max(0, Number(cnt || 0));
+          if (n > 0) acc.anomalyByKind[k] = (acc.anomalyByKind[k] || 0) + n;
         }
       }
     }
+    fallbackStats = { steps: chronoSteps, locale, stepTtftFallbackMap, stepAnomalyByGroup };
+    return fallbackStats;
+  }
+
+  function render({ steps, isMergedMultiAgents, models, activeModelSource, availableModelKeys, hasMultipleModels, modelSelectOptions, modelColorByGroup, showAgentPrefix, displaySettings, locale, cacheMissSummary = null, currencyOpts = null, skipChartMorph = false }) {
+    const chronoSteps = getMemoizedChronoSteps(steps, isMergedMultiAgents);
+    const displayModels = mergeModelsByDisplayName(models, displaySettings, { fallback: '—' });
+    const needTtftFallback = models.some((m) => m && m.avgTtftSec == null);
+    const needStepAnomalyFallback = displayModels.every((m) => !(Number(m?.anomalyCount) > 0));
+    const fallback = needTtftFallback || needStepAnomalyFallback ? getFallbackStats(chronoSteps, locale) : null;
+    const stepTtftFallbackMap = needTtftFallback ? fallback.stepTtftFallbackMap : new Map();
+    const stepAnomalyByGroup = needStepAnomalyFallback ? fallback.stepAnomalyByGroup : null;
 
     // 2. 顶部“会话走势”更新
     selectedLineModels = normalizeMultiModelSelection(
@@ -298,38 +337,6 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
     patchText(fitSummaryBadge, fitRes.summaryBadge);
 
     // 4. 极简模型总览列表增量对账
-    const displayModels = mergeModelsByDisplayName(models, displaySettings, { fallback: '—' });
-    const needStepAnomalyFallback = displayModels.every((m) => !(Number(m?.anomalyCount) > 0));
-    let stepAnomalyByGroup = null;
-    if (needStepAnomalyFallback) {
-      for (const st of chronoSteps) {
-        const a = st?.anomaly;
-        if (!a || !(Number(a.count) > 0)) continue;
-        if (!stepAnomalyByGroup) stepAnomalyByGroup = new Map();
-        const gk = getStepModelGroupKey(st);
-        let acc = stepAnomalyByGroup.get(gk);
-        if (!acc) {
-          acc = {
-            anomalySteps: 0,
-            anomalyCount: 0,
-            anomalyDangerCount: 0,
-            anomalyTotalDelaySec: 0,
-            anomalyByKind: {},
-          };
-          stepAnomalyByGroup.set(gk, acc);
-        }
-        acc.anomalySteps += 1;
-        acc.anomalyCount += Number(a.count) || 0;
-        if (a.severity === 'danger') acc.anomalyDangerCount += 1;
-        acc.anomalyTotalDelaySec += Number(a.totalDelaySec) || 0;
-        if (a.kinds && typeof a.kinds === 'object') {
-          for (const [k, cnt] of Object.entries(a.kinds)) {
-            const n = Math.max(0, Number(cnt || 0));
-            if (n > 0) acc.anomalyByKind[k] = (acc.anomalyByKind[k] || 0) + n;
-          }
-        }
-      }
-    }
     const resolveEffectiveAnomalyModel = (m) => {
       if (Number(m?.anomalyCount) > 0 || !stepAnomalyByGroup) return m;
       const gk = getStepModelGroupKey(m);
@@ -396,7 +403,7 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
         ? cacheMissSummary
         : activeModelSource?.cacheMissSummary && Number.isFinite(Number(activeModelSource.cacheMissSummary.totalCount))
           ? activeModelSource.cacheMissSummary
-          : summarizeStepListCacheMisses(chronoSteps);
+          : (fallbackMissSummary ??= summarizeStepListCacheMisses(chronoSteps));
     const hasAnomalies = sumAnomalyCount > 0;
     const hasCacheMisses = Boolean(
       effectiveCacheMissSummary && Number(effectiveCacheMissSummary.totalCount) > 0

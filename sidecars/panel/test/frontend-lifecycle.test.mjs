@@ -289,6 +289,27 @@ async function browserAvoidanceFixture(t) {
   return { document, placement, panels, elements, settings, capsuleHost, capsuleBtn, browserContainer, browserPane, observers, frames, flushFrames, assertClear, setBoundary(value) { boundary = value; }, getScrollbarRefreshes: () => scrollbarRefreshes, stop() { disposed = true; placement.dispose(); } };
 }
 
+test('frontend:F04: placement coalesces docking and resize, measures one anchor and cancels on disposal', async t => {
+  const f = await browserAvoidanceFixture(t);
+  let reads = 0;
+  const rect = f.capsuleBtn.getBoundingClientRect;
+  f.capsuleBtn.getBoundingClientRect = () => { reads++; return rect(); };
+  f.placement.positionFloatingElements();
+  assert.equal(reads, 1);
+  const { top, left, width } = f.elements.popoverEl.style;
+  f.placement.positionFloatingElements();
+  assert.equal(reads, 2);
+  assert.deepEqual([f.elements.popoverEl.style.top, f.elements.popoverEl.style.left,
+    f.elements.popoverEl.style.width], [top, left, width]);
+  f.placement.start();
+  for (const observer of f.observers) observer.callback([]);
+  f.placement.scheduleDockSync();
+  assert.equal(f.frames.size, 1);
+  f.stop();
+  assert.equal(f.frames.size, 0);
+  assert.ok(f.observers.every(observer => !observer.targets.size));
+});
+
 test('frontend:F04: all floating panels avoid the native browser, including narrow and single-slot layouts', async (t) => {
   const f = await browserAvoidanceFixture(t);
   const { placement, elements, panels } = f;

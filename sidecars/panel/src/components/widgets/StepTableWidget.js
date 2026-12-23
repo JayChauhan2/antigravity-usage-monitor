@@ -23,7 +23,9 @@ import { h, patchAttr, patchClasses, patchKeyedList, patchText } from '../../cor
 
 
 import { getStepSelectionKey } from '../../core/stepInspector.js';
+import { findStepInsertion } from '../../domain/telemetrySelectors.js';
 import { getEffectiveLocale, t } from '../../i18n/index.js';
+import { getEffectiveTokenUnitSig } from '../../core/formatters.js';
 import { createSvgIcon, patchSvgIcon } from '../../icons/SvgIcon.js';
 import { DEFAULT_STEP_COLUMN_KEYS, STEP_COLUMN_REGISTRY } from '../../registries/stepColumnRegistry.js';
 
@@ -399,9 +401,11 @@ export const StepTableWidget = defineComponent({
       return { agentKey, stepNum, rowKey };
     }
 
-    function absorbStepsIntoBaseline(stepList, fallbackCascadeId) {
+    function absorbStepsIntoBaseline(stepList, fallbackCascadeId, added = null) {
       if (!Array.isArray(stepList)) return;
-      for (const st of stepList) {
+      const end = added ? added.offset + added.count : stepList.length;
+      for (let i = added?.offset || 0; i < end; i++) {
+        const st = stepList[i];
         if (!st || typeof st !== 'object') continue;
         const { agentKey, stepNum, rowKey } = getStepRowIdentity(st, fallbackCascadeId);
         seenStepKeys.add(rowKey);
@@ -412,6 +416,11 @@ export const StepTableWidget = defineComponent({
           }
         }
       }
+    }
+
+    function absorbConversationSteps(steps, cascadeId) {
+      absorbStepsIntoBaseline(steps, cascadeId, findStepInsertion(steps, lastAbsorbedAllSteps));
+      lastAbsorbedAllSteps = steps;
     }
 
     function calibrateRowHeights() {
@@ -711,6 +720,8 @@ export const StepTableWidget = defineComponent({
       }
       lastRenderCallArgs = callArgs;
       const normCascadeId = String(cascadeId || '');
+      const added = normCascadeId && trackedCascadeId === normCascadeId && (skipFadeTracking || seenStepKeys.size)
+        ? findStepInsertion(tableSteps, lastRenderedRows) : null;
       let enteringRowKeys = null;
       if (skipFadeTracking) {
         if (seenStepKeys.size > 0) seenStepKeys.clear();
@@ -723,21 +734,21 @@ export const StepTableWidget = defineComponent({
         seenStepKeys.clear();
         maxSeenStepByAgent.clear();
         if (allConversationSteps && allConversationSteps !== tableSteps) {
-          absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-          lastAbsorbedAllSteps = allConversationSteps;
+          absorbConversationSteps(allConversationSteps, normCascadeId);
         }
         absorbStepsIntoBaseline(tableSteps, normCascadeId);
       } else if (!allowNewRowFade || standalone) {
         if (allConversationSteps && allConversationSteps !== lastAbsorbedAllSteps && allConversationSteps !== tableSteps) {
-          absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-          lastAbsorbedAllSteps = allConversationSteps;
+          absorbConversationSteps(allConversationSteps, normCascadeId);
         }
         if (tableSteps !== lastRenderedRows) {
-          absorbStepsIntoBaseline(tableSteps, normCascadeId);
+          absorbStepsIntoBaseline(tableSteps, normCascadeId, added);
         }
       } else if (tableSteps !== lastRenderedRows) {
         let pendingMaxByAgent = null;
-        for (const st of tableSteps) {
+        const end = added ? added.offset + added.count : tableSteps.length;
+        for (let i = added?.offset || 0; i < end; i++) {
+          const st = tableSteps[i];
           if (!st || typeof st !== 'object') continue;
           const { agentKey, stepNum, rowKey } = getStepRowIdentity(st, normCascadeId);
           if (!seenStepKeys.has(rowKey)) {
@@ -768,12 +779,10 @@ export const StepTableWidget = defineComponent({
           }
         }
         if (allConversationSteps && allConversationSteps !== lastAbsorbedAllSteps && allConversationSteps !== tableSteps) {
-          absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-          lastAbsorbedAllSteps = allConversationSteps;
+          absorbConversationSteps(allConversationSteps, normCascadeId);
         }
       } else if (allConversationSteps && allConversationSteps !== lastAbsorbedAllSteps && allConversationSteps !== tableSteps) {
-        absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-        lastAbsorbedAllSteps = allConversationSteps;
+        absorbConversationSteps(allConversationSteps, normCascadeId);
       }
 
       const colOrderSig = colKeys.join(',');
@@ -787,7 +796,7 @@ export const StepTableWidget = defineComponent({
         ? `${currencyOpts.displayCurrency || ''}|${currencyOpts.fxStatus?.source || ''}|${currencyOpts.fxStatus?.date || ''}|${Number(currencyOpts.fxStatus?.fetchedAtMs || 0)}`
         : '';
       const renderOptions = JSON.stringify([
-        cascadeId, locale, colOrderSig, effectiveScopes, hasSubagents, isMergedMultiAgents,
+        cascadeId, locale, getEffectiveTokenUnitSig(locale), colOrderSig, effectiveScopes, hasSubagents, isMergedMultiAgents,
         effectiveTurnRail, showStepAgentBadge, showStepSpeedColor, showStepSafetyReview, normTokenFmt,
         buildModelDisplaySettingsSig(displaySettings),
         displaySettings.stepColumnConfigs || null, displaySettings.metricStageRules || null,
@@ -831,7 +840,10 @@ export const StepTableWidget = defineComponent({
 
       const useRootTurn = Boolean(hasSubagents && isMergedMultiAgents);
       let railActive = false;
-      if (effectiveTurnRail) {
+      if (effectiveTurnRail && activeDataset?.showStepTurnRail && activeDataset.useRootTurn === useRootTurn &&
+          activeDataset.tableSteps === tableSteps) {
+        railActive = activeDataset.railActive;
+      } else if (effectiveTurnRail) {
         for (let i = 0; i < tableSteps.length; i++) {
           const st = tableSteps[i];
           const tIdx = useRootTurn ? (st?.rootTurnIndex ?? st?.turnIndex) : st?.turnIndex;
@@ -855,10 +867,12 @@ export const StepTableWidget = defineComponent({
       let totalBodyH = 0;
       let sizerSpec = null;
       if (isVirtualized) {
-        const built = buildRowTops(tableSteps.length, getEstRowHeights().single);
+        const single = getEstRowHeights().single;
+        const built = activeDataset?.rowTops?.length === tableSteps.length + 1 &&
+          activeDataset.rowTops[1] === single ? activeDataset : buildRowTops(tableSteps.length, single);
         rowTops = built.rowTops;
         totalBodyH = built.totalBodyH;
-        sizerSpec = buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx);
+        sizerSpec = buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx, lastRenderedRows, added);
       }
 
       activeDataset = {

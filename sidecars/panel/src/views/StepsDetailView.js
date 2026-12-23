@@ -8,7 +8,7 @@
 
 import { normalizeClientFontScale } from '../core/appearance.js';
 import { normalizeDisplayCurrency } from '../../shared/currency-catalog.mjs';
-import { mergeSelectedAgentUnits, normalizeMultiModelSelection } from '../features/steps/stepsViewModel.js';
+import { createStepViewSelector, normalizeMultiModelSelection } from '../features/steps/stepsViewModel.js';
 import {
   filterAndGroupStepsByTurn,
   sortTurnGroups,
@@ -49,7 +49,6 @@ import { formatAgentLabel } from '../domain/agentPresentation.js';
 import { getDefaultCtxInspectorAgentId, resolveScopedConversation } from '../domain/telemetrySelectors.js';
 import { telemetryStore } from '../store/telemetryState.js';
 import { getVisibleMonitorView, uiStore } from '../store/uiStore.js';
-import { preferCanonicalModelGroupLabel } from '../../shared/telemetry-display-rules.mjs';
 import { MODEL_COLOR_VARS, getStepModelGroupKey } from '../components/charts/stepChartMath.js';
 
 
@@ -69,6 +68,7 @@ export const StepsDetailView = defineComponent({
     let selectedAgentScopes = [uiStore.getState().selectedAgentScope || 'all'];
     let lastSyncedUiScope = uiStore.getState().selectedAgentScope || 'all';
     let selectedTableModels = ['__all__'];
+    const stepSelector = createStepViewSelector();
     let onlyAnomalies = false;
     let anomalyKindFilter = '';
     let stepSearchQuery = '';
@@ -563,7 +563,7 @@ export const StepsDetailView = defineComponent({
           const selectedUnits = agents.filter((a) =>
             scopeSet.has(a.isMain ? 'main' : a.agentId)
           );
-          const merged = mergeSelectedAgentUnits(selectedUnits);
+          const merged = stepSelector.merge(selectedUnits);
           steps = merged.steps;
           models = merged.models;
           isMergedMultiAgents = true;
@@ -631,24 +631,9 @@ export const StepsDetailView = defineComponent({
       const needStepModelFallback =
         steps.length > 0 && (models.length === 0 || breakdownCalls < steps.length);
       if (needStepModelFallback) {
-        const stepModelOptionMap = new Map();
-        for (const st of steps) {
-          const gk = getStepModelGroupKey(st);
-          const disp = resolveModelDisplayInfo(st, displaySettings, { fallback: gk });
-          const dispLabel = disp.baseText || disp.text || gk;
-          if (!stepModelOptionMap.has(gk)) {
-            stepModelOptionMap.set(gk, {
-              label: dispLabel,
-              calls: 0,
-            });
-          } else {
-            const entry = stepModelOptionMap.get(gk);
-            entry.label = preferCanonicalModelGroupLabel(entry.label, dispLabel);
-          }
-          stepModelOptionMap.get(gk).calls += 1;
-        }
-        for (const [gk, info] of stepModelOptionMap.entries()) {
+        for (const [gk, info] of stepSelector.fallbackModels(steps)) {
           if (!availableModelKeys.has(gk)) {
+            const disp = resolveModelDisplayInfo(info.step, displaySettings, { fallback: gk });
             availableModelKeys.add(gk);
             modelColorByGroup.set(
               gk,
@@ -656,7 +641,7 @@ export const StepsDetailView = defineComponent({
             );
             perModelOptions.push({
               value: gk,
-              label: info.label,
+              label: disp.baseText || disp.text || gk,
               meta: t('header.convMetaSteps', { count: info.calls }),
             });
           }
@@ -693,12 +678,7 @@ export const StepsDetailView = defineComponent({
         stepsModelSelect.close();
       }
 
-      const tableModelFilterSet = selectedTableModels.includes('__all__')
-        ? null
-        : new Set(selectedTableModels);
-      const modelFilteredSteps = tableModelFilterSet
-        ? steps.filter((st) => tableModelFilterSet.has(getStepModelGroupKey(st)))
-        : steps;
+      const modelFilteredSteps = stepSelector.filter(steps, selectedTableModels);
 
       const filterToolbarEnabled = slice.showStepFilterToolbar === true;
       if (!filterToolbarEnabled) {
@@ -748,7 +728,8 @@ export const StepsDetailView = defineComponent({
       }
 
       const normTokenFmt = normalizeClientStepTokenComboFormat(slice.stepTokenComboFormat);
-      const sortSig = `${sortKey}:${sortDir}:${normTokenFmt}:${buildModelDisplaySettingsSig(displaySettings)}`;
+      const sortSig = JSON.stringify([locale, sortKey, sortDir, normTokenFmt,
+        buildModelDisplaySettingsSig(displaySettings), displaySettings.metricStageRules, displaySettings.stepColumnConfigs]);
       const useRootTurn = Boolean(hasSubagents && isMergedMultiAgents);
       const activeQuery = filterToolbarEnabled ? stepSearchQuery : '';
       const activeAnomalyKind = onlyAnomalies ? anomalyKindFilter : '';
@@ -767,7 +748,7 @@ export const StepsDetailView = defineComponent({
             : modelFilteredSteps;
       } else if (isTurnsMode) {
         const turnReverseOrder = !((sortKey === 'step' || sortKey === 'time') && sortDir === 'asc');
-        const turnsSig = `${sortSig}|${locale}|${activeQuery}|${effectiveQuickChip}|${activeAnomalyKind}|${useRootTurn ? 1 : 0}|${turnReverseOrder ? 1 : 0}`;
+        const turnsSig = JSON.stringify([sortSig, activeQuery, effectiveQuickChip, activeAnomalyKind, useRootTurn, turnReverseOrder]);
         const sameTurnsInput =
           cachedTurnsOut &&
           cachedTurnsSig === turnsSig &&

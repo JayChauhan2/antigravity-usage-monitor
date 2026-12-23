@@ -36,7 +36,7 @@ function fixture(t) {
 
 test('backend Wave 13 exact graph, original VM injection and native-only boundaries pass', () => {
   const result = checkBackend();
-  assert.deepEqual(result, { wave: 13, modules: 159, vmModules: 116, nativeModules: 37, remainingLegacyFiles: 0, expectedLegacyImports: 0 });
+  assert.deepEqual(result, { wave: 13, modules: 161, vmModules: 118, nativeModules: 37, remainingLegacyFiles: 0, expectedLegacyImports: 0 });
   const harness = readFileSync(new URL('./backend-harness.mjs', import.meta.url), 'utf8');
   const files = readHarnessModuleFiles(harness);
   assert.ok(files.includes('backend/core/paths.mjs'));
@@ -62,7 +62,8 @@ test('backend Wave 13 exact graph, original VM injection and native-only boundar
   }
   for (const file of ['scanner/local-sources', 'scanner/transcript-recovery', 'scanner/trajectory-steps', 'scanner/incremental-activity',
     'scanner/trajectory-refresh', 'scanner/conversation-family', 'scanner/background-drain', 'scanner/scan-conversations',
-    'usage/calculation', 'usage/snapshots', 'usage/full', 'usage/selected']) {
+    'usage/calculation', 'usage/snapshots',
+    'usage/full', 'usage/selected', 'api/display-lists', 'telemetry/prefix']) {
     assert.ok(files.includes('backend/' + file + '.mjs'), file);
   }
   for (const file of ['accounts/credentials', 'accounts/keyring', 'accounts/vault-store', 'accounts/login', 'accounts/oauth/native-clients', 'accounts/oauth/requests', 'accounts/actions']) {

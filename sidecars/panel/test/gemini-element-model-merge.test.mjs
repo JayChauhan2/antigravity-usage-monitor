@@ -40,6 +40,7 @@ import {
 } from '../backend/pricing/model-pricing.mjs';
 import { buildCliUsageReport } from '../backend/cli/usage-report.mjs';
 import { getStepModelGroupKey } from '../src/components/charts/stepChartMath.js';
+import { createStepViewSelector } from '../src/features/steps/stepsViewModel.js';
 
 test('Issue #213: canonical Gemini element helpers normalize only the 6 element codenames and protect numeric versions and external channels', () => {
   for (const el of ['Argon', 'Carbon', 'Neon', 'Hydrogen', 'Helium', 'Helix']) {
@@ -456,4 +457,14 @@ test('Issue #213 + PR #209: sameStableDynamicModelMap compares Map instances and
   assert.equal(mergedTrendModels.length, 1);
   assert.equal(mergedTrendModels[0].label, 'Gemini Neon', 'pre-bucket merge must upgrade legacy Gemini 4 label');
   assert.equal(mergedTrendModels[0].calls, 2);
+
+  // Frontend fallbackModels memoization must upgrade legacy Gemini 4 step to canonical Gemini step
+  const sel = createStepViewSelector();
+  const fbGroups = sel.fallbackModels([
+    { baseModelLabel: 'Gemini 4 Neon', modelLabel: 'Gemini 4 Neon (High)' },
+    { baseModelLabel: 'Gemini Neon', modelLabel: 'Gemini Neon (High)' },
+  ]);
+  assert.equal(fbGroups.size, 1);
+  assert.equal(fbGroups.get('Gemini Neon')?.calls, 2);
+  assert.equal(fbGroups.get('Gemini Neon')?.step?.baseModelLabel, 'Gemini Neon');
 });

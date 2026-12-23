@@ -14,6 +14,7 @@ import {
   appendSafetyModelsToBreakdown,
   attachSafetyReviewsToActiveConversation,
   buildActivePoolAndWeeklyQuotas,
+  buildTopRankingEnrichmentContext,
   enrichTopConversationTitles,
   enrichTopWorkspaces,
   resolveActivePoolKeyFromStep,
@@ -224,7 +225,43 @@ export function tryBuildFastConversationPayload(requestedConvId, filterOpts = {}
   };
 }
 
-export function tryBuildFastConsumptionPayload(filterOpts = {}) {
+function resolveFastScopeAggContext(snap, requestedConvId) {
+  const baseCtx = snap.aggContext;
+  const reqLower = String(requestedConvId || '').trim().toLowerCase();
+  const conversations = snap.sessions?.conversations;
+  if (!Array.isArray(conversations) || !conversations.length) return baseCtx;
+  // 与完整扫描一致：未指定会话或目标已消失时，使用最近的根会话，避免跨窗口沿用上次选择。
+  const matched = (reqLower && (
+    conversations.find((c) => String(c?.cascadeId || '').toLowerCase() === reqLower) ||
+    conversations.find((c) =>
+      (c?.subagents || []).some((s) => String(s?.cascadeId || '').toLowerCase() === reqLower)
+    )
+  )) || conversations[0];
+  if (!matched?.cascadeId) return baseCtx;
+  if (String(matched.cascadeId).toLowerCase() === String(baseCtx?.activeCascadeId || '').toLowerCase()) {
+    return baseCtx;
+  }
+  const familyIds = new Set([String(matched.cascadeId).toLowerCase()]);
+  if (Array.isArray(matched.memberCascadeIds)) {
+    for (const id of matched.memberCascadeIds) {
+      const lower = String(id || '').toLowerCase();
+      if (lower) familyIds.add(lower);
+    }
+  }
+  if (Array.isArray(matched.subagents)) {
+    for (const sub of matched.subagents) {
+      const lower = String(sub?.cascadeId || '').toLowerCase();
+      if (lower) familyIds.add(lower);
+    }
+  }
+  return {
+    ...baseCtx,
+    activeCascadeId: matched.cascadeId,
+    activeFamilyCascadeIds: familyIds,
+  };
+}
+
+export function tryBuildFastConsumptionPayload(filterOpts = {}, requestedConvId = null) {
   const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
   const snap = resolveValidFastSnapshot(endpoint);
   if (!snap) return null;
@@ -251,11 +288,16 @@ export function tryBuildFastConsumptionPayload(filterOpts = {}) {
       modelBreakdown: [],
     };
   }
+  const aggCtx = resolveFastScopeAggContext(snap, requestedConvId);
   const agg = aggregateSelectedWindowUsage({
     filterOpts,
-    ...snap.aggContext,
+    ...aggCtx,
     endpoint,
   });
+  const enrichCtx =
+    cf.topConversations || cf.topWorkspaces
+      ? buildTopRankingEnrichmentContext(snap.sessions?.conversations)
+      : null;
   const safetyRange =
     snap.safetyMonitorSnapshot && (cf.safety || cf.ranking)
       ? summarizeSafetyMonitorForRange(
@@ -286,10 +328,10 @@ export function tryBuildFastConsumptionPayload(filterOpts = {}) {
       trendSeries: agg.trendSeries,
       sourcesBreakdown: agg.sourcesBreakdown,
       topConversations: cf.topConversations
-        ? enrichTopConversationTitles(agg.topConversations, snap.sessions?.conversations)
+        ? enrichTopConversationTitles(agg.topConversations, enrichCtx)
         : [],
       topWorkspaces: cf.topWorkspaces
-        ? enrichTopWorkspaces(agg.topWorkspaces, snap.sessions?.conversations)
+        ? enrichTopWorkspaces(agg.topWorkspaces, enrichCtx)
         : [],
       modelCongestion: agg.modelCongestion || [],
       ...(cf.safety && safetyRange ? { safetyRange } : {}),
@@ -300,7 +342,7 @@ export function tryBuildFastConsumptionPayload(filterOpts = {}) {
   };
 }
 
-export function tryBuildConsumptionPresetsPayload(filterOpts = {}) {
+export function tryBuildConsumptionPresetsPayload(filterOpts = {}, requestedConvId = null) {
   const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
   const snap = resolveValidFastSnapshot(endpoint);
   if (!snap) return null;
@@ -316,24 +358,35 @@ export function tryBuildConsumptionPresetsPayload(filterOpts = {}) {
       ranges: {},
     };
   }
+  const aggCtx = resolveFastScopeAggContext(snap, requestedConvId);
   const bundle = aggregateConsumptionPresetBundle({
-    ...snap.aggContext,
+    ...aggCtx,
     endpoint,
   });
+  const enrichCtx =
+    cf.topConversations || cf.topWorkspaces
+      ? buildTopRankingEnrichmentContext(snap.sessions?.conversations)
+      : null;
+  const safetyRangeMemo = new Map();
   const enrichedRanges = {};
   for (const [rangeKey, entry] of Object.entries(bundle.ranges || {})) {
-    const safetyRange =
-      snap.safetyMonitorSnapshot && (cf.safety || cf.ranking)
-        ? summarizeSafetyMonitorForRange(
-            snap.safetyMonitorSnapshot,
-            {
-              key: entry?.selectedRange?.key || rangeKey,
-              startMs: entry?.selectedRange?.startMs || 0,
-              endMs: entry?.selectedRange?.endMs || 0,
-            },
-            nowMs
-          )
-        : null;
+    let safetyRange = null;
+    if (snap.safetyMonitorSnapshot && (cf.safety || cf.ranking)) {
+      const sKey = entry?.selectedRange?.key || rangeKey;
+      const sStart = entry?.selectedRange?.startMs || 0;
+      const sEnd = entry?.selectedRange?.endMs || 0;
+      const memoKey = `${sKey}|${sStart}|${sEnd}`;
+      if (safetyRangeMemo.has(memoKey)) {
+        safetyRange = safetyRangeMemo.get(memoKey);
+      } else {
+        safetyRange = summarizeSafetyMonitorForRange(
+          snap.safetyMonitorSnapshot,
+          { key: sKey, startMs: sStart, endMs: sEnd },
+          nowMs
+        );
+        safetyRangeMemo.set(memoKey, safetyRange);
+      }
+    }
     enrichedRanges[rangeKey] = {
       ...entry,
       modelBreakdown: cf.modelBreakdown
@@ -344,10 +397,10 @@ export function tryBuildConsumptionPresetsPayload(filterOpts = {}) {
           )
         : [],
       topConversations: cf.topConversations
-        ? enrichTopConversationTitles(entry?.topConversations, snap.sessions?.conversations)
+        ? enrichTopConversationTitles(entry?.topConversations, enrichCtx)
         : [],
       topWorkspaces: cf.topWorkspaces
-        ? enrichTopWorkspaces(entry?.topWorkspaces, snap.sessions?.conversations)
+        ? enrichTopWorkspaces(entry?.topWorkspaces, enrichCtx)
         : [],
       modelCongestion: entry?.modelCongestion || [],
       ...(cf.safety && safetyRange ? { safetyRange } : {}),

@@ -77,6 +77,10 @@ export function toUint8Array(raw) {
 
 export function decodeUtf8Slice(buf, start, end) {
   if (start >= end) return '';
+  if (end === start + 1 && buf[start] < 128) return String.fromCharCode(buf[start]);
+  if (Buffer.isBuffer(buf) && (!protoUtf8Decoder || buf[start] !== 0xef)) {
+    return buf.toString('utf8', start, end);
+  }
   if (protoUtf8Decoder) {
     return protoUtf8Decoder.decode(buf.subarray(start, end));
   }
@@ -90,9 +94,18 @@ export function readProtoVarint(buf, state, limit = buf.length) {
     state.off += 1;
     return BigInt(b0);
   }
-  let result = 0n;
-  let shift = 0n;
-  for (let i = 0; i < 10 && state.off < limit; i++) {
+  // 七字节以内至多 49 位，可精确累加后只转换一次；高位及超长字段仍按 uint64 处理。
+  let low = 0;
+  let factor = 1;
+  for (let i = 0; i < 7 && state.off < limit; i++) {
+    const byte = buf[state.off++];
+    low += (byte & 0x7f) * factor;
+    if ((byte & 0x80) === 0) return BigInt(low);
+    factor *= 128;
+  }
+  let result = BigInt(low);
+  let shift = 49n;
+  for (let i = 7; i < 10 && state.off < limit; i++) {
     const byte = buf[state.off++];
     result |= BigInt(byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) {
@@ -139,7 +152,9 @@ export function readProtoString(buf, state, limit = buf.length) {
 
 export function skipProtoField(buf, state, wireType, limit = buf.length) {
   if (wireType === 0) {
-    readProtoVarint(buf, state, limit);
+    while (state.off < limit && (buf[state.off++] & 0x80) !== 0) {
+      // 跳过字段时仅消费延续字节。
+    }
   } else if (wireType === 1) {
     state.off = Math.min(limit, state.off + 8);
   } else if (wireType === 2) {
@@ -216,9 +231,10 @@ export function decodeProtoDurationSlice(buf, state, end) {
   return `${wholeSec}.${frac}s`;
 }
 
-export function decodeProtoMapStringEntry(buf, state, end) {
+export function decodeProtoMapStringEntry(buf, state, end, keys = null) {
   let key = '';
-  let val = '';
+  let start = 0;
+  let stop = 0;
   while (state.off < end) {
     const tag = readProtoUint32(buf, state, end);
     const fn = tag >>> 3;
@@ -226,13 +242,16 @@ export function decodeProtoMapStringEntry(buf, state, end) {
     if (fn === 1 && wt === 2) {
       key = readProtoString(buf, state, end);
     } else if (fn === 2 && wt === 2) {
-      val = readProtoString(buf, state, end);
+      stop = readSubEnd(buf, state, end);
+      start = state.off;
+      state.off = stop;
     } else {
       skipProtoField(buf, state, wt, end);
     }
   }
   state.off = end;
-  return [key, val];
+  // Map 的值可能出现在键之前，读完整个条目后再决定是否解码。
+  return [key, !keys || keys.has(key) ? decodeUtf8Slice(buf, start, stop) : ''];
 }
 
 // ---------------------------------------------------------------------------

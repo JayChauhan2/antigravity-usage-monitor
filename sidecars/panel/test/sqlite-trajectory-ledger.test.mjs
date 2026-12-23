@@ -163,6 +163,47 @@ function encodeStepMeta({ createdSec, finishedSec, stepIndex, originCid, inputTo
   ]);
 }
 
+test('Wave 3 packed cold ledger pages match individual accounting reads with legacy and malformed rows', async (t) => {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const { tslReadAllSlimRows } = await import('../backend/storage/ledger/read.mjs');
+  const { buildSlimStepFromAccounting, tslCreateInternPool, mergeStepFromStorage } = await import('../backend/storage/ledger/codec.mjs');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`
+    CREATE TABLE conversations(cascade_id TEXT PRIMARY KEY, lower_id TEXT, is_archived INTEGER, meta_json TEXT);
+    CREATE TABLE steps(cascade_id TEXT, pos INTEGER, accounting_json TEXT, PRIMARY KEY(cascade_id,pos));
+    INSERT INTO conversations VALUES('a','a',0,'{}'),('b','b',1,'{}'),('empty','empty',0,'{}');
+  `);
+  const add = db.prepare('INSERT INTO steps VALUES(?,?,?)');
+  const rich = makeRichStep(0, { billingChannel: 'external', accountName: '用户', isFailedAttemptStep: true });
+  const { accountingTuple, detailObj } = splitStepForStorage(rich);
+  const raw = JSON.stringify(accountingTuple);
+  for (let i = 2049; i >= 0; i--) add.run('a', i * 2, i % 2 ? raw : JSON.stringify([i]));
+  add.run('b', 0, 'invalid\x1e');
+  add.run('b', 1, JSON.stringify(rich, null, 2));
+  add.run('b', 2, 'null');
+  add.run('b', 3, raw);
+  const cache = Object.create(null);
+  tslReadAllSlimRows(db, cache, new Map(), tslCreateInternPool());
+  for (const cid of ['a', 'b', 'empty']) {
+    const intern = tslCreateInternPool();
+    const expected = [];
+    for (const row of db.prepare('SELECT accounting_json AS raw FROM steps WHERE cascade_id=? ORDER BY pos').iterate(cid)) {
+      let parsed;
+      try { parsed = JSON.parse(row.raw); } catch { continue; }
+      expected.push(buildSlimStepFromAccounting(parsed, intern));
+    }
+    assert.deepStrictEqual(cache[cid].steps, expected);
+  }
+  assert.equal(cache.b.archived, true);
+  assert.equal(cache.a.steps[1]._isSlimStep, true);
+  assert.equal(Object.keys(cache.a.steps[1]).includes('_isSlimStep'), false);
+  const before = structuredClone(accountingTuple);
+  const merged = mergeStepFromStorage(accountingTuple, detailObj);
+  assert.deepStrictEqual(merged, { ...buildSlimStepFromAccounting(accountingTuple), ...detailObj });
+  assert.deepStrictEqual(accountingTuple, before);
+});
+
 test('SQLite startup hydration preserves step ordering and conversation boundaries across pages', (t) => {
   const sqliteMod = process.getBuiltinModule?.('node:sqlite');
   if (!sqliteMod?.DatabaseSync) {
