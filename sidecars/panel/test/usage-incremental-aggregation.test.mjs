@@ -178,6 +178,39 @@ test('O(1) window boundary tracker matches exact crossings and keeps clamped com
   assert.equal(sameWindowBounds(baseWindows, baseWindows, clamped, 6000), null);
 });
 
+test('expired rate limits leave cached congestion without changing billed usage', (t) => {
+  const cid = '33333333-3333-4333-8333-000000000099';
+  const base = new Date(2026, 11, 18, 15, 20).getTime();
+  let now = base;
+  t.mock.method(Date, 'now', () => now);
+  t.after(() => {
+    removeCachedTrajectory(cid);
+    clearUsageAggregatorMemo();
+  });
+  const modelInputs = makeModelInputs();
+  const args = { modelInputs, resolveStepModel: createStepModelResolver(modelInputs.dynamicModelMap) };
+  for (const [range, hours] of [['24h', 24], ['5h', 5]]) {
+    const failed = makeRichStep(0, base - hours * 3600_000, {
+      isFailedAttemptStep: true, isComplete: false, totalDurationSec: 30,
+      anomaly: { count: 1, primaryKind: 'rate_limit', severity: 'danger', kinds: { rate_limit: 1 } },
+    });
+    setCachedTrajectory(cid, { appSource: 'standalone', steps: [failed, makeRichStep(2, base - 60_000)] });
+    for (const aggregate of [aggregateMultiWindowUsage, aggregateSelectedWindowUsage]) {
+      clearUsageAggregatorMemo();
+      now = base;
+      if (aggregate === aggregateSelectedWindowUsage) aggregateMultiWindowUsage(args);
+      const read = () => aggregate({ ...args, filterOpts: { range } });
+      const first = read();
+      assert.equal(first.modelCongestion[0].rateLimitCount, 1);
+      now += 2000;
+      const next = read();
+      assert.equal(next.modelCongestion[0].rateLimitCount, 0, aggregate.name + ' ' + range);
+      assert.equal(next.finalizedSelectedAccount.calls, 1);
+      assert.deepEqual(next.finalizedSelectedAccount, first.finalizedSelectedAccount);
+    }
+  }
+});
+
 test('compaction and clamped in-flight steps do not thrash range caches or bump usageRevision across 3-min 2s polling', () => {
   const baseNow = new Date(2026, 11, 18, 15, 0, 0, 0).getTime();
   const origDateNow = Date.now;

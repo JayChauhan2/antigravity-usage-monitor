@@ -423,6 +423,7 @@ export function aggregateSelectedWindowUsage({
           if (cf.congestion) {
             accumulateFailedAttemptIntoCongestionIfInWindow({
               congestionAcc,
+              windowBounds: selectedWindowBounds,
               st,
               entryOwner,
               selectedWindow,

@@ -458,7 +458,7 @@ export function aggregateMultiWindowUsage({
           if (st.isFailedAttemptStep) {
             if (cf.congestion) {
               accumulateFailedAttemptIntoCongestionIfInWindow({
-                congestionAcc, st, entryOwner, selectedWindow,
+                congestionAcc, windowBounds, st, entryOwner, selectedWindow,
                 weekStartMs: presetWindows.week.startMs,
                 cycleStartFallbackMs: presetWindows.cycle.startMs,
                 effectiveCyclePool, isCustomWeeklyMode, normalizedQuotaAccount, nowMs,
