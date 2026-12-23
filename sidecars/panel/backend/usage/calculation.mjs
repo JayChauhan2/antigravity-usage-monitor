@@ -12,8 +12,10 @@ import {
   classifyModelBillingChannel,
   computeStepCost,
   formatUpstreamModelId,
+  getCanonicalModelGroupKey,
   isArgonModelIdentifier,
   isCarbonModelIdentifier,
+  preferCanonicalModelGroupLabel,
   resolvePricingAt,
 } from '../pricing/model-pricing.mjs';
 
@@ -350,11 +352,12 @@ export function accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost) {
       : Math.max(0, outTok - thinkTok);
   const stepTotalTokens = inTok + cacheTok + outTok;
   const unpriced = stepCost === null ? 1 : 0;
-  const modelGroupKey = mInfo.baseLabel || mInfo.label;
+  const rawBaseLabel = mInfo.baseLabel || mInfo.label;
+  const modelGroupKey = getCanonicalModelGroupKey(rawBaseLabel) || rawBaseLabel;
 
   if (!perModelStats.has(modelGroupKey)) {
     perModelStats.set(modelGroupKey, {
-      label: modelGroupKey,
+      label: rawBaseLabel,
       shortName: mInfo.shortName,
       shortNameCounts: new Map(),
       fallbackModelId:
@@ -383,6 +386,7 @@ export function accumulateStepIntoModelMap(perModelStats, st, mInfo, stepCost) {
     });
   }
   const agg = perModelStats.get(modelGroupKey);
+  agg.label = preferCanonicalModelGroupLabel(agg.label, rawBaseLabel);
   if (mInfo.shortName) {
     agg.shortNameCounts.set(mInfo.shortName, (agg.shortNameCounts.get(mInfo.shortName) || 0) + 1);
   }
@@ -579,8 +583,8 @@ export function normalizeCyclePoolFilter(rawPool, availablePoolKeys = null) {
   const lower = raw.toLowerCase();
   let canonical = raw;
   if (lower === 'gemini') canonical = 'Gemini';
-  else if (lower === 'argon' || lower === 'gemini 4 argon') canonical = 'Argon';
-  else if (lower === 'carbon' || lower === 'gemini 4 carbon') canonical = 'Carbon';
+  else if (lower === 'argon' || lower === 'gemini 4 argon' || lower === 'gemini argon') canonical = 'Argon';
+  else if (lower === 'carbon' || lower === 'gemini 4 carbon' || lower === 'gemini carbon') canonical = 'Carbon';
   else if (lower === 'claude & gpt' || lower === 'claude' || lower === 'gpt') {
     canonical = 'Claude & GPT';
   }
@@ -736,11 +740,12 @@ export function accumulateTrendBucketItem(bucket, item, callsDelta = 1) {
   if (item.mInfo && item.tokens > 0) {
     bucket.perModelStats ??= new Map();
     const mInfo = item.mInfo;
-    const modelGroupKey = mInfo.baseLabel || mInfo.label;
+    const rawBaseLabel = mInfo.baseLabel || mInfo.label;
+    const modelGroupKey = getCanonicalModelGroupKey(rawBaseLabel) || rawBaseLabel;
     let bModel = bucket.perModelStats.get(modelGroupKey);
     if (!bModel) {
       bModel = {
-        label: modelGroupKey,
+        label: rawBaseLabel,
         shortName: mInfo.shortName,
         shortNameCounts: new Map(),
         fallbackModelId:
@@ -762,6 +767,7 @@ export function accumulateTrendBucketItem(bucket, item, callsDelta = 1) {
       };
       bucket.perModelStats.set(modelGroupKey, bModel);
     }
+    bModel.label = preferCanonicalModelGroupLabel(bModel.label, rawBaseLabel);
     if (mInfo.shortName) {
       bModel.shortNameCounts.set(mInfo.shortName, (bModel.shortNameCounts.get(mInfo.shortName) || 0) + 1);
     }

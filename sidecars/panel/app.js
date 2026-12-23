@@ -3359,9 +3359,37 @@ return { DEFAULT_DISPLAY_CURRENCY, LOCALE_DEFAULT_CURRENCY, CURRENCY_CATALOG, SU
 })();
 
 // --- shared/telemetry-display-rules.mjs ---
-const { THIRD_PARTY_POOL_RE, isThirdPartyPoolText, evaluateMetricStage, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, CN_TOKEN_UNITS, resolveTokenUnitProfile, formatTokensWithUnit, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, formatPctNumber, stripMetricUnitText, resolveQuotaPoolKeyFromModelText, applyHostSelectedModelToQuotas, resolveQuotaSlotWindowCapabilities, resolveQuotaSlotPair, resolveCurrentModelQuotaPair, hasAnyAvailableQuotaPool, hasClaudeQuotaPool, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, scaleBucketsExact, CONTEXT_ANCHOR_CHANNEL_KEYS, CONTEXT_DYNAMIC_CHANNEL_KEYS, isReliableApiContextPrompt, alignContextChannelsToPrompt, formatPromptCacheCountdown, formatPromptCacheContextSummary, evaluatePromptCacheStatus, evaluatePromptCacheAutoCompactStatus, CONGESTION_MIN_HOUR_CALLS, CONGESTION_MIN_BASELINE_SAMPLES, computeModelHourlyCongestionScore, resolveCongestionTier } = (() => {
+const { THIRD_PARTY_POOL_RE, isLegacyGemini4ElementLabel, stripLegacyGemini4ElementVersion, getCanonicalModelGroupKey, preferCanonicalModelGroupLabel, isThirdPartyPoolText, evaluateMetricStage, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, CN_TOKEN_UNITS, resolveTokenUnitProfile, formatTokensWithUnit, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, formatPctNumber, stripMetricUnitText, resolveQuotaPoolKeyFromModelText, applyHostSelectedModelToQuotas, resolveQuotaSlotWindowCapabilities, resolveQuotaSlotPair, resolveCurrentModelQuotaPair, hasAnyAvailableQuotaPool, hasClaudeQuotaPool, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, scaleBucketsExact, CONTEXT_ANCHOR_CHANNEL_KEYS, CONTEXT_DYNAMIC_CHANNEL_KEYS, isReliableApiContextPrompt, alignContextChannelsToPrompt, formatPromptCacheCountdown, formatPromptCacheContextSummary, evaluatePromptCacheStatus, evaluatePromptCacheAutoCompactStatus, CONGESTION_MIN_HOUR_CALLS, CONGESTION_MIN_BASELINE_SAMPLES, computeModelHourlyCongestionScore, resolveCongestionTier } = (() => {
 const THIRD_PARTY_POOL_RE =
 /3p|claude|anthropic|fable|gpt|openai|oss|sonnet|opus|haiku|third[-_\s]?party/i;
+
+const LEGACY_GEMINI4_ELEMENT_LABEL_RE =
+/^(Gemini)\s+4\s+(Argon|Carbon|Neon|Hydrogen|Helium|Helix)\b/i;
+
+function isLegacyGemini4ElementLabel(label = ''){
+return LEGACY_GEMINI4_ELEMENT_LABEL_RE.test(String(label || '').trim());
+}
+
+function stripLegacyGemini4ElementVersion(label = ''){
+const s = String(label || '').trim();
+if(!s || !LEGACY_GEMINI4_ELEMENT_LABEL_RE.test(s))return s;
+return s.replace(LEGACY_GEMINI4_ELEMENT_LABEL_RE,'$1 $2');
+}
+
+function getCanonicalModelGroupKey(label = ''){
+return stripLegacyGemini4ElementVersion(label);
+}
+
+function preferCanonicalModelGroupLabel(currentLabel = '',candidateLabel = ''){
+const cur = String(currentLabel || '').trim();
+const cand = String(candidateLabel || '').trim();
+if(!cur)return cand;
+if(!cand)return cur;
+if(isLegacyGemini4ElementLabel(cur)&& !isLegacyGemini4ElementLabel(cand)){
+return cand;
+}
+return cur;
+}
 
 function isThirdPartyPoolText(text){
 return THIRD_PARTY_POOL_RE.test(String(text || ''));
@@ -4388,7 +4416,7 @@ if(v < 50)return 'moderate';
 if(v < 75)return 'warn';
 return 'danger';
 }
-return { THIRD_PARTY_POOL_RE, isThirdPartyPoolText, evaluateMetricStage, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, CN_TOKEN_UNITS, resolveTokenUnitProfile, formatTokensWithUnit, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, formatPctNumber, stripMetricUnitText, resolveQuotaPoolKeyFromModelText, applyHostSelectedModelToQuotas, resolveQuotaSlotWindowCapabilities, resolveQuotaSlotPair, resolveCurrentModelQuotaPair, hasAnyAvailableQuotaPool, hasClaudeQuotaPool, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, scaleBucketsExact, CONTEXT_ANCHOR_CHANNEL_KEYS, CONTEXT_DYNAMIC_CHANNEL_KEYS, isReliableApiContextPrompt, alignContextChannelsToPrompt, formatPromptCacheCountdown, formatPromptCacheContextSummary, evaluatePromptCacheStatus, evaluatePromptCacheAutoCompactStatus, CONGESTION_MIN_HOUR_CALLS, CONGESTION_MIN_BASELINE_SAMPLES, computeModelHourlyCongestionScore, resolveCongestionTier };
+return { THIRD_PARTY_POOL_RE, isLegacyGemini4ElementLabel, stripLegacyGemini4ElementVersion, getCanonicalModelGroupKey, preferCanonicalModelGroupLabel, isThirdPartyPoolText, evaluateMetricStage, classifySpeedTier, classifyCacheTier, classifyStepCostTier, classifyTtftTier, CN_TOKEN_UNITS, resolveTokenUnitProfile, formatTokensWithUnit, formatCompactTokens, formatCompactCapsuleCost, formatCompactCapsuleTtft, formatPctNumber, stripMetricUnitText, resolveQuotaPoolKeyFromModelText, applyHostSelectedModelToQuotas, resolveQuotaSlotWindowCapabilities, resolveQuotaSlotPair, resolveCurrentModelQuotaPair, hasAnyAvailableQuotaPool, hasClaudeQuotaPool, hasArgonWeeklyQuotaPool, resolveCapsuleQuotaSlotPct, scaleBucketsExact, CONTEXT_ANCHOR_CHANNEL_KEYS, CONTEXT_DYNAMIC_CHANNEL_KEYS, isReliableApiContextPrompt, alignContextChannelsToPrompt, formatPromptCacheCountdown, formatPromptCacheContextSummary, evaluatePromptCacheStatus, evaluatePromptCacheAutoCompactStatus, CONGESTION_MIN_HOUR_CALLS, CONGESTION_MIN_BASELINE_SAMPLES, computeModelHourlyCongestionScore, resolveCongestionTier };
 })();
 
 // --- shared/window-bridge-protocol.mjs ---
@@ -44148,7 +44176,7 @@ const rawLabel = String(step.baseModelLabel || step.modelLabel || step.label || 
 .replace(/\s*\[自动压缩\]\s*$/u,'')
 .replace(/\s*\((?:Max|XHigh|High|Medium|Low|Thinking|Extra Low|Tiered)\)\s*$/i,'')
 .trim();
-if(rawLabel)return rawLabel;
+if(rawLabel)return getCanonicalModelGroupKey(rawLabel)|| rawLabel;
 const rawShort = String(step.baseModelShort || step.modelShort || step.shortName || '')
 .replace(/·(?:压缩|Compact)\s*$/iu,'')
 .trim();
@@ -97667,12 +97695,16 @@ if(needStepModelFallback){
 const stepModelOptionMap = new Map();
 for(const st of steps){
 const gk = getStepModelGroupKey(st);
-if(!stepModelOptionMap.has(gk)){
 const disp = resolveModelDisplayInfo(st,displaySettings,{fallback: gk});
+const dispLabel = disp.baseText || disp.text || gk;
+if(!stepModelOptionMap.has(gk)){
 stepModelOptionMap.set(gk,{
-label: disp.baseText || disp.text || gk,
+label: dispLabel,
 calls: 0,
 });
+} else{
+const entry = stepModelOptionMap.get(gk);
+entry.label = preferCanonicalModelGroupLabel(entry.label,dispLabel);
 }
 stepModelOptionMap.get(gk).calls += 1;
 }

@@ -21,6 +21,8 @@ import {
 import {
   computeStepCost,
   createStepModelResolver,
+  getCanonicalModelGroupKey,
+  preferCanonicalModelGroupLabel,
   resolvePricingAt,
 } from '../pricing/model-pricing.mjs';
 import { normalizeFullSettings } from '../settings/schema.mjs';
@@ -397,10 +399,11 @@ export function buildCliUsageReport({
       }
 
       const mInfo = resolveStepModel(st);
-      const modelLabel = String(
+      const rawModelLabel = String(
         mInfo?.baseLabel || mInfo?.label || st.modelDisplayName || st.responseModel || 'Unknown'
       ).trim();
-      const shortModel = String(mInfo?.shortName || modelLabel).trim();
+      const modelGroupKey = getCanonicalModelGroupKey(rawModelLabel) || rawModelLabel;
+      const shortModel = String(mInfo?.shortName || rawModelLabel).trim();
 
       const inTok = cliUsageSafeNonNegInt(st.inputTokens);
       const cacheTok = cliUsageSafeNonNegInt(st.cacheReadTokens);
@@ -493,10 +496,10 @@ export function buildCliUsageReport({
         cliUsageAccumulateBucket(windowBuckets.selected, u, groupCid);
 
         // 按模型聚合（选中时间窗内全部模型，与桌面端 calculation.mjs 保持主短名频次一致）
-        let mAgg = perModelMap.get(modelLabel);
+        let mAgg = perModelMap.get(modelGroupKey);
         if (!mAgg) {
           mAgg = {
-            label: modelLabel,
+            label: rawModelLabel,
             shortName: shortModel,
             shortNameCounts: new Map(),
             calls: 0,
@@ -512,8 +515,9 @@ export function buildCliUsageReport({
             ttftSumSec: 0,
             ttftCount: 0,
           };
-          perModelMap.set(modelLabel, mAgg);
+          perModelMap.set(modelGroupKey, mAgg);
         }
+        mAgg.label = preferCanonicalModelGroupLabel(mAgg.label, rawModelLabel);
         if (shortModel) {
           mAgg.shortNameCounts.set(shortModel, (mAgg.shortNameCounts.get(shortModel) || 0) + 1);
         }

@@ -1,6 +1,7 @@
 /** @fileoverview 选定窗口、会话家族与预设用量编排，复用原条目和时钟。 */
 
 import { ALL_CONSUMPTION_COMPUTE_FLAGS } from '../../shared/settings-normalization.mjs';
+import { preferCanonicalModelGroupLabel } from '../pricing/model-pricing.mjs';
 import {
   COMPACTION_QUOTA_SETTLE_MAX_MS,
   CONSUMPTION_PRESET_RANGE_KEYS,
@@ -851,6 +852,7 @@ export function buildUsageTrendSeriesFromPreBuckets(selectedWindow, effectiveSel
             mergeCountMapInto(dst.shortNameCounts, src.shortNameCounts);
             mergeCountMapInto(dst.upstreamModelCounts, src.upstreamModelCounts);
             mergeCountMapInto(dst.modelKeyCounts, src.modelKeyCounts);
+            dst.label = preferCanonicalModelGroupLabel(dst.label, src.label);
             if (!dst.fallbackModelId && src.fallbackModelId) dst.fallbackModelId = src.fallbackModelId;
             Object.assign(dst, sumUsageCounters(dst, src));
             dst.outputTokens += src.outputTokens;
