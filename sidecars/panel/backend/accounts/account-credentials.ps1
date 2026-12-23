@@ -462,12 +462,13 @@ public static class NativeAccountCredential {
         }
     }
 
-    public static void Write(string target, byte[] bytes) {
+    public static void Write(string target, byte[] bytes, string userName) {
         var buffer = GCHandle.Alloc(bytes, GCHandleType.Pinned);
         try {
             var credential = new Credential {
                 Type = Generic, Persist = PersistLocalMachine, TargetName = target,
-                UserName = "antigravity", Blob = buffer.AddrOfPinnedObject(), BlobSize = (uint)bytes.Length
+                UserName = string.IsNullOrEmpty(userName) ? "antigravity" : userName,
+                Blob = buffer.AddrOfPinnedObject(), BlobSize = (uint)bytes.Length
             };
             if (!CredWriteW(ref credential, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
         } finally {
@@ -475,15 +476,37 @@ public static class NativeAccountCredential {
         }
     }
 
-    public static void Restore(string target, byte[] bytes) {
-        if (bytes != null) Write(target, bytes);
+    public static void Write(string target, byte[] bytes) {
+        Write(target, bytes, "antigravity");
+    }
+
+    public static void Restore(string target, byte[] bytes, string userName) {
+        if (bytes != null) Write(target, bytes, userName);
         else if (!CredDeleteW(target, Generic, 0)) {
             int error = Marshal.GetLastWin32Error();
             if (error != NotFound) throw new Win32Exception(error);
         }
     }
+
+    public static void Restore(string target, byte[] bytes) {
+        Restore(target, bytes, "antigravity");
+    }
 }
 '@
+}
+
+function Read-SlotCredentialBytes($target, $fallbacks) {
+    $bytes = if ($target) { [NativeAccountCredential]::Read($target) } else { $null }
+    if (-not $bytes -or $bytes.Length -eq 0) {
+        foreach ($path in @($fallbacks)) {
+            if ($path -and (Test-AccountFile $path)) {
+                $bytes = [IO.File]::ReadAllBytes($path)
+                if ($bytes -and $bytes.Length -gt 0) { break }
+            }
+        }
+    }
+    if (-not $bytes -or $bytes.Length -eq 0) { return $null }
+    return ,$bytes
 }
 
 function Invoke-AccountAction($request) {
@@ -548,17 +571,28 @@ function Invoke-AccountAction($request) {
         }
         'readCurrent' {
             Add-NativeCredentialType
-            $bytes = [NativeAccountCredential]::Read($request.target)
+            $unifiedTarget = if ($request.unifiedTarget) { [string]$request.unifiedTarget } else { 'gemini:antigravity-unified' }
+            $unifiedFlag = if ($request.unifiedFlagFile) { [string]$request.unifiedFlagFile } else { '' }
+            $unifiedFallbacks = if ($request.unifiedFallbacks) { @($request.unifiedFallbacks) } else { @() }
+            $unifiedActive = [bool]($unifiedFlag -and (Test-AccountFile $unifiedFlag))
+            $slots = if ($unifiedActive) {
+                @(
+                    @{ target = $unifiedTarget; fallbacks = $unifiedFallbacks },
+                    @{ target = $request.target; fallbacks = @($request.fallbacks) }
+                )
+            } else {
+                @(
+                    @{ target = $request.target; fallbacks = @($request.fallbacks) },
+                    @{ target = $unifiedTarget; fallbacks = $unifiedFallbacks }
+                )
+            }
+            $bytes = $null
             try {
-                if (-not $bytes) {
-                    foreach ($path in $request.fallbacks) {
-                        if (Test-AccountFile $path) {
-                            $bytes = [IO.File]::ReadAllBytes($path)
-                            if ($bytes) { break }
-                        }
-                    }
+                foreach ($slot in $slots) {
+                    $bytes = Read-SlotCredentialBytes $slot.target $slot.fallbacks
+                    if ($bytes -and $bytes.Length -gt 0) { break }
                 }
-                if (-not $bytes) { return @{ error = 'noCurrentCredential' } }
+                if (-not $bytes -or $bytes.Length -eq 0) { return @{ error = 'noCurrentCredential' } }
                 return @{ credential = $utf8.GetString($bytes).TrimStart([char]0xfeff).Trim() }
             } finally {
                 if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
@@ -595,20 +629,70 @@ function Invoke-AccountAction($request) {
                 [Array]::Clear($replacement, 0, $replacement.Length)
                 return @{ error = 'credentialTooLarge' }
             }
+            $isUnified = [bool]$request.unified
+            if (-not $isUnified -and $request.credential) {
+                try {
+                    $parsedCred = ConvertFrom-Json -InputObject ([string]$request.credential)
+                    if ($parsedCred -and $parsedCred.unified -eq $true) { $isUnified = $true }
+                } catch {}
+            }
+            $unifiedTarget = if ($request.unifiedTarget) { [string]$request.unifiedTarget } else { 'gemini:antigravity-unified' }
+            $unifiedFlag = if ($request.unifiedFlagFile) { [string]$request.unifiedFlagFile } else { '' }
+            $unifiedFallbacks = if ($request.unifiedFallbacks) { @($request.unifiedFallbacks) } else { @() }
             Add-NativeCredentialType
             if ($request.restartClients) { Stop-AccountClients }
-            $previous = [NativeAccountCredential]::Read($request.target)
-            $fallbacks = @(foreach ($path in $request.fallbacks) {
+            $previousLegacy = [NativeAccountCredential]::Read($request.target)
+            $previousUnified = [NativeAccountCredential]::Read($unifiedTarget)
+            $prevFlagExists = [bool]($unifiedFlag -and (Test-AccountFile $unifiedFlag))
+            $prevFlagBytes = if ($prevFlagExists) { [IO.File]::ReadAllBytes($unifiedFlag) } else { $null }
+            $legacyFallbacks = @(foreach ($path in @($request.fallbacks)) {
+                if (-not $path) { continue }
                 if (Test-AccountFile $path) { @{ path = $path; original = [IO.File]::ReadAllBytes($path) } }
-                elseif ([IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))) { @{ path = $path; original = $null } }
+                elseif (-not $isUnified -and [IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))) { @{ path = $path; original = $null } }
+            })
+            $unifiedFallbackSnaps = @(foreach ($path in $unifiedFallbacks) {
+                if (-not $path) { continue }
+                if (Test-AccountFile $path) { @{ path = $path; original = [IO.File]::ReadAllBytes($path) } }
+                elseif ($isUnified -and [IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))) { @{ path = $path; original = $null } }
             })
             $written = @()
+            $legacyCredTouched = $false
+            $unifiedCredTouched = $false
+            $flagTouched = $false
             try {
-                [NativeAccountCredential]::Write($request.target, $replacement)
                 try {
-                    foreach ($fallback in $fallbacks) {
-                        Write-AccountFile $fallback.path $replacement
-                        $written += $fallback
+                    if ($isUnified) {
+                        [NativeAccountCredential]::Write($unifiedTarget, $replacement, 'antigravity-unified')
+                        $unifiedCredTouched = $true
+                        foreach ($fallback in $unifiedFallbackSnaps) {
+                            Write-AccountFile $fallback.path $replacement
+                            $written += $fallback
+                        }
+                        if ($unifiedFlag -and [IO.Directory]::Exists([IO.Path]::GetDirectoryName($unifiedFlag))) {
+                            Write-AccountFile $unifiedFlag ([byte[]]@())
+                            $flagTouched = $true
+                        }
+                    } else {
+                        [NativeAccountCredential]::Write($request.target, $replacement, 'antigravity')
+                        $legacyCredTouched = $true
+                        foreach ($fallback in $legacyFallbacks) {
+                            Write-AccountFile $fallback.path $replacement
+                            $written += $fallback
+                        }
+                        if ($prevFlagExists) {
+                            [IO.File]::Delete($unifiedFlag)
+                            $flagTouched = $true
+                        }
+                        if ($null -ne $previousUnified) {
+                            [NativeAccountCredential]::Restore($unifiedTarget, $null, 'antigravity-unified')
+                            $unifiedCredTouched = $true
+                        }
+                        foreach ($fallback in $unifiedFallbackSnaps) {
+                            if ($null -ne $fallback.original) {
+                                [IO.File]::Delete($fallback.path)
+                                $written += $fallback
+                            }
+                        }
                     }
                     $entry.credential = if ($request.vaultCredential) { $request.vaultCredential } else { $entry.credential }
                     $vault.selectedEmail = $request.email
@@ -616,11 +700,23 @@ function Invoke-AccountAction($request) {
                     Sync-OnboardingAppStorage $request.email
                 } catch {
                     $restored = $true
-                    try { [NativeAccountCredential]::Restore($request.target, $previous) } catch { $restored = $false }
+                    if ($legacyCredTouched) {
+                        try { [NativeAccountCredential]::Restore($request.target, $previousLegacy, 'antigravity') } catch { $restored = $false }
+                    }
+                    if ($unifiedCredTouched) {
+                        try { [NativeAccountCredential]::Restore($unifiedTarget, $previousUnified, 'antigravity-unified') } catch { $restored = $false }
+                    }
+                    if ($flagTouched -and $unifiedFlag) {
+                        try {
+                            if ($prevFlagExists) { Write-AccountFile $unifiedFlag $prevFlagBytes }
+                            elseif (Test-AccountFile $unifiedFlag) { [IO.File]::Delete($unifiedFlag) }
+                        } catch { $restored = $false }
+                    }
                     foreach ($fallback in $written) {
                         try {
-                            if ($null -eq $fallback.original) { [IO.File]::Delete($fallback.path) }
-                            else { Write-AccountFile $fallback.path $fallback.original }
+                            if ($null -eq $fallback.original) {
+                                if (Test-AccountFile $fallback.path) { [IO.File]::Delete($fallback.path) }
+                            } else { Write-AccountFile $fallback.path $fallback.original }
                         } catch { $restored = $false }
                     }
                     if (-not $restored) { return @{ error = 'rollbackFailed' } }
@@ -628,7 +724,11 @@ function Invoke-AccountAction($request) {
                 }
             } finally {
                 if ($replacement) { [Array]::Clear($replacement, 0, $replacement.Length) }
-                if ($previous) { [Array]::Clear($previous, 0, $previous.Length) }
+                if ($previousLegacy) { [Array]::Clear($previousLegacy, 0, $previousLegacy.Length) }
+                if ($previousUnified) { [Array]::Clear($previousUnified, 0, $previousUnified.Length) }
+                foreach ($fb in @($legacyFallbacks + $unifiedFallbackSnaps)) {
+                    if ($fb -and $fb.original) { [Array]::Clear($fb.original, 0, $fb.original.Length) }
+                }
             }
         }
         'remove' {
