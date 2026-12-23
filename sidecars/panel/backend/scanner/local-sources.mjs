@@ -33,7 +33,7 @@ export const annDirListingMemo = new Map();
 export const knownExistingTranscriptPaths = new Set();
 export const localConversationFileSnapshot = createLocalConversationFileSnapshot();
 const localSummaryIndexes = new WeakMap();
-const DIR_LISTING_SETTLE_MS = 1000;
+const DIR_LISTING_SETTLE_MS = 2500;
 
 export function clearLocalDirListingMemos() {
   brainDirListingMemo.clear();

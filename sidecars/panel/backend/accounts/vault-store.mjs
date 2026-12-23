@@ -29,6 +29,7 @@ import {
   clearCachedAccountPlatformProbes,
   createPosixKeyringAdapter,
   defaultRunSpawnSyncFactory,
+  deriveWslWindowsHomeFromAppDataPosix,
   isWslEnvironment,
   resolveWslWindowsAppDataPosix,
 } from './keyring.mjs';
@@ -568,14 +569,20 @@ export function writeSwitchStatusFile(statusFile, email, state, errorCode = '', 
  * Reads the active Antigravity credential from macOS Keychain, Linux Secret Service,
  * Windows Credential Manager (via WSL2 interop), or standalone OAuth token files.
  */
+function resolveUnifiedFlagPaths(paths) {
+  const out = [];
+  for (const p of [paths?.unifiedFlagFile, ...(paths?.extraUnifiedFlagFiles || [])]) {
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
 export function readPosixActiveHostCredential(keyring, cap, paths, fsMod = null, preferredEmail = '') {
   const existsFn = fsMod?.existsSync || existsSync;
   const lstatFn = fsMod?.lstatSync || lstatSync;
   const readFn = fsMod?.readFileSync || readFileSync;
   const wantEmail = normalizeSafeCredEmail(preferredEmail);
-  const unifiedActive = Boolean(
-    paths.unifiedFlagFile && assertSafeAccountFile(paths.unifiedFlagFile, { existsFn, lstatFn })
-  );
+  const unifiedActive = resolveUnifiedFlagPaths(paths).some((f) => assertSafeAccountFile(f, { existsFn, lstatFn }));
   const legacySlot = { account: HOST_CREDENTIAL_ACCOUNT, fallbacks: paths.fallbacks || [] };
   const unifiedSlot = { account: HOST_UNIFIED_CREDENTIAL_ACCOUNT, fallbacks: paths.unifiedFallbacks || [] };
   const slots = unifiedActive ? [unifiedSlot, legacySlot] : [legacySlot, unifiedSlot];
@@ -649,11 +656,11 @@ export function performPosixCredentialSwitchWrite({ request, keyring, cap, paths
   const emptyRead = { ok: true, exists: false, value: '' };
   const prevLegacy = usePrimaryKeyring ? keyring.readSecret(HOST_CREDENTIAL_SERVICE, HOST_CREDENTIAL_ACCOUNT) : emptyRead;
   const prevUnified = usePrimaryKeyring ? keyring.readSecret(HOST_CREDENTIAL_SERVICE, HOST_UNIFIED_CREDENTIAL_ACCOUNT) : emptyRead;
-  const unifiedFlagPath = paths.unifiedFlagFile || '';
-  const prevFlagBuf =
-    unifiedFlagPath && assertSafeAccountFile(unifiedFlagPath, { existsFn, lstatFn })
-      ? Buffer.from(readFn(unifiedFlagPath))
-      : null;
+  const flagSnaps = resolveUnifiedFlagPaths(paths).map((p, idx) => ({
+    path: p,
+    primary: idx === 0,
+    original: assertSafeAccountFile(p, { existsFn, lstatFn }) ? Buffer.from(readFn(p)) : null,
+  }));
 
   const collectFallbacks = (list, allowCreate, requiredPath = '') => {
     const out = [];
@@ -682,9 +689,9 @@ export function performPosixCredentialSwitchWrite({ request, keyring, cap, paths
   const staleUnifiedFallbacks = isUnified ? [] : collectFallbacks(paths.unifiedFallbacks, false);
 
   const writtenFallbacks = [];
+  const touchedFlags = [];
   let legacyWritten = false;
   let unifiedWritten = false;
-  let flagTouched = false;
   try {
     if (usePrimaryKeyring) {
       const targetAcct = isUnified ? HOST_UNIFIED_CREDENTIAL_ACCOUNT : HOST_CREDENTIAL_ACCOUNT;
@@ -700,14 +707,18 @@ export function performPosixCredentialSwitchWrite({ request, keyring, cap, paths
     }
 
     if (isUnified) {
-      if (unifiedFlagPath) {
-        writeSecureAccountFile(unifiedFlagPath, '', fsMod);
-        flagTouched = true;
+      for (const flag of flagSnaps) {
+        if (flag.primary || existsFn(dirname(flag.path))) {
+          writeSecureAccountFile(flag.path, '', fsMod);
+          touchedFlags.push(flag);
+        }
       }
     } else {
-      if (prevFlagBuf !== null) {
-        unlinkFn(unifiedFlagPath);
-        flagTouched = true;
+      for (const flag of flagSnaps) {
+        if (flag.original !== null) {
+          unlinkFn(flag.path);
+          touchedFlags.push(flag);
+        }
       }
       if (usePrimaryKeyring && prevUnified.exists) {
         const cleared = keyring.deleteSecret(HOST_CREDENTIAL_SERVICE, HOST_UNIFIED_CREDENTIAL_ACCOUNT);
@@ -743,10 +754,10 @@ export function performPosixCredentialSwitchWrite({ request, keyring, cap, paths
     };
     if (legacyWritten) restoreKeyring(HOST_CREDENTIAL_ACCOUNT, prevLegacy);
     if (unifiedWritten) restoreKeyring(HOST_UNIFIED_CREDENTIAL_ACCOUNT, prevUnified);
-    if (flagTouched && unifiedFlagPath) {
+    for (const flag of touchedFlags) {
       try {
-        if (prevFlagBuf !== null) writeSecureAccountFile(unifiedFlagPath, prevFlagBuf, fsMod);
-        else if (existsFn(unifiedFlagPath)) unlinkFn(unifiedFlagPath);
+        if (flag.original !== null) writeSecureAccountFile(flag.path, flag.original, fsMod);
+        else if (existsFn(flag.path)) unlinkFn(flag.path);
       } catch { rollbackOk = false; }
     }
     for (const fb of writtenFallbacks) {
@@ -867,7 +878,14 @@ export async function runPosixCredentialStore(
         }
 
         case 'readCurrent': {
-          return readPosixActiveHostCredential(keyring, keyring.probe(), paths, fsMod, request.email);
+          const liveCap = keyring.probe();
+          const wslHome = liveCap.backend === 'wsl-wincred'
+            ? deriveWslWindowsHomeFromAppDataPosix(resolveWslWindowsAppDataPosix(syncRunner, env))
+            : '';
+          const effPaths = wslHome
+            ? { ...paths, extraUnifiedFlagFiles: [join(wslHome, '.gemini', 'antigravity-unified-session')] }
+            : paths;
+          return readPosixActiveHostCredential(keyring, liveCap, effPaths, fsMod, request.email);
         }
 
         case 'read': {
@@ -1019,16 +1037,20 @@ export async function runPosixCredentialStore(
 
         case 'switch': {
           const liveCap = keyring.probe();
+          const wslWinAppData =
+            liveCap.backend === 'wsl-wincred' ? resolveWslWindowsAppDataPosix(syncRunner, env) : '';
+          const wslHome = deriveWslWindowsHomeFromAppDataPosix(wslWinAppData);
+          const effPaths = wslHome
+            ? { ...paths, extraUnifiedFlagFiles: [join(wslHome, '.gemini', 'antigravity-unified-session')] }
+            : paths;
           const switched = performPosixCredentialSwitchWrite({
             request,
             keyring,
             cap: liveCap,
-            paths,
+            paths: effPaths,
             fsMod,
           });
           if (switched.error) return { error: switched.error };
-          const wslWinAppData =
-            liveCap.backend === 'wsl-wincred' ? resolveWslWindowsAppDataPosix(syncRunner, env) : '';
           const storageCandidates = resolveAntigravityAppStorageCandidates({
             platform,
             env,

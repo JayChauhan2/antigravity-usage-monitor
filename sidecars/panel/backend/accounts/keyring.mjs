@@ -249,6 +249,12 @@ export function resolveWslWindowsAppDataPosix(runSpawn, env = process.env) {
   }
 }
 
+export function deriveWslWindowsHomeFromAppDataPosix(appDataPosix) {
+  const clean = String(appDataPosix || '').replace(/[\\/]+$/, '');
+  const m = clean.match(/^(.*)[\\/]AppData[\\/]Roaming$/i);
+  return m && m[1] ? m[1] : '';
+}
+
 export function createPosixKeyringAdapter({
   platform = process.platform,
   env = process.env,

@@ -3078,3 +3078,97 @@ test(
     assert.equal(extractHostCredentialEmail(curLegacy.credential), 'win-legacy@example.com');
   }
 );
+
+test('WSL2 wsl-wincred aligns Windows unified session flag during readCurrent and switch', async (t) => {
+  const dir = await mkdtemp(fileURLToPath(new URL('../.account-unified-wsl-', import.meta.url)));
+  t.after(async () => {
+    clearAccountVaultRuntimeState();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const linuxGemini = join(dir, 'linux-home', '.gemini');
+  const winHome = join(dir, 'win-home');
+  const winGemini = join(winHome, '.gemini');
+  const winAppData = join(winHome, 'AppData', 'Roaming');
+  await mkdir(linuxGemini, { recursive: true });
+  await mkdir(winGemini, { recursive: true });
+  await mkdir(winAppData, { recursive: true });
+
+  const winUnifiedFlag = join(winGemini, 'antigravity-unified-session');
+  const linuxUnifiedFlag = join(linuxGemini, 'antigravity-unified-session');
+  const vaultPath = join(dir, 'vault', 'accounts.vault.json');
+  const statusFile = join(dir, 'vault', 'switch-state.json');
+
+  const credStore = new Map();
+  const unifiedHostCred = JSON.stringify({
+    token: { refresh_token: '1//wsl-unified-refresh-token-123456', token_type: 'Bearer' },
+    auth_method: 'consumer',
+    unified: true,
+    id_token_email: 'wsl-unified@example.com',
+  });
+  const legacyHostCred = JSON.stringify({
+    token: { refresh_token: '1//wsl-legacy-refresh-token-123456', token_type: 'Bearer' },
+    auth_method: 'consumer',
+    id_token_email: 'wsl-legacy@example.com',
+  });
+  credStore.set('gemini:antigravity-unified', unifiedHostCred);
+  credStore.set('gemini:antigravity', legacyHostCred);
+  // Only Windows side has unified flag (Linux ~/.gemini does NOT)
+  await writeFile(winUnifiedFlag, '', 'utf8');
+
+  const runSpawn = (cmd, args, opts = {}) => {
+    if (cmd === 'cmd.exe' && args.includes('echo %APPDATA%')) {
+      return { status: 0, stdout: 'C:\\Users\\Alice\\AppData\\Roaming\r\n', stderr: '' };
+    }
+    if (cmd === 'wslpath') {
+      return { status: 0, stdout: `${winAppData}\n`, stderr: '' };
+    }
+    if (cmd === 'powershell.exe') {
+      const op = opts.env?.UM_CRED_OP;
+      const target = opts.env?.UM_CRED_TARGET;
+      if (op === 'probe') return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      if (op === 'read') {
+        const val = credStore.get(target);
+        if (!val) return { status: 0, stdout: '{"ok":true,"exists":false}\n', stderr: '' };
+        return { status: 0, stdout: JSON.stringify({ ok: true, exists: true, data: Buffer.from(val, 'utf8').toString('base64') }) + '\n', stderr: '' };
+      }
+      if (op === 'write') {
+        const b64 = String(opts.input || '').trim();
+        credStore.set(target, Buffer.from(b64, 'base64').toString('utf8'));
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+      if (op === 'delete') {
+        credStore.delete(target);
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+    }
+    return { status: 1, stdout: '', stderr: 'unexpected' };
+  };
+
+  const wslEnv = { WSL_DISTRO_NAME: 'Ubuntu', ANTIGRAVITY_GEMINI_DIR: linuxGemini };
+  const storeOpts = { platform: 'linux', homeDir: join(dir, 'linux-home'), env: wslEnv, runSpawn };
+  const baseReq = {
+    vault: vaultPath,
+    statusFile,
+    fallbacks: [join(linuxGemini, 'jetski-standalone-oauth-token')],
+    unifiedFlagFile: linuxUnifiedFlag,
+    unifiedFallbacks: [join(linuxGemini, 'jetski-standalone-oauth-token-unified')],
+  };
+
+  // 1. readCurrent prefers unified slot because Windows-side unified flag exists
+  const cur = await runPosixCredentialStore({ ...baseReq, action: 'readCurrent', email: '' }, storeOpts);
+  assert.equal(extractHostCredentialEmail(cur.credential), 'wsl-unified@example.com');
+
+  // 2. Save legacy & switch to legacy -> must remove Windows-side unified flag too
+  await runPosixCredentialStore({ ...baseReq, action: 'save', email: 'wsl-legacy@example.com', credential: legacyHostCred }, storeOpts);
+  await runPosixCredentialStore({ ...baseReq, action: 'save', email: 'wsl-unified@example.com', credential: unifiedHostCred }, storeOpts);
+  const swLegacy = await runPosixCredentialStore({ ...baseReq, action: 'switch', email: 'wsl-legacy@example.com', unified: false, credential: legacyHostCred }, storeOpts);
+  assert.equal(swLegacy.selectedEmail, 'wsl-legacy@example.com');
+  assert.equal(existsSync(winUnifiedFlag), false, 'legacy switch on WSL2 must clear Windows unified session flag');
+
+  // 3. Switch back to unified -> recreates both Linux and Windows unified flags
+  const swUnified = await runPosixCredentialStore({ ...baseReq, action: 'switch', email: 'wsl-unified@example.com', unified: true, credential: unifiedHostCred }, storeOpts);
+  assert.equal(swUnified.selectedEmail, 'wsl-unified@example.com');
+  assert.equal(existsSync(linuxUnifiedFlag), true);
+  assert.equal(existsSync(winUnifiedFlag), true, 'unified switch on WSL2 must recreate Windows unified session flag');
+});

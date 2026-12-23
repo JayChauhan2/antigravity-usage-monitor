@@ -173,7 +173,9 @@ test('Issue #213: resolveModelInfo upgrades legacy element display when dynamicM
 
 test('Issue #213: calculation, trend, congestion, full telemetry, CLI usage report, and frontend stepChartMath merge legacy and unversioned Gemini element steps into one model', async () => {
   const nowMs = Date.now();
-  const t1 = nowMs - 10 * 60 * 1000;
+  // Anchor inside a 15-minute trend slot so t1/t2/t3 never straddle a bucket boundary at :10/:25/:40/:55
+  const slot15m = 15 * 60 * 1000;
+  const t1 = Math.floor((nowMs - 20 * 60 * 1000) / slot15m) * slot15m + 2 * 60 * 1000;
   const t2 = t1 + 15 * 1000;
   const t3 = t1 + 30 * 1000;
 

@@ -378,7 +378,9 @@ export function extractNativeOAuthClients(binary) {
         }
       }
       if (clients.size > 0) {
-        return Array.from(clients.values()).reverse();
+        return Array.from(clients.values())
+          .reverse()
+          .sort((a, b) => resolveOfficialOAuthRank(a.id) - resolveOfficialOAuthRank(b.id));
       }
     }
     if (rodata.start + rodata.size <= binary.length) {
