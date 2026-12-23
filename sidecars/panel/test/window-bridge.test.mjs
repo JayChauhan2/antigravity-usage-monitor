@@ -3022,8 +3022,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     stepsModelSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     const hydroStepOpt = stepsModelSelectEl
       .querySelectorAll('.select-option')
-      .find((o) => o.getAttribute('data-value') === 'Gemini 4 Hydrogen');
-    assert.ok(hydroStepOpt, 'Gemini 4 Hydrogen option present in 按步查看 model filter');
+      .find((o) => o.getAttribute('data-value') === 'Gemini Hydrogen');
+    assert.ok(hydroStepOpt, 'Gemini Hydrogen canonical option present in 按步查看 model filter');
     hydroStepOpt.dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.equal(
       stepsPane.querySelectorAll('.data-table')[0].children[1].children.length,
@@ -3130,7 +3130,7 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
 
     // Verify checking 2 and all 3 models in SessionLineChart (会话走势) renders independent colored series without collapsing back to 全部模型
     lineModelSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
-    for (const modelKey of ['Gemini 4 Hydrogen', 'Claude Opus 4.6', 'Gemini 3 Flash']) {
+    for (const modelKey of ['Gemini Hydrogen', 'Claude Opus 4.6', 'Gemini 3 Flash']) {
       const opt = lineModelSelectEl
         .querySelectorAll('.select-option')
         .find((o) => o.getAttribute('data-value') === modelKey);
@@ -3167,8 +3167,8 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
 
     fitModelSelectEl.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
     let fitOpts = fitModelSelectEl.querySelectorAll('.select-option');
-    const hydroFitOpt = fitOpts.find((o) => o.getAttribute('data-value') === 'Gemini 4 Hydrogen');
-    assert.ok(hydroFitOpt, 'Gemini 4 Hydrogen option available for multi-select comparison');
+    const hydroFitOpt = fitOpts.find((o) => o.getAttribute('data-value') === 'Gemini Hydrogen');
+    assert.ok(hydroFitOpt, 'Gemini Hydrogen canonical option available for multi-select comparison');
     hydroFitOpt.dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.equal(
       fitModelSelectEl.querySelector('.select-label').textContent,
