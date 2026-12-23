@@ -591,7 +591,14 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
 
 const CLI_QUOTA_FALLBACK_TTL_MS = 5 * 60 * 1000;
 const CLI_QUOTA_FALLBACK_DISK_MAX_AGE_MS = 24 * 3600 * 1000;
-const CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS = 2 * 60 * 1000;
+const CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS = [
+  2 * 60 * 1000,
+  5 * 60 * 1000,
+  15 * 60 * 1000,
+  30 * 60 * 1000,
+  60 * 60 * 1000,
+];
+const CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS = CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS[0];
 const CLI_QUOTA_FALLBACK_MISSING_COOLDOWN_MS = 5 * 60 * 1000;
 const CLI_QUOTA_FALLBACK_FORCE_MIN_INTERVAL_MS = 15 * 1000;
 
@@ -600,6 +607,8 @@ const cliFallbackQuotaCache = {
   ts: 0,
   lastAttemptTs: 0,
   lastErrorCooldownMs: CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS,
+  consecutiveFailures: 0,
+  autoRetryPaused: false,
   data: null,
   error: null,
   inFlight: null,
@@ -643,6 +652,8 @@ export function resetCliFallbackQuotaCache() {
   cliFallbackQuotaCache.ts = 0;
   cliFallbackQuotaCache.lastAttemptTs = 0;
   cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
+  cliFallbackQuotaCache.consecutiveFailures = 0;
+  cliFallbackQuotaCache.autoRetryPaused = false;
   cliFallbackQuotaCache.data = null;
   cliFallbackQuotaCache.error = null;
   cliFallbackQuotaCache.inFlight = null;
@@ -650,15 +661,69 @@ export function resetCliFallbackQuotaCache() {
 }
 
 /**
+ * 判断当前运行环境是否允许启用无头/WSL 纯 CLI 配额回退（`agy -p "/usage"`）：
+ * - 只要已连接本地 Desktop/IDE Language Server（`lsEndpoint.baseUrl` 非空），或处于宿主 Sidecar 注入环境
+ *   （`ANTIGRAVITY_EXECUTABLE_DATA_DIR` / `ANTIGRAVITY_LS_ADDRESS` 非空），一律禁止回退到 `agy -p "/usage"`，
+ *   防止桌面端断网波动期间后台反复唤醒 `agy` 触发交互式 OAuth 弹窗。
+ *
+ * @param {{ env?: Record<string, string|undefined>, lsEndpoint?: { addr?: string, baseUrl?: string } }} [options]
+ * @returns {boolean}
+ */
+export function canUseCliQuotaFallback({
+  env = process.env,
+  lsEndpoint = lsRuntimeEndpoint,
+} = {}) {
+  if (String(lsEndpoint?.addr || '').trim() === 'test.invalid') return false;
+  if (String(lsEndpoint?.baseUrl || '').trim()) return false;
+  if (String(env?.ANTIGRAVITY_EXECUTABLE_DATA_DIR || '').trim()) return false;
+  if (String(env?.ANTIGRAVITY_LS_ADDRESS || '').trim()) return false;
+  return true;
+}
+
+function recordCliFallbackProbeFailure(resOrErr) {
+  const isNotInstalled = Boolean(resOrErr?.notInstalled);
+  cliFallbackQuotaCache.notInstalled = isNotInstalled;
+  cliFallbackQuotaCache.error = resOrErr?.error || resOrErr?.message || 'agy /usage probe failed';
+  if (isNotInstalled) {
+    cliFallbackQuotaCache.consecutiveFailures = 0;
+    cliFallbackQuotaCache.autoRetryPaused = false;
+    cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_MISSING_COOLDOWN_MS;
+    return;
+  }
+  cliFallbackQuotaCache.consecutiveFailures += 1;
+  const msg = String(cliFallbackQuotaCache.error || '');
+  const isTimeoutOrAuth = Boolean(
+    resOrErr?.timedOut ||
+      resOrErr?.authRequired ||
+      resOrErr?.killed ||
+      resOrErr?.code === 'ETIMEDOUT' ||
+      /timed?\s*out|oauth|not authenticated|login required|sign in|unauthorized|unauthenticated/i.test(msg)
+  );
+  if (isTimeoutOrAuth) {
+    // 进程超时或未认证极易在无人值守时触发 agy 交互式 OAuth 弹浏览器，熔断后台自动重试（仅手动强刷恢复）
+    cliFallbackQuotaCache.autoRetryPaused = true;
+    cliFallbackQuotaCache.lastErrorCooldownMs =
+      CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS[CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS.length - 1];
+    return;
+  }
+  const backoffIdx = Math.min(
+    cliFallbackQuotaCache.consecutiveFailures - 1,
+    CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS.length - 1
+  );
+  cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS[backoffIdx];
+}
+
+/**
  * 无头/WSL 纯 CLI 环境的非阻塞 SWR 官方配额回退器。
  * - 优先秒返内存或磁盘持久化缓存（300s TTL），绝不阻塞 `/api/telemetry` 轮询；
  * - 缓存缺失、过期或手动强制刷新时在后台单飞触发 `agy -p "/usage" --output-format json`；
+ * - 连续失败采用指数退避（2m -> 5m -> 15m -> 30m -> 60m），超时或认证失败则熔断自动重试直至手动强刷；
  * - 刷新完成后落盘并回调 `onUpdate` 失效遥测快路径缓存，下一次轮询立即呈现最新配额。
  *
  * @param {boolean} [forceRefresh=false]
  * @param {{
  *   onUpdate?: (() => void) | null,
- *   probeFn?: (opts?: object) => Promise<{ ok: boolean, data?: object, notInstalled?: boolean, error?: string }>,
+ *   probeFn?: (opts?: object) => Promise<{ ok: boolean, data?: object, notInstalled?: boolean, timedOut?: boolean, authRequired?: boolean, error?: string }>,
  *   cacheFilePath?: string,
  *   nowMs?: number,
  *   waitForRefresh?: boolean,
@@ -702,8 +767,9 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
       : Infinity;
   const inErrorCooldown =
     !forceRefresh &&
-    Boolean(cliFallbackQuotaCache.error) &&
-    sinceLastAttemptMs < cliFallbackQuotaCache.lastErrorCooldownMs;
+    (cliFallbackQuotaCache.autoRetryPaused ||
+      (Boolean(cliFallbackQuotaCache.error) &&
+        sinceLastAttemptMs < cliFallbackQuotaCache.lastErrorCooldownMs));
   const inForceThrottle =
     forceRefresh && sinceLastAttemptMs < CLI_QUOTA_FALLBACK_FORCE_MIN_INTERVAL_MS;
 
@@ -718,6 +784,8 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
           cliFallbackQuotaCache.data = res.data;
           cliFallbackQuotaCache.error = null;
           cliFallbackQuotaCache.notInstalled = false;
+          cliFallbackQuotaCache.consecutiveFailures = 0;
+          cliFallbackQuotaCache.autoRetryPaused = false;
           cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
           if (cacheFilePath) {
             try {
@@ -739,15 +807,10 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
           }
           return;
         }
-        cliFallbackQuotaCache.notInstalled = Boolean(res?.notInstalled);
-        cliFallbackQuotaCache.error = res?.error || 'agy /usage probe failed';
-        cliFallbackQuotaCache.lastErrorCooldownMs = res?.notInstalled
-          ? CLI_QUOTA_FALLBACK_MISSING_COOLDOWN_MS
-          : CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
+        recordCliFallbackProbeFailure(res);
       })
       .catch((err) => {
-        cliFallbackQuotaCache.error = err?.message || 'agy /usage probe failed';
-        cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
+        recordCliFallbackProbeFailure(err);
       })
       .finally(() => {
         if (cliFallbackQuotaCache.inFlight === flight) {
@@ -791,10 +854,44 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
 }
 
 /**
+ * 本机 `GetUserStatus` 缺失时的配额回退入口：
+ * - Desktop/IDE 或已存在本地 LS 端点时绝不拉起 `agy -p "/usage"`，有已缓存官方配额则返回陈旧快照；
+ * - 仅在无本地 LS 的纯无头/WSL CLI 环境下才走 `getCliFallbackQuotaSummary`。
+ *
+ * @param {boolean} [forceRefresh=false]
+ * @param {object} [options]
+ * @returns {Promise<object|null>}
+ */
+export async function getLocalQuotaFallbackWhenUserStatusMissing(forceRefresh = false, options = {}) {
+  const env = options?.env || process.env;
+  const lsEndpoint = options?.lsEndpoint || lsRuntimeEndpoint;
+  if (!canUseCliQuotaFallback({ env, lsEndpoint })) {
+    if (String(lsEndpoint?.addr || '').trim() === 'test.invalid') {
+      return null;
+    }
+    const qCache = getEndpointQuotaCache(null);
+    if (qCache?.data) {
+      return {
+        data: qCache.data,
+        geminiApiKeyStatus: qCache.geminiApiKeyStatus || null,
+        vertexAdcActive: Boolean(qCache.vertexAdcActive),
+        fetchedAtMs: qCache.ts || 0,
+        isStale: true,
+        refreshFailed: true,
+        error: qCache.error || 'User status RPC unavailable',
+        fromCache: true,
+      };
+    }
+    return null;
+  }
+  return getCliFallbackQuotaSummary(forceRefresh, options);
+}
+
+/**
  * 独立 WebUI 启动预热：无头/WSL 环境下若启动时未探测到 LS 端点，立即后台触发一次单飞 `/usage` 预热。
  */
 export function warmCliFallbackQuotaSummary(options = {}) {
-  if (lsRuntimeEndpoint.addr === 'test.invalid' && !options?.probeFn) {
+  if (!options?.probeFn && !canUseCliQuotaFallback()) {
     return null;
   }
   return getCliFallbackQuotaSummary(false, options).catch(() => null);

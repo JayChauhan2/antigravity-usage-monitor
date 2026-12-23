@@ -470,6 +470,7 @@ export function createTrajectoryCacheStore({
     }
 
     cancelFlushTimer();
+    cancelSearchBackfill();
     loadedOnce = true;
     cacheObj = retainedEntries;
     sharedEntries = null;

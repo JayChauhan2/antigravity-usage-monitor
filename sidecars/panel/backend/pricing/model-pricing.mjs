@@ -9,7 +9,20 @@
  */
 
 import { parseIsoMs } from '../metrics/measurement.mjs';
+import {
+  getCanonicalModelGroupKey,
+  isLegacyGemini4ElementLabel,
+  preferCanonicalModelGroupLabel,
+  stripLegacyGemini4ElementVersion,
+} from '../../shared/telemetry-display-rules.mjs';
 import { MODEL_PRICING, PLACEHOLDER_MAP } from './catalog.mjs';
+
+export {
+  getCanonicalModelGroupKey,
+  isLegacyGemini4ElementLabel,
+  preferCanonicalModelGroupLabel,
+  stripLegacyGemini4ElementVersion,
+};
 
 export const BILLING_CHANNEL_KEYS = Object.freeze([
   'official',
@@ -216,6 +229,7 @@ function inferFamilyFromProviderOrKey(
     combined.includes('ARGON') ||
     combined.includes('NEON') ||
     combined.includes('HYDROGEN') ||
+    combined.includes('HELIUM') ||
     combined.includes('ORCHESTRATOR') ||
     combined.includes('HELIX') ||
     combined.includes('FLASH') ||
@@ -339,7 +353,7 @@ function extractExplicitOrchestratorVariant(...parts) {
  */
 export function isCarbonModelIdentifier(...parts) {
   const text = parts.filter(Boolean).join(' ');
-  if (/\bcarbon\b|gemini-4-carbon|MODEL_PLACEHOLDER_M(?:42[79]|43[78]|667)\b/i.test(text)) {
+  if (/\bcarbon\b|gemini-(?:4-)?carbon|MODEL_PLACEHOLDER_M(?:42[79]|43[78]|667)\b/i.test(text)) {
     return true;
   }
   if (
@@ -396,6 +410,7 @@ export function formatGenericModelSlug(slug = '') {
     .replace(/^session-display:/i, '');
   if (!s || /^MODEL_PLACEHOLDER_/i.test(s)) return '';
   if (/^gemini-4-argon-(?:b|f|trial|disabled)$/i.test(s)) return 'Gemini 4 Argon';
+  if (/^gemini-argon-(?:b|f|trial|disabled)$/i.test(s)) return 'Gemini Argon';
   if (/^gemini-3\.8-flash-n$/i.test(s)) return 'Gemini 3.8 Flash';
   if (/^gemini-3\.7-flash-safety-le$/i.test(s)) return 'Gemini 3.7 Flash';
   if (/^gemini-3-flash-(?:[abd]|agent)$/i.test(s)) return 'Gemini 3.5 Flash';
@@ -428,11 +443,22 @@ export function formatGenericModelSlug(slug = '') {
     const tierSuffix = SLUG_TIER_LABELS[suffixKey] ? ` (${SLUG_TIER_LABELS[suffixKey]})` : '';
     return `Gemini ${ver} ${tier}${lite}${tierSuffix}`;
   }
-  const codenameMatch = s.match(/^gemini-(hydrogen|helix|neon)$/i);
+  const codenameMatch = s.match(
+    /^gemini-(argon|carbon|neon|hydrogen|helium|helix)(?:-(max|xhigh|high|medium|low|extra-low|tiered|preview))?$/i
+  );
   if (codenameMatch) {
     const codename =
       codenameMatch[1].charAt(0).toUpperCase() + codenameMatch[1].slice(1).toLowerCase();
-    return `Gemini ${codename}`;
+    const suffixKey = codenameMatch[2] ? codenameMatch[2].toLowerCase() : '';
+    const tierSuffix =
+      suffixKey === 'max'
+        ? ' (Max)'
+        : suffixKey === 'preview'
+          ? ' (Preview)'
+          : SLUG_TIER_LABELS[suffixKey]
+            ? ` (${SLUG_TIER_LABELS[suffixKey]})`
+            : '';
+    return `Gemini ${codename}${tierSuffix}`;
   }
   const orchVariantMatch = s.match(/^gemini-pro-orchestrator-([a-z0-9]+)$/i);
   if (orchVariantMatch) {
@@ -556,13 +582,13 @@ function resolveModelCatalogEntry(
   const isVagueGenericDisplay = Boolean(
     modelDisplayName &&
       (/^gemini\s+(?:flash|pro)(?:\s+worker)?$/i.test(modelDisplayName.trim()) ||
-        (isHydrogenWorkerSlot && /^gemini\s+4\s+hydrogen$/i.test(modelDisplayName.trim())) ||
+        (isHydrogenWorkerSlot && /^gemini\s+(?:4\s+)?hydrogen$/i.test(modelDisplayName.trim())) ||
         (isNeonWorkerSlot && /^gemini\s+(?:4\s+)?neon$/i.test(modelDisplayName.trim())))
   );
   const isNamedWorkerDisplay = Boolean(
     modelDisplayName && /\bOrchestrator\s+Worker\s*\([^)]+\)/i.test(modelDisplayName)
   );
-  const effectiveDisplayName =
+  const rawEffectiveDisplay =
     modelDisplayName &&
     ((mergedLabel &&
       ((/\borchestrator\b/i.test(modelDisplayName) && !isNamedWorkerDisplay) ||
@@ -571,6 +597,15 @@ function resolveModelCatalogEntry(
       (isVagueGenericDisplay && (isHydrogenWorkerSlot || isNeonWorkerSlot)))
       ? ''
       : modelDisplayName;
+  const effectiveDisplayName =
+    rawEffectiveDisplay &&
+    dynEntry?.label &&
+    isLegacyGemini4ElementLabel(rawEffectiveDisplay) &&
+    !isLegacyGemini4ElementLabel(dynEntry.label) &&
+    getCanonicalModelGroupKey(getBaseModelLabel(rawEffectiveDisplay)) ===
+      getCanonicalModelGroupKey(getBaseModelLabel(dynEntry.label))
+      ? stripLegacyGemini4ElementVersion(rawEffectiveDisplay)
+      : rawEffectiveDisplay;
   const derivedDisplay =
     effectiveDisplayName ||
     mergedLabel ||
@@ -908,22 +943,18 @@ export function computeStepCost(step, pricing) {
  * 比较两份 `dynamicModelMap` 中实际参与模型解析和计费归属的稳定字段，忽略纯运行时动态配额余量 `quotaInfo`。
  * 用于历史用量聚合与活动会话缓存复用，避免官方剩余比例变化打穿全量聚合缓存。
  *
- * @param {Record<string, object> | null | undefined} a
- * @param {Record<string, object> | null | undefined} b
+ * @param {Map<string, object> | Record<string, object> | null | undefined} a
+ * @param {Map<string, object> | Record<string, object> | null | undefined} b
  * @returns {boolean}
  */
 export function sameStableDynamicModelMap(a, b) {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (let i = 0; i < keysA.length; i += 1) {
-    const k = keysA[i];
-    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
-    const va = a[k];
-    const vb = b[k];
-    if (va === vb) continue;
+  const aIsMap = a instanceof Map;
+  const bIsMap = b instanceof Map;
+  if (aIsMap !== bIsMap) return false;
+  const sameEntry = (va, vb) => {
+    if (va === vb) return true;
     if (!va || !vb || typeof va !== 'object' || typeof vb !== 'object') return false;
     const propsA = Object.keys(va);
     const propsB = Object.keys(vb);
@@ -949,6 +980,21 @@ export function sameStableDynamicModelMap(a, b) {
         return false;
       }
     }
+    return true;
+  };
+  if (aIsMap) {
+    if (a.size !== b.size) return false;
+    for (const [k, va] of a.entries()) {
+      if (!b.has(k) || !sameEntry(va, b.get(k))) return false;
+    }
+    return true;
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !sameEntry(a[k], b[k])) return false;
   }
   return true;
 }

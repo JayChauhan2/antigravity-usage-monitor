@@ -2,6 +2,7 @@
  * @fileoverview Agent aggregation and model-selection projections for the steps view.
  */
 
+import { preferCanonicalModelGroupLabel } from '../../../shared/telemetry-display-rules.mjs';
 import { getEffectiveLocale, t } from '../../i18n/index.js';
 import { getStepModelGroupKey } from '../../components/charts/stepChartMath.js';
 import { findStepInsertion } from '../../domain/telemetrySelectors.js';
@@ -45,8 +46,16 @@ export function createStepViewSelector() {
       for (const step of steps) {
         const key = getStepModelGroupKey(step);
         const group = groups.get(key);
-        if (group) group.calls++;
-        else groups.set(key, { step, calls: 1 });
+        if (group) {
+          group.calls++;
+          const curRaw = String(group.step?.baseModelLabel || group.step?.modelLabel || group.step?.label || '');
+          const nextRaw = String(step?.baseModelLabel || step?.modelLabel || step?.label || '');
+          if (preferCanonicalModelGroupLabel(curRaw, nextRaw) !== curRaw) {
+            group.step = step;
+          }
+        } else {
+          groups.set(key, { step, calls: 1 });
+        }
       }
       fallback = { steps, length: steps.length, locale, groups };
       return groups;
@@ -129,6 +138,7 @@ export function mergeSelectedAgentUnits(units, sortedSteps = null) {
         if (acc.upstreamName) acc.upstreamSet.add(acc.upstreamName);
         modelMap.set(gk, acc);
       }
+      acc.label = preferCanonicalModelGroupLabel(acc.label, m.label || gk);
       if (!acc.upstreamName && (m.upstreamName || m.upstreamModel)) {
         acc.upstreamName = m.upstreamName || m.upstreamModel;
       }

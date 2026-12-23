@@ -1559,6 +1559,191 @@ test('Issue #104: getCliFallbackQuotaSummary provides non-blocking single-flight
   assert.equal(refreshedCalls, 1);
 });
 
+test('Issue #208: Desktop/local-LS never falls back to agy /usage on network blips, and pure-CLI fallback enforces exponential backoff and timeout/OAuth circuit-breaker', async (t) => {
+  const { probeCliUsageQuotaSummary } = await import('../backend/upstream/discovery.mjs');
+  const {
+    canUseCliQuotaFallback,
+    getCliFallbackQuotaSummary,
+    getLocalQuotaFallbackWhenUserStatusMissing,
+    resetCliFallbackQuotaCache,
+  } = await import('../backend/upstream/rpc.mjs');
+  const { quotaSummaryCache } = await import('../backend/core/environment.mjs');
+
+  const prevQuotaCache = { ...quotaSummaryCache };
+  t.after(() => {
+    resetCliFallbackQuotaCache();
+    Object.assign(quotaSummaryCache, prevQuotaCache);
+  });
+  resetCliFallbackQuotaCache();
+
+  // 1. Desktop / IDE / discovered local LS must block CLI fallback completely
+  assert.equal(
+    canUseCliQuotaFallback({
+      env: {},
+      lsEndpoint: { addr: '127.0.0.1:41234', baseUrl: 'http://127.0.0.1:41234' },
+    }),
+    false
+  );
+  assert.equal(
+    canUseCliQuotaFallback({
+      env: { ANTIGRAVITY_EXECUTABLE_DATA_DIR: 'C:\\Users\\demo\\.gemini\\antigravity\\sidecar_data' },
+      lsEndpoint: { addr: '', baseUrl: '' },
+    }),
+    false
+  );
+  assert.equal(
+    canUseCliQuotaFallback({
+      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:41234' },
+      lsEndpoint: { addr: '', baseUrl: '' },
+    }),
+    false
+  );
+  assert.equal(
+    canUseCliQuotaFallback({
+      env: {},
+      lsEndpoint: { addr: '', baseUrl: '' },
+    }),
+    true
+  );
+
+  // 2. When local Desktop LS exists and GetUserStatus fails transiently, preserve stale official cache without invoking agy
+  let desktopProbeCalls = 0;
+  const cachedDesktopQuota = {
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [{ bucketId: 'gemini-5h', window: '5h', remainingFraction: 0.72 }],
+      },
+    ],
+  };
+  quotaSummaryCache.data = cachedDesktopQuota;
+  quotaSummaryCache.ts = 1_700_000_000_000;
+  quotaSummaryCache.error = 'TLS handshake timeout';
+
+  const desktopFallback = await getLocalQuotaFallbackWhenUserStatusMissing(false, {
+    env: {},
+    lsEndpoint: { addr: '127.0.0.1:41234', baseUrl: 'http://127.0.0.1:41234' },
+    probeFn: async () => {
+      desktopProbeCalls += 1;
+      return { ok: true, data: cachedDesktopQuota };
+    },
+  });
+  assert.equal(desktopProbeCalls, 0, 'Desktop LS transient outage must never invoke agy /usage');
+  assert.equal(desktopFallback?.data?.groups?.[0]?.buckets?.[0]?.remainingFraction, 0.72);
+  assert.equal(desktopFallback?.isStale, true);
+  assert.equal(desktopFallback?.refreshFailed, true);
+
+  quotaSummaryCache.data = null;
+  const desktopColdFallback = await getLocalQuotaFallbackWhenUserStatusMissing(false, {
+    env: { ANTIGRAVITY_EXECUTABLE_DATA_DIR: '/home/demo/.gemini/antigravity/sidecar_data' },
+    lsEndpoint: { addr: '', baseUrl: '' },
+    probeFn: async () => {
+      desktopProbeCalls += 1;
+      return { ok: true, data: cachedDesktopQuota };
+    },
+  });
+  assert.equal(desktopProbeCalls, 0, 'Embedded Desktop sidecar must never invoke agy /usage even before LS connects');
+  assert.equal(desktopColdFallback, null);
+
+  // 3. probeCliUsageQuotaSummary flags timeout kills and OAuth auth errors explicitly
+  const timeoutProbe = await probeCliUsageQuotaSummary({
+    agyBin: '/usr/local/bin/agy',
+    env: {},
+    execFileFn: async () => {
+      const err = new Error('Command failed: agy -p /usage');
+      err.killed = true;
+      err.signal = 'SIGTERM';
+      throw err;
+    },
+  });
+  assert.equal(timeoutProbe.ok, false);
+  assert.equal(timeoutProbe.timedOut, true);
+
+  const authProbe = await probeCliUsageQuotaSummary({
+    agyBin: '/usr/local/bin/agy',
+    env: {},
+    execFileFn: async () => {
+      const err = new Error('Print mode: triggering interactive OAuth');
+      throw err;
+    },
+  });
+  assert.equal(authProbe.ok, false);
+  assert.equal(authProbe.authRequired, true);
+
+  // 4. Generic failures in pure headless/CLI mode back off exponentially (2m -> 5m -> 15m)
+  resetCliFallbackQuotaCache();
+  let genericCalls = 0;
+  const genericFailProbe = async () => {
+    genericCalls += 1;
+    return { ok: false, error: 'temporary upstream 502' };
+  };
+  let now = 1_700_002_000_000;
+  await getCliFallbackQuotaSummary(false, { probeFn: genericFailProbe, cacheFilePath: '', nowMs: now, waitForRefresh: true });
+  assert.equal(genericCalls, 1);
+  // Within 2m -> skipped
+  await getCliFallbackQuotaSummary(false, { probeFn: genericFailProbe, cacheFilePath: '', nowMs: now + 119_000, waitForRefresh: true });
+  assert.equal(genericCalls, 1);
+  // At 2m -> 2nd failure sets 5m cooldown
+  now += 120_000;
+  await getCliFallbackQuotaSummary(false, { probeFn: genericFailProbe, cacheFilePath: '', nowMs: now, waitForRefresh: true });
+  assert.equal(genericCalls, 2);
+  // 4m later -> still in 5m cooldown
+  await getCliFallbackQuotaSummary(false, { probeFn: genericFailProbe, cacheFilePath: '', nowMs: now + 4 * 60_000, waitForRefresh: true });
+  assert.equal(genericCalls, 2, '2nd consecutive failure must back off to 5m instead of flat 2m');
+  // 5m later -> 3rd failure sets 15m cooldown
+  now += 5 * 60_000;
+  await getCliFallbackQuotaSummary(false, { probeFn: genericFailProbe, cacheFilePath: '', nowMs: now, waitForRefresh: true });
+  assert.equal(genericCalls, 3);
+  await getCliFallbackQuotaSummary(false, { probeFn: genericFailProbe, cacheFilePath: '', nowMs: now + 14 * 60_000, waitForRefresh: true });
+  assert.equal(genericCalls, 3, '3rd consecutive failure must back off to 15m');
+
+  // 5. Timeout / interactive OAuth failure pauses background auto-retries until manual forceRefresh succeeds
+  resetCliFallbackQuotaCache();
+  let oauthCalls = 0;
+  let recoverOnManual = false;
+  const oauthHangProbe = async () => {
+    oauthCalls += 1;
+    if (recoverOnManual) {
+      return { ok: true, data: cachedDesktopQuota };
+    }
+    return { ok: false, timedOut: true, error: 'Command timed out waiting for OAuth' };
+  };
+  const t0 = 1_700_010_000_000;
+  await getLocalQuotaFallbackWhenUserStatusMissing(false, {
+    env: {},
+    lsEndpoint: { addr: '', baseUrl: '' },
+    probeFn: oauthHangProbe,
+    cacheFilePath: '',
+    nowMs: t0,
+    waitForRefresh: true,
+  });
+  assert.equal(oauthCalls, 1);
+  // Even 8 hours later, background polling must NOT re-spawn agy / pop browser tabs
+  await getLocalQuotaFallbackWhenUserStatusMissing(false, {
+    env: {},
+    lsEndpoint: { addr: '', baseUrl: '' },
+    probeFn: oauthHangProbe,
+    cacheFilePath: '',
+    nowMs: t0 + 8 * 3600_000,
+    waitForRefresh: true,
+  });
+  assert.equal(oauthCalls, 1, 'Timeout/OAuth failure must pause background retries overnight');
+
+  // Manual forceRefresh bypasses pause and restores normal operation on success
+  recoverOnManual = true;
+  const recovered = await getLocalQuotaFallbackWhenUserStatusMissing(true, {
+    env: {},
+    lsEndpoint: { addr: '', baseUrl: '' },
+    probeFn: oauthHangProbe,
+    cacheFilePath: '',
+    nowMs: t0 + 8 * 3600_000 + 30_000,
+    waitForRefresh: true,
+  });
+  assert.equal(oauthCalls, 2);
+  assert.equal(recovered?.data?.groups?.[0]?.buckets?.[0]?.remainingFraction, 0.72);
+  assert.equal(recovered?.refreshFailed, false);
+});
+
 test('Issue #149: external proxy models passing API_PROVIDER_GOOGLE_GEMINI resolve true family, stay out of official quota pools, and remain in Consumption', async () => {
   const EXT_GPT = 'MODEL_PLACEHOLDER_M1207';
   const NEON = 'MODEL_PLACEHOLDER_M37';

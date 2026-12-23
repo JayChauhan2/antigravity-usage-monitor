@@ -243,7 +243,7 @@ export function tslReadAllSlimRows(db, cacheObj, persistedByLower, internString)
   // Parse each ordered page once. Check the separators as well as the row count:
   // a damaged tuple must not silently shift the positions of subsequent records.
   const page = (where) => db.prepare(`
-    SELECT max(pos) AS last, count(*) AS n, group_concat(accounting_json, ',null,') AS packed
+    SELECT max(pos) AS last, count(*) AS n, group_concat(accounting_json, ',null,' ORDER BY pos ASC) AS packed
     FROM (SELECT pos, accounting_json FROM steps WHERE cascade_id = ? ${where}
           ORDER BY pos ASC LIMIT ?)`);
   const first = page('');

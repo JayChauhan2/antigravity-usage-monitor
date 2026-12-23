@@ -985,6 +985,28 @@ test('displayDelta=1 omits unchanged agent summaries and rankings while keeping 
   assert.equal(legacy.rankRevision, undefined);
   assert.ok(Array.isArray(legacy.activeConversation.agents));
   assert.ok(Array.isArray(legacy.modelBreakdown));
+
+  // Alternating multi-window polls with different ranges must NOT evict each other's displayUsageHistories cache
+  const rangeA1 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: 'today', usageDisplayRevision: '', rankRevision: '',
+  })).body);
+  const rangeB1 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: '7d', usageDisplayRevision: '', rankRevision: '',
+  })).body);
+  const rangeA2 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: 'today', usageDisplayRevision: rangeA1.usageDisplayRevision, rankRevision: rangeA1.rankRevision,
+  })).body);
+  const rangeB2 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: '7d', usageDisplayRevision: rangeB1.usageDisplayRevision, rankRevision: rangeB1.rankRevision,
+  })).body);
+  assert.equal(rangeA2.usageDisplayUnchanged, true, 'today range cache must survive interleaved 7d poll');
+  assert.equal(rangeB2.usageDisplayUnchanged, true, '7d range cache must survive interleaved today poll');
+  assert.equal(rangeA2.rankingsUnchanged, true);
+  assert.equal(rangeB2.rankingsUnchanged, true);
 });
 
 test('displayDelta=1 emits exact single-interval stepPatch on +1 step, truthy optional field flips, and dual-window polls', async () => {

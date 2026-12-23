@@ -196,7 +196,8 @@ function resolveDisplayRankingsCache(endpointKey, payload, endpointGen = 0, allo
   const cons = payload?.consumption;
   if (!cons || typeof cons !== 'object') return null;
   const sel = cons.selectedRange || {};
-  const cacheKey = `${endpointKey}::${String(sel.key || 'all')}::${String(sel.pool || 'all')}`;
+  const customTag = sel.key === 'custom' ? `::${Number(sel.startMs) || 0}::${Number(sel.endMs) || 0}` : '';
+  const cacheKey = `${endpointKey}::${String(sel.key || 'all')}::${String(sel.pool || 'all')}${customTag}`;
   const scope = [
     endpointKey,
     endpointGen,
@@ -204,6 +205,7 @@ function resolveDisplayRankingsCache(endpointKey, payload, endpointGen = 0, allo
     payload.account?.email || payload.account?.name || '',
     sel.key || '',
     sel.pool || '',
+    customTag,
   ];
   const previous = displayRankings.get(cacheKey);
   if (
@@ -248,9 +250,8 @@ function clearDisplayProjectionCachesForEndpoint(endpointId) {
   const ep = String(endpointId || LOCAL_ENDPOINT_ID);
   displayEndpointGenByKey.delete(ep);
   displayConversationLists.delete(ep);
-  displayUsageHistories.delete(ep);
   const prefix = `${ep}::`;
-  for (const map of [displayStepsCache, displayAgentSummaries, displayRankings]) {
+  for (const map of [displayStepsCache, displayAgentSummaries, displayRankings, displayUsageHistories]) {
     for (const key of Array.from(map.keys())) {
       if (key === ep || key.startsWith(prefix)) {
         map.delete(key);
@@ -456,7 +457,11 @@ function serializeDisplayTelemetry(
   };
 
   if (negotiateUsage) {
-    const usageHist = resolveUsageDisplayHistoryCache(key, payload.consumption, scope, patches, allowCacheWrite);
+    const sel = payload.consumption?.selectedRange || {};
+    const customTag = sel.key === 'custom' ? `::${Number(sel.startMs) || 0}::${Number(sel.endMs) || 0}` : '';
+    const usageHistKey = `${key}::${String(sel.key || 'all')}::${String(sel.pool || 'all')}${customTag}`;
+    const usageHistScope = JSON.stringify([endpointGen, payload.account?.status, payload.account?.email || payload.account?.name, sel.key || '', sel.pool || '', customTag]);
+    const usageHist = resolveUsageDisplayHistoryCache(usageHistKey, payload.consumption, usageHistScope, patches, allowCacheWrite);
     if (usageHist) {
       const usageDisplayUnchanged = requestedUsageDisplayRevision === usageHist.revision;
       const trendSeriesPatch = requestedDisplayPatch(usageHist, requestedUsageDisplayRevision, patches);

@@ -23,6 +23,7 @@ import {
   normalizeDeveloperExperimentOverrides,
   normalizeDeveloperModeEnabled,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeExperimentalQuotaReservation,
   normalizeHoverMetricRows,
   normalizeHoverMetricSizes,
@@ -104,6 +105,7 @@ const TELEMETRY_RECOMPUTE_SETTING_KEYS = new Set([
   'vsCodeMountMode',
   'enableWindowOverlay',
   'autoConfigureLaunch',
+  'enableVsCodeIntegration',
   'enableRemoteSshTelemetry',
   'detectExternalQuotaUsage',
   'showStepSafetyReview',
@@ -748,6 +750,11 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'autoConfigureLaunch')) {
     safePatch.autoConfigureLaunch = normalizeAutoConfigureLaunch(safePatch.autoConfigureLaunch);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'enableVsCodeIntegration')) {
+    safePatch.enableVsCodeIntegration = normalizeEnableVsCodeIntegration(
+      safePatch.enableVsCodeIntegration
+    );
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'enableRemoteSshTelemetry')) {
     safePatch.enableRemoteSshTelemetry = normalizeEnableRemoteSshTelemetry(

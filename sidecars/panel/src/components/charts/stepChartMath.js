@@ -3,6 +3,7 @@
  * SVG spline/polyline path builders and step metric formatters shared by the step charts.
  */
 
+import { getCanonicalModelGroupKey } from '../../../shared/telemetry-display-rules.mjs';
 import { formatAgentBadgeText } from '../../domain/agentPresentation.js';
 import { formatMetric, formatPctNumber, formatSpeedMetric, formatTokens, formatTokensPrecise, formatUsd } from '../../core/formatters.js';
 import { t } from '../../i18n/index.js';
@@ -31,10 +32,11 @@ export function getStepModelGroupKey(step) {
   const label = String(step.baseModelLabel || step.modelLabel || step.label || '');
   let rawLabel = normalizedGroupLabels.get(label);
   if (rawLabel === undefined) {
-    rawLabel = label
+    const stripped = label
       .replace(/\s*\[自动压缩\]\s*$/u, '')
       .replace(/\s*\((?:Max|XHigh|High|Medium|Low|Thinking|Extra Low|Tiered)\)\s*$/i, '')
       .trim();
+    rawLabel = stripped ? getCanonicalModelGroupKey(stripped) || stripped : '';
     if (normalizedGroupLabels.size >= 256) normalizedGroupLabels.clear();
     if (label.length <= 256) normalizedGroupLabels.set(label, rawLabel);
   }
