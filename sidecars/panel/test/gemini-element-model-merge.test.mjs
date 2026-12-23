@@ -26,8 +26,18 @@ import {
   accumulateStepIntoCongestion,
   createModelCongestionAccumulator,
   finalizeModelCongestion,
+  mergeModelStatsMaps,
 } from '../backend/usage/snapshots.mjs';
-import { createStepModelResolver, resolveModelInfo } from '../backend/pricing/model-pricing.mjs';
+import {
+  buildUsageTrendSeriesFromPreBuckets,
+  createTrendPreBucketAccumulator,
+  recordTrendPreBucketStep,
+} from '../backend/usage/selected.mjs';
+import {
+  createStepModelResolver,
+  resolveModelInfo,
+  sameStableDynamicModelMap,
+} from '../backend/pricing/model-pricing.mjs';
 import { buildCliUsageReport } from '../backend/cli/usage-report.mjs';
 import { getStepModelGroupKey } from '../src/components/charts/stepChartMath.js';
 
@@ -396,4 +406,54 @@ test('Issue #213: calculation, trend, congestion, full telemetry, CLI usage repo
   assert.equal(getStepModelGroupKey({ modelLabel: 'Gemini 4 Carbon (High)' }), 'Gemini Carbon');
   assert.equal(getStepModelGroupKey({ modelLabel: 'Gemini 4 Neon · ProxyA (High)' }), 'Gemini Neon · ProxyA');
   assert.equal(getStepModelGroupKey({ modelLabel: 'Gemini 3.8 Flash (High)' }), 'Gemini 3.8 Flash');
+});
+
+test('Issue #213 + PR #209: sameStableDynamicModelMap compares Map instances and frozen/pre-bucket merges upgrade legacy Gemini 4 labels', () => {
+  const mOld = new Map([
+    ['MODEL_PLACEHOLDER_M532', { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', quotaInfo: { remainingFraction: 0.9 } }],
+  ]);
+  const mOldQuotaChanged = new Map([
+    ['MODEL_PLACEHOLDER_M532', { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high', quotaInfo: { remainingFraction: 0.4 } }],
+  ]);
+  const mUpgraded = new Map([
+    ['MODEL_PLACEHOLDER_M532', { label: 'Gemini Neon (High)', modelId: 'gemini-neon-high', quotaInfo: { remainingFraction: 0.4 } }],
+  ]);
+  assert.equal(sameStableDynamicModelMap(mOld, mOldQuotaChanged), true, 'Map quotaInfo-only change stays stable');
+  assert.equal(sameStableDynamicModelMap(mOld, mUpgraded), false, 'Map label upgrade must invalidate cached snapshots and frozen baselines');
+  assert.equal(sameStableDynamicModelMap(new Map(), mUpgraded), false, 'empty vs populated Map must not compare equal');
+
+  const baseMap = new Map();
+  const hotMap = new Map();
+  const resolver = createStepModelResolver(null);
+  const stOld = { modelKey: 'MODEL_PLACEHOLDER_M532', modelDisplayName: 'Gemini 4 Neon (High)', apiProvider: 'API_PROVIDER_GOOGLE_GEMINI', inputTokens: 1000, cacheReadTokens: 0, outputTokens: 100, thinkingTokens: 0, responseTokens: 100 };
+  const stNew = { modelKey: 'MODEL_PLACEHOLDER_M532', modelDisplayName: 'Gemini Neon (High)', apiProvider: 'API_PROVIDER_GOOGLE_GEMINI', inputTokens: 1000, cacheReadTokens: 0, outputTokens: 100, thinkingTokens: 0, responseTokens: 100 };
+  const oldInfo = resolver(stOld);
+  const newInfo = resolver(stNew);
+  accumulateStepIntoModelMap(baseMap, stOld, oldInfo, 1.0);
+  accumulateStepIntoModelMap(hotMap, stNew, newInfo, 1.0);
+  const mergedBreakdown = finalizeModelBreakdownMap(mergeModelStatsMaps(baseMap, hotMap));
+  assert.equal(mergedBreakdown.length, 1);
+  assert.equal(mergedBreakdown[0].label, 'Gemini Neon', 'mergeModelStatsMaps must upgrade legacy frozen label when hot steps carry canonical label');
+  assert.equal(mergedBreakdown[0].calls, 2);
+
+  // Pre-bucket hourly -> daily rollup merges legacy + canonical labels cleanly
+  const dayStart = Date.UTC(2026, 11, 20, 0, 0, 0);
+  const nowMs = dayStart + 6 * 24 * 3600_000;
+  const preAcc = createTrendPreBucketAccumulator('hourly');
+  recordTrendPreBucketStep(preAcc, {
+    tMs: dayStart + 1 * 3600_000,
+    tokens: 1100, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 100, thinkingTokens: 0, responseTokens: 100,
+    costUsd: 1, unpricedCalls: 0, mInfo: oldInfo, modelKey: 'MODEL_PLACEHOLDER_M532', responseModel: '',
+  });
+  recordTrendPreBucketStep(preAcc, {
+    tMs: dayStart + 2 * 3600_000,
+    tokens: 1100, inputTokens: 1000, cacheReadTokens: 0, outputTokens: 100, thinkingTokens: 0, responseTokens: 100,
+    costUsd: 1, unpricedCalls: 0, mInfo: newInfo, modelKey: 'MODEL_PLACEHOLDER_M532', responseModel: '',
+  });
+  const win7d = { key: '7d', startMs: dayStart, endMs: nowMs };
+  const built = buildUsageTrendSeriesFromPreBuckets(win7d, win7d, preAcc, [], nowMs, dayStart + 3600_000, dayStart + 2 * 3600_000);
+  const mergedTrendModels = built.trendSeries.flatMap((b) => b.models || []);
+  assert.equal(mergedTrendModels.length, 1);
+  assert.equal(mergedTrendModels[0].label, 'Gemini Neon', 'pre-bucket merge must upgrade legacy Gemini 4 label');
+  assert.equal(mergedTrendModels[0].calls, 2);
 });

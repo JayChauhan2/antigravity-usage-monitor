@@ -940,7 +940,7 @@ export function parseCliUsageQuotaJson(rawStdout) {
  *   existsSyncFn?: (p: string) => boolean,
  *   execFileFn?: (file: string, args: string[], opts: object) => Promise<string>,
  * }} [options]
- * @returns {Promise<{ ok: boolean, data?: object, notInstalled?: boolean, error?: string }>}
+ * @returns {Promise<{ ok: boolean, data?: object, notInstalled?: boolean, timedOut?: boolean, authRequired?: boolean, error?: string }>}
  */
 export async function probeCliUsageQuotaSummary(options = {}) {
   const {
@@ -991,8 +991,10 @@ export async function probeCliUsageQuotaSummary(options = {}) {
             timeout: timeoutMs,
             maxBuffer: 2 * 1024 * 1024,
           },
-          (err, out) => {
+          (err, out, stderrOut) => {
             if (err) {
+              if (stderrOut && !err.stderr) err.stderr = String(stderrOut);
+              if (out && !err.stdout) err.stdout = String(out);
               rejectDone(err);
               return;
             }
@@ -1003,16 +1005,35 @@ export async function probeCliUsageQuotaSummary(options = {}) {
     }
   } catch (err) {
     const isMissing = err?.code === 'ENOENT';
+    const combinedMsg = `${err?.message || ''}\n${err?.stderr || ''}\n${err?.stdout || ''}`;
+    const isTimeout = Boolean(
+      err?.killed ||
+        err?.code === 'ETIMEDOUT' ||
+        err?.signal === 'SIGTERM' ||
+        /timed?\s*out/i.test(combinedMsg)
+    );
+    const isAuthRequired =
+      !isMissing &&
+      /oauth|not authenticated|login required|sign in|keyringauth|interactive oauth|unauthorized|unauthenticated/i.test(
+        combinedMsg
+      );
     return {
       ok: false,
       ...(isMissing ? { notInstalled: true } : {}),
+      ...(isTimeout ? { timedOut: true } : {}),
+      ...(isAuthRequired ? { authRequired: true } : {}),
       error: err?.message || 'agy /usage execution failed',
     };
   }
 
   const normalized = parseCliUsageQuotaJson(stdout);
   if (!normalized) {
-    return { ok: false, error: 'agy /usage returned empty or unparseable quota summary' };
+    const isAuthRequired = /oauth|not authenticated|login required|sign in|unauthorized|unauthenticated/i.test(stdout);
+    return {
+      ok: false,
+      ...(isAuthRequired ? { authRequired: true } : {}),
+      error: 'agy /usage returned empty or unparseable quota summary',
+    };
   }
   return { ok: true, data: normalized };
 }

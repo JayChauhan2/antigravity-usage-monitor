@@ -22,6 +22,7 @@ import {
 import {
   HOST_CREDENTIAL_ACCOUNT,
   HOST_CREDENTIAL_SERVICE,
+  HOST_UNIFIED_CREDENTIAL_ACCOUNT,
   MAX_CACHED_POSIX_ENTRIES,
   MONITOR_MASTER_KEY_ACCOUNT,
   MONITOR_VAULT_SERVICE,
@@ -139,9 +140,14 @@ export function resolvePosixAccountStoragePaths({
     statusFile: join(baseDir, 'switch-state.json'),
     lockFile: join(baseDir, 'accounts.vault.lock'),
     wslTokenFile: join(geminiBase, 'jetski-standalone-oauth-token'),
+    unifiedFlagFile: join(geminiBase, 'antigravity-unified-session'),
     fallbacks: [
       join(geminiBase, 'jetski-standalone-oauth-token'),
       join(geminiBase, 'antigravity-cli', 'antigravity-oauth-token'),
+    ],
+    unifiedFallbacks: [
+      join(geminiBase, 'jetski-standalone-oauth-token-unified'),
+      join(geminiBase, 'antigravity-cli', 'antigravity-oauth-token-unified'),
     ],
   };
 }
@@ -562,73 +568,59 @@ export function writeSwitchStatusFile(statusFile, email, state, errorCode = '', 
  * Reads the active Antigravity credential from macOS Keychain, Linux Secret Service,
  * Windows Credential Manager (via WSL2 interop), or standalone OAuth token files.
  */
-export function readPosixActiveHostCredential(
-  keyring,
-  cap,
-  paths,
-  fsMod = null,
-  preferredEmail = ''
-) {
+export function readPosixActiveHostCredential(keyring, cap, paths, fsMod = null, preferredEmail = '') {
   const existsFn = fsMod?.existsSync || existsSync;
   const lstatFn = fsMod?.lstatSync || lstatSync;
   const readFn = fsMod?.readFileSync || readFileSync;
   const wantEmail = normalizeSafeCredEmail(preferredEmail);
+  const unifiedActive = Boolean(
+    paths.unifiedFlagFile && assertSafeAccountFile(paths.unifiedFlagFile, { existsFn, lstatFn })
+  );
+  const legacySlot = { account: HOST_CREDENTIAL_ACCOUNT, fallbacks: paths.fallbacks || [] };
+  const unifiedSlot = { account: HOST_UNIFIED_CREDENTIAL_ACCOUNT, fallbacks: paths.unifiedFallbacks || [] };
+  const slots = unifiedActive ? [unifiedSlot, legacySlot] : [legacySlot, unifiedSlot];
 
-  let primaryCandidate = '';
-  if (cap.keyringAvailable) {
-    const primary = keyring.readSecret(HOST_CREDENTIAL_SERVICE, HOST_CREDENTIAL_ACCOUNT);
-    if (!primary.ok && primary.error === 'credentialAccessDenied' && cap.backend !== 'wsl-wincred') {
-      return { error: 'credentialAccessDenied' };
-    }
-    if (primary.ok && primary.exists && primary.value) {
-      primaryCandidate = primary.value.replace(/^\uFEFF/, '').trim();
-      if (
-        primaryCandidate &&
-        (!wantEmail ||
-          cap.backend !== 'wsl-wincred' ||
-          extractHostCredentialEmail(primaryCandidate) === wantEmail)
-      ) {
-        return { credential: primaryCandidate };
+  let firstCandidate = '';
+  for (const slot of slots) {
+    if (cap.keyringAvailable) {
+      const primary = keyring.readSecret(HOST_CREDENTIAL_SERVICE, slot.account);
+      if (!primary.ok && primary.error === 'credentialAccessDenied' && cap.backend !== 'wsl-wincred') {
+        return { error: 'credentialAccessDenied' };
       }
-    }
-  }
-
-  let fallbackCandidate = '';
-  for (const fbPath of paths.fallbacks || []) {
-    try {
-      if (assertSafeAccountFile(fbPath, { existsFn, lstatFn })) {
-        const rawBuf = readFn(fbPath);
-        const text = unwrapGoKeyringBase64(Buffer.from(rawBuf).toString('utf8'))
-          .replace(/^\uFEFF/, '')
-          .trim();
-        if (Buffer.isBuffer(rawBuf)) rawBuf.fill(0);
+      if (primary.ok && primary.exists && primary.value) {
+        const text = primary.value.replace(/^\uFEFF/, '').trim();
         if (text) {
-          if (!fallbackCandidate) fallbackCandidate = text;
-          if (!wantEmail || extractHostCredentialEmail(text) === wantEmail) {
+          if (!firstCandidate) firstCandidate = text;
+          if (!wantEmail || cap.backend !== 'wsl-wincred' || extractHostCredentialEmail(text) === wantEmail) {
             return { credential: text };
           }
         }
       }
-    } catch {
-      // Try next fallback
+    }
+    for (const fbPath of slot.fallbacks) {
+      try {
+        if (!assertSafeAccountFile(fbPath, { existsFn, lstatFn })) continue;
+        const rawBuf = readFn(fbPath);
+        const text = unwrapGoKeyringBase64(Buffer.from(rawBuf).toString('utf8')).replace(/^\uFEFF/, '').trim();
+        if (Buffer.isBuffer(rawBuf)) rawBuf.fill(0);
+        if (text) {
+          if (!firstCandidate) firstCandidate = text;
+          if (!wantEmail || extractHostCredentialEmail(text) === wantEmail) return { credential: text };
+        }
+      } catch {
+        // Try next fallback
+      }
     }
   }
-  if (primaryCandidate) return { credential: primaryCandidate };
-  if (fallbackCandidate) return { credential: fallbackCandidate };
-  return { error: 'noCurrentCredential' };
+  return firstCandidate ? { credential: firstCandidate } : { error: 'noCurrentCredential' };
 }
 
-/**
- * Atomically writes the switched credential to the OS keyring + existing fallback token
- * files with automatic rollback on partial failure, then updates the vault & onboarding state.
- */
-export function performPosixCredentialSwitchWrite({
-  request,
-  keyring,
-  cap,
-  paths,
-  fsMod = null,
-}) {
+function isUnifiedSwitchRequest(request, hostPayload) {
+  if (request?.unified === true) return true;
+  try { return JSON.parse(hostPayload)?.unified === true; } catch { return false; }
+}
+
+export function performPosixCredentialSwitchWrite({ request, keyring, cap, paths, fsMod = null }) {
   const existsFn = fsMod?.existsSync || existsSync;
   const lstatFn = fsMod?.lstatSync || lstatSync;
   const readFn = fsMod?.readFileSync || readFileSync;
@@ -636,125 +628,136 @@ export function performPosixCredentialSwitchWrite({
 
   const vault = readRawPosixVault(paths.vault, fsMod);
   const vaultSecured = Boolean(vault.security?.enabled);
-  if (
-    vaultSecured &&
-    (!request.vaultUnlocked || request.expectedSecuritySalt !== String(vault.security.salt))
-  ) {
+  if (vaultSecured && (!request.vaultUnlocked || request.expectedSecuritySalt !== String(vault.security.salt))) {
     return { error: 'vaultLocked' };
   }
   const entry = vault.entries.find((e) => e?.email === request.email);
   if (!entry) return { error: 'notFound' };
 
   if (request.expectedCredential !== undefined && request.expectedCredential !== null) {
-    const currentUnwrapped = unwrapMasterEntryIfNeeded(
-      entry.credential,
-      entry.email,
-      keyring,
-      paths.vault
-    );
-    if (currentUnwrapped !== request.expectedCredential) {
+    if (unwrapMasterEntryIfNeeded(entry.credential, entry.email, keyring, paths.vault) !== request.expectedCredential) {
       return { error: 'credentialChanged' };
     }
   }
 
   const hostPayload = String(request.credential || '');
-  if (Buffer.byteLength(hostPayload, 'utf8') > 2560) {
-    return { error: 'credentialTooLarge' };
-  }
+  if (Buffer.byteLength(hostPayload, 'utf8') > 2560) return { error: 'credentialTooLarge' };
 
+  const isUnified = isUnifiedSwitchRequest(request, hostPayload);
   const usePrimaryKeyring = Boolean(cap.keyringAvailable);
   const mustWriteWslToken = !usePrimaryKeyring || cap.backend === 'wsl-wincred';
-  const prevPrimary = usePrimaryKeyring
-    ? keyring.readSecret(HOST_CREDENTIAL_SERVICE, HOST_CREDENTIAL_ACCOUNT)
-    : { ok: true, exists: false, value: '' };
+  const emptyRead = { ok: true, exists: false, value: '' };
+  const prevLegacy = usePrimaryKeyring ? keyring.readSecret(HOST_CREDENTIAL_SERVICE, HOST_CREDENTIAL_ACCOUNT) : emptyRead;
+  const prevUnified = usePrimaryKeyring ? keyring.readSecret(HOST_CREDENTIAL_SERVICE, HOST_UNIFIED_CREDENTIAL_ACCOUNT) : emptyRead;
+  const unifiedFlagPath = paths.unifiedFlagFile || '';
+  const prevFlagBuf =
+    unifiedFlagPath && assertSafeAccountFile(unifiedFlagPath, { existsFn, lstatFn })
+      ? Buffer.from(readFn(unifiedFlagPath))
+      : null;
 
-  const fallbackTargets = [];
-  for (const fbPath of paths.fallbacks || []) {
-    if (assertSafeAccountFile(fbPath, { existsFn, lstatFn })) {
-      fallbackTargets.push({ path: fbPath, original: Buffer.from(readFn(fbPath)) });
-    } else if (
-      existsFn(dirname(fbPath)) ||
-      (mustWriteWslToken && fbPath === paths.wslTokenFile)
-    ) {
-      fallbackTargets.push({ path: fbPath, original: null });
+  const collectFallbacks = (list, allowCreate, requiredPath = '') => {
+    const out = [];
+    for (const fbPath of list || []) {
+      if (!fbPath) continue;
+      if (assertSafeAccountFile(fbPath, { existsFn, lstatFn })) {
+        out.push({ path: fbPath, original: Buffer.from(readFn(fbPath)) });
+      } else if (allowCreate && (existsFn(dirname(fbPath)) || (mustWriteWslToken && fbPath === requiredPath))) {
+        out.push({ path: fbPath, original: null });
+      }
     }
-  }
+    return out;
+  };
 
-  if (mustWriteWslToken && fallbackTargets.length === 0) {
-    const primaryFallback = (paths.fallbacks && paths.fallbacks[0]) || paths.wslTokenFile;
-    if (primaryFallback) {
-      fallbackTargets.push({ path: primaryFallback, original: null });
-    }
+  const activeFallbacks = collectFallbacks(
+    isUnified ? paths.unifiedFallbacks : paths.fallbacks,
+    true,
+    isUnified ? paths.unifiedFallbacks?.[0] || '' : paths.wslTokenFile || ''
+  );
+  if (mustWriteWslToken && activeFallbacks.length === 0) {
+    const primaryFallback = isUnified
+      ? paths.unifiedFallbacks?.[0]
+      : (paths.fallbacks && paths.fallbacks[0]) || paths.wslTokenFile;
+    if (primaryFallback) activeFallbacks.push({ path: primaryFallback, original: null });
   }
+  const staleUnifiedFallbacks = isUnified ? [] : collectFallbacks(paths.unifiedFallbacks, false);
 
   const writtenFallbacks = [];
-  let primaryWritten = false;
+  let legacyWritten = false;
+  let unifiedWritten = false;
+  let flagTouched = false;
   try {
     if (usePrimaryKeyring) {
-      const wrotePrimary = keyring.writeSecret(
-        HOST_CREDENTIAL_SERVICE,
-        HOST_CREDENTIAL_ACCOUNT,
-        hostPayload,
-        { label: 'Antigravity' }
-      );
-      if (!wrotePrimary.ok) {
-        return { error: normalizeStoreErrorCode(wrotePrimary.error) };
-      }
-      primaryWritten = true;
+      const targetAcct = isUnified ? HOST_UNIFIED_CREDENTIAL_ACCOUNT : HOST_CREDENTIAL_ACCOUNT;
+      const wrote = keyring.writeSecret(HOST_CREDENTIAL_SERVICE, targetAcct, hostPayload, { label: 'Antigravity' });
+      if (!wrote.ok) return { error: normalizeStoreErrorCode(wrote.error) };
+      if (isUnified) unifiedWritten = true;
+      else legacyWritten = true;
     }
 
-    for (const fb of fallbackTargets) {
+    for (const fb of activeFallbacks) {
       writeSecureAccountFile(fb.path, hostPayload, fsMod);
       writtenFallbacks.push(fb);
+    }
+
+    if (isUnified) {
+      if (unifiedFlagPath) {
+        writeSecureAccountFile(unifiedFlagPath, '', fsMod);
+        flagTouched = true;
+      }
+    } else {
+      if (prevFlagBuf !== null) {
+        unlinkFn(unifiedFlagPath);
+        flagTouched = true;
+      }
+      if (usePrimaryKeyring && prevUnified.exists) {
+        const cleared = keyring.deleteSecret(HOST_CREDENTIAL_SERVICE, HOST_UNIFIED_CREDENTIAL_ACCOUNT);
+        if (!cleared.ok) throw new Error(cleared.error || 'storeFailed');
+        unifiedWritten = true;
+      }
+      for (const fb of staleUnifiedFallbacks) {
+        if (fb.original !== null) {
+          unlinkFn(fb.path);
+          writtenFallbacks.push(fb);
+        }
+      }
     }
 
     if (request.vaultCredential) {
       const hasExistingMasterEntries = vault.entries.some(
         (e) => e?.email !== request.email && isMasterEncryptedVaultCredential(e?.credential)
       );
-      entry.credential = wrapEntryForDisk(
-        request.vaultCredential,
-        request.email,
-        keyring,
-        paths.vault,
-        vaultSecured,
-        { canRestoreExistingKey: hasExistingMasterEntries }
-      );
+      entry.credential = wrapEntryForDisk(request.vaultCredential, request.email, keyring, paths.vault, vaultSecured, {
+        canRestoreExistingKey: hasExistingMasterEntries,
+      });
     }
     vault.selectedEmail = request.email;
     saveRawPosixVault(paths.vault, vault, fsMod);
     return { ok: true, vault };
   } catch (err) {
     let rollbackOk = true;
-    if (primaryWritten) {
-      if (prevPrimary.exists && prevPrimary.value) {
-        const restored = keyring.writeSecret(
-          HOST_CREDENTIAL_SERVICE,
-          HOST_CREDENTIAL_ACCOUNT,
-          prevPrimary.value,
-          { label: 'Antigravity' }
-        );
-        if (!restored.ok) rollbackOk = false;
-      } else {
-        const deleted = keyring.deleteSecret(HOST_CREDENTIAL_SERVICE, HOST_CREDENTIAL_ACCOUNT);
-        if (!deleted.ok) rollbackOk = false;
-      }
+    const restoreKeyring = (acct, prev) => {
+      const res = prev.exists && prev.value
+        ? keyring.writeSecret(HOST_CREDENTIAL_SERVICE, acct, prev.value, { label: 'Antigravity' })
+        : keyring.deleteSecret(HOST_CREDENTIAL_SERVICE, acct);
+      if (!res.ok) rollbackOk = false;
+    };
+    if (legacyWritten) restoreKeyring(HOST_CREDENTIAL_ACCOUNT, prevLegacy);
+    if (unifiedWritten) restoreKeyring(HOST_UNIFIED_CREDENTIAL_ACCOUNT, prevUnified);
+    if (flagTouched && unifiedFlagPath) {
+      try {
+        if (prevFlagBuf !== null) writeSecureAccountFile(unifiedFlagPath, prevFlagBuf, fsMod);
+        else if (existsFn(unifiedFlagPath)) unlinkFn(unifiedFlagPath);
+      } catch { rollbackOk = false; }
     }
     for (const fb of writtenFallbacks) {
       try {
-        if (fb.original === null) {
-          if (existsFn(fb.path)) unlinkFn(fb.path);
-        } else {
-          writeSecureAccountFile(fb.path, fb.original, fsMod);
-        }
-      } catch {
-        rollbackOk = false;
-      }
+        if (fb.original === null) { if (existsFn(fb.path)) unlinkFn(fb.path); }
+        else writeSecureAccountFile(fb.path, fb.original, fsMod);
+      } catch { rollbackOk = false; }
     }
-    if (!rollbackOk) return { error: 'rollbackFailed' };
-    return { error: normalizeStoreErrorCode(err?.message) };
+    return { error: rollbackOk ? normalizeStoreErrorCode(err?.message) : 'rollbackFailed' };
   } finally {
-    for (const fb of fallbackTargets) {
+    for (const fb of [...activeFallbacks, ...staleUnifiedFallbacks]) {
       if (Buffer.isBuffer(fb.original)) fb.original.fill(0);
     }
   }
@@ -785,6 +788,8 @@ export async function runPosixCredentialStore(
     ...(request.vault ? { vault: request.vault, lockFile: `${request.vault}.lock` } : {}),
     ...(request.statusFile !== undefined ? { statusFile: request.statusFile } : {}),
     ...(Array.isArray(request.fallbacks) ? { fallbacks: request.fallbacks } : {}),
+    ...(request.unifiedFlagFile !== undefined ? { unifiedFlagFile: request.unifiedFlagFile } : {}),
+    ...(Array.isArray(request.unifiedFallbacks) ? { unifiedFallbacks: request.unifiedFallbacks } : {}),
   };
 
   const keyring = createPosixKeyringAdapter({
@@ -1073,6 +1078,7 @@ export async function runPosixCredentialStore(
 
           const workerJob = {
             email: request.email,
+            unified: Boolean(request.unified),
             credential: request.credential,
             vaultCredential: request.vaultCredential,
             expectedCredential: request.expectedCredential,
@@ -1081,6 +1087,8 @@ export async function runPosixCredentialStore(
             vault: paths.vault,
             statusFile: paths.statusFile,
             fallbacks: paths.fallbacks,
+            unifiedFlagFile: paths.unifiedFlagFile,
+            unifiedFallbacks: paths.unifiedFallbacks,
             platform,
             homeDir,
           };
