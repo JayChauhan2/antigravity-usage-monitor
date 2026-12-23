@@ -42,6 +42,7 @@ import {
   isContextWindowFeatureActive,
   normalizeAutoConfigureLaunch,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeVsCodeMountMode,
   normalizeWindowMountMode,
 } from '../settings/schema.mjs';
@@ -720,10 +721,11 @@ export function createWindowBridgeController(options) {
     const vsMount = normalizeVsCodeMountMode(cur?.vsCodeMountMode);
     const overlayOn = cur?.enableWindowOverlay !== false && mount !== 'sidebar' ? 1 : 0;
     const autoLaunch = normalizeAutoConfigureLaunch(cur?.autoConfigureLaunch) ? 1 : 0;
+    const vsCodeInt = normalizeEnableVsCodeIntegration(cur?.enableVsCodeIntegration) ? 1 : 0;
     const remoteSsh = normalizeEnableRemoteSshTelemetry(cur?.enableRemoteSshTelemetry) ? 1 : 0;
     const ctxActive = isContextWindowFeatureActive(cur) ? 1 : 0;
     const ctxJson = ctxActive ? JSON.stringify(cur?.modelContextWindows || {}) : '';
-    const auxPart = `${autoLaunch}|${remoteSsh}`;
+    const auxPart = `${autoLaunch}|${vsCodeInt}|${remoteSsh}`;
     const mountPart = `${overlayOn}|${mount}|${vsMount}|${auxPart}`;
     return {
       full: `${mountPart}|${ctxActive}|${cur?.contextWindowMainEnabled !== false ? 1 : 0}|${cur?.contextWindowSwarmEnabled === true ? 1 : 0}|${ctxJson}`,
@@ -1025,6 +1027,11 @@ export function createWindowBridgeController(options) {
     if (!normalizeEnableRemoteSshTelemetry(cur.enableRemoteSshTelemetry)) {
       attachmentState.activeIdeSshHostKeys = new Set();
       ideSshCoordinator.disposeAll();
+    }
+    if (autoConfigureIdeArgv && !isRemoteHost && !normalizeEnableVsCodeIntegration(cur.enableVsCodeIntegration)) {
+      ensureVsCodeRemoteDebuggingArgv({ env, homeDir, enabled: false, enableRemoteSsh: false, platform });
+      launcherState.vsCodeLauncherProvisioned = false;
+      launcherState.lastVsCodeLauncherProvisionAtMs = 0;
     }
     if (!enabled) {
       attachmentState.hadInjectedTargets = true;

@@ -2,7 +2,7 @@
 'use strict';
 
 // --- shared/settings-normalization.mjs ---
-const { SUPPORTED_LOCALE_ENTRIES, SUPPORTED_LOCALES, SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, FONT_SCALE_KEYS, TOKEN_UNIT_MODES, DEFAULT_TOKEN_UNIT_MODE, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, METRIC_CARD_STYLES, HOVER_METRIC_STYLES, DEFAULT_OVERVIEW_METRIC_STYLE, DEFAULT_HOVER_METRIC_STYLE, DEFAULT_HOVER_SYNC_OVERVIEW_METRICS, MAX_LARGE_METRIC_SLOTS, METRIC_GRID_COLS, METRIC_GRID_ROWS, DEFAULT_METRIC_ROWS, DEFAULT_OVERVIEW_METRIC_ROWS, DEFAULT_HOVER_METRIC_ROWS, METRIC_CARD_SIZES, DEFAULT_OVERVIEW_METRIC_SIZES, DEFAULT_HOVER_METRIC_SIZES, METRIC_TEXT_MODES, DEFAULT_METRIC_TEXT_MODE, DEFAULT_OVERVIEW_METRIC_TEXT_MODE, DEFAULT_HOVER_METRIC_TEXT_MODE, MAX_OVERVIEW_METRICS, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, DEFAULT_HOVER_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, resolveLocaleFromLanguageTag, normalizeLanguageSetting, normalizeThemeAccent, normalizeFontScale, normalizeTokenUnitMode, MODEL_DISPLAY_MODES, MODEL_PLACEHOLDER_CODE_MODES, DEFAULT_MODEL_PLACEHOLDER_CODE_MODE, normalizeModelDisplayMode, normalizeModelHideVendorPrefix, normalizeModelPlaceholderCodeMode, normalizeModelHideEffortSuffix, resolveEffectiveModelDisplaySettings, buildModelDisplaySettingsSig, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, VSCODE_MOUNT_MODES, DEFAULT_VSCODE_MOUNT_MODE, normalizeVsCodeMountMode, normalizeWeeklyLimitMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeMetricCardStyle, normalizeOverviewMetricStyle, normalizeHoverMetricStyle, normalizeMetricGridRows, normalizeOverviewMetricRows, normalizeHoverMetricRows, normalizeMetricCardSize, normalizeMetricCardSizes, normalizeOverviewMetricSizes, normalizeHoverMetricSizes, normalizeMetricTextMode, normalizeOverviewMetricTextMode, normalizeHoverMetricTextMode, deriveMetricCardStyleFromLayout, packMetricBentoLayout, normalizeHoverSyncOverviewMetrics, normalizeHoverMetrics, resolveEffectiveMetricMatrixConfig, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, TOPBAR_MULTI_SESSION_MODES, DEFAULT_TOPBAR_MULTI_SESSION_MODE, normalizeTopbarMultiSessionMode, isTopbarMultiSessionVisible, QUOTA_DISPLAY_MODES, DEFAULT_QUOTA_DISPLAY_MODE, normalizeQuotaDisplayMode, QUOTA_RESET_TIME_FORMATS, DEFAULT_QUOTA_RESET_TIME_FORMAT, normalizeQuotaResetTimeFormat, QUOTA_PACE_MARKER_MODES, DEFAULT_QUOTA_PACE_MARKER, normalizeQuotaPaceMarker, ACCOUNT_QUOTA_REFRESH_MINUTES, DEFAULT_ACCOUNT_QUOTA_REFRESH_MINUTES, normalizeAccountQuotaRefreshMinutes, ACCOUNT_AUTO_SWITCH_THRESHOLDS, DEFAULT_ACCOUNT_AUTO_SWITCH_THRESHOLD, normalizeAccountAutoSwitchThreshold, normalizeContextAgentMode, normalizeExperimentalQuotaReservation, normalizeExperimentalModernUi, normalizeAutoConfigureLaunch, normalizeEnableRemoteSshTelemetry, normalizeEnableCliUsageHook, normalizeDeveloperModeEnabled, DEVELOPER_EXPERIMENT_VALUE_TYPES, MAX_DEVELOPER_EXPERIMENT_MODELS, MAX_DEVELOPER_EXPERIMENTS_PER_MODEL, MAX_DEVELOPER_UNIGNORE_PER_MODEL, MAX_DEVELOPER_EXPERIMENT_VALUE_LEN, normalizeDeveloperExperimentOverrides, countDeveloperExperimentOverrides, hasDeveloperExperimentOverrides, isDeveloperExperimentFeatureActive, getActiveDeveloperExperimentOverrides, getActiveDeveloperProxyOptions, hasActiveDeveloperExperimentOverrides, normalizeRiskyFeaturesEnabled, normalizeRiskySubFeatureEnabled, isRiskyFeaturesGateOpen, isRiskyAccountEntryOpen, isRiskyContextWindowEntryOpen, isRiskyAutoCompactEntryOpen, isContextWindowFeatureActive, isAccountSwitchFeatureActive, STAGE_COLOR_TOKENS, METRIC_STAGE_FAMILY_KEYS, METRIC_STAGE_FAMILY_DEFS, CONTEXT_UI_CHANNEL_KEYS, QUOTA_LEGEND_ITEM_KEYS, CAPSULE_HOVER_MODES, DEFAULT_CAPSULE_HOVER_MODE, DEFAULT_HOVER_INTERACTIVE, CAPSULE_CLICK_ACTIONS, DEFAULT_CAPSULE_CLICK_ACTION, MULTI_SESSION_CAPSULE_STYLES, DEFAULT_MULTI_SESSION_CAPSULE_STYLE, CAPSULE_PCT_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_MODES, DEFAULT_CAPSULE_QUOTA_WINDOW, CAPSULE_GRAPHIC_MODES, CAPSULE_CONTEXT_HOVER_LEGEND_MODES, DEFAULT_CAPSULE_CONTEXT_HOVER_LEGEND_MODE, CLI_GRAPHIC_MODES, SLOT_DENSITY_MODES, STEP_COLORABLE_COLUMN_KEYS, STEP_UNIT_COLUMN_KEYS, STEP_DENSITY_COLUMN_KEYS, MAX_CUSTOM_STRUCTURE_PRESETS, DEFAULT_MODULE_CONFIGS, DEFAULT_HOVER_MODULE_CONFIGS, cloneDefaultHoverModuleConfigs, normalizeStageColorValue, getDefaultMetricStageRule, normalizeSingleMetricStageRule, isDefaultMetricStageRule, normalizeMetricStageRules, resolveMetricStageRule, resolveMetricStageFamilyForKey, normalizeContextChannelColors, normalizeCapsuleHoverMode, normalizeHoverInteractive, normalizeCapsuleClickAction, normalizeMultiSessionCapsuleStyle, normalizeCapsuleContextHoverLegendMode, normalizeCapsuleQuotaWindow, getDefaultCapsuleSlotConfig, resolveCapsuleSlotConfig, normalizeCapsuleSlotConfigs, DEFAULT_COMPOSER_MOUNT_ZONE, COMPOSER_MOUNT_ZONES, CAPSULE_MOUNT_ZONES, CAPSULE_ZONE_ITEM_KEYS, isComposerMountZone, isValidCapsuleMountZone, normalizeCapsuleItemZones, resolveEffectiveCapsuleItemZone, groupCapsuleItemsByZone, hasActiveComposerZoneItems, hasActiveTopbarZoneItems, deriveMountSettingsFromItemZones, getDefaultCliSlotConfig, resolveCliSlotConfig, normalizeCliSlotConfigs, normalizeModuleConfigs, normalizeHoverModuleConfigs, resolveEffectiveModuleConfigs, normalizeStepColumnConfigs, CONSUMPTION_MODULE_KEYS, DEFAULT_CONSUMPTION_MODULES, CONSUMPTION_OVERVIEW_METRIC_KEYS, DEFAULT_CONSUMPTION_OVERVIEW_METRICS, MIN_CONSUMPTION_OVERVIEW_METRICS, MAX_CONSUMPTION_OVERVIEW_METRICS, CONSUMPTION_TIME_RANGE_KEYS, DEFAULT_CONSUMPTION_TIME_RANGES, CONSUMPTION_DEFAULT_RANGE_KEYS, DEFAULT_CONSUMPTION_DEFAULT_RANGE, CONSUMPTION_RANKING_TAB_KEYS, CONSUMPTION_MODELS_SORT_KEYS, CONSUMPTION_OTHER_SORT_KEYS, CONSUMPTION_HEATMAP_MODES, CONSUMPTION_TREND_THRESHOLD_MODES, CONSUMPTION_LIST_LIMIT_OPTIONS, DEFAULT_CONSUMPTION_MODULE_CONFIGS, normalizeConsumptionModules, normalizeConsumptionOverviewMetrics, normalizeConsumptionTimeRanges, normalizeConsumptionDefaultRange, normalizeConsumptionModuleConfigs, resolveEffectiveConsumptionModuleConfigs, ALL_CONSUMPTION_COMPUTE_FLAGS, resolveConsumptionComputeFlags, normalizeStructurePresetSnapshot, normalizeStructurePresets, BUILT_IN_STRUCTURE_PRESETS, NETWORK_PROXY_MODES, DEFAULT_NETWORK_PROXY_MODE, DEFAULT_NETWORK_PROXY_BYPASS, normalizeNetworkProxyMode, formatNetworkProxyHost, normalizeNetworkProxyUrl, isValidNetworkProxyUrl, maskNetworkProxyUrl, normalizeNetworkProxyBypass, isValidNetworkProxyBypass, isNetworkProxyGateOpen, isNetworkProxyFeatureActive, DEFAULT_PROMPT_CACHE_ALERT_ENABLED, DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT, PROMPT_CACHE_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_WARN_BEFORE_SEC, PROMPT_CACHE_WARN_BEFORE_PRESETS, DEFAULT_PROMPT_CACHE_OVERLAY_ALERT, DEFAULT_PROMPT_CACHE_OVERLAY_GLOW, DEFAULT_PROMPT_CACHE_DESKTOP_NOTIFY, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_ENABLED, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT, PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_BEFORE_SEC, PROMPT_CACHE_AUTO_COMPACT_BEFORE_PRESETS, PROMPT_CACHE_FAMILIES, DEFAULT_PROMPT_CACHE_FAMILY_TTL_SEC, PROMPT_CACHE_TTL_PRESET_SECONDS, MIN_PROMPT_CACHE_TTL_SEC, MAX_PROMPT_CACHE_TTL_SEC, normalizePromptCacheAlertEnabled, normalizePromptCacheMinContextPct, normalizePromptCacheWarnBeforeSec, normalizePromptCacheOverlayAlert, normalizePromptCacheOverlayGlow, normalizePromptCacheDesktopNotify, normalizePromptCacheAutoCompactEnabled, normalizePromptCacheAutoCompactMinContextPct, normalizePromptCacheAutoCompactBeforeSec, isPromptCacheAutoCompactGateOpen, isPromptCacheAutoCompactActive, normalizePromptCacheTtlSeconds, normalizePromptCacheFamilyTtlSec, normalizePromptCacheModelTtlSec, normalizePromptCacheFamilyName, derivePromptCacheModelGroupId, resolvePromptCacheTtlSec } = (() => {
+const { SUPPORTED_LOCALE_ENTRIES, SUPPORTED_LOCALES, SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, FONT_SCALE_KEYS, TOKEN_UNIT_MODES, DEFAULT_TOKEN_UNIT_MODE, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, METRIC_CARD_STYLES, HOVER_METRIC_STYLES, DEFAULT_OVERVIEW_METRIC_STYLE, DEFAULT_HOVER_METRIC_STYLE, DEFAULT_HOVER_SYNC_OVERVIEW_METRICS, MAX_LARGE_METRIC_SLOTS, METRIC_GRID_COLS, METRIC_GRID_ROWS, DEFAULT_METRIC_ROWS, DEFAULT_OVERVIEW_METRIC_ROWS, DEFAULT_HOVER_METRIC_ROWS, METRIC_CARD_SIZES, DEFAULT_OVERVIEW_METRIC_SIZES, DEFAULT_HOVER_METRIC_SIZES, METRIC_TEXT_MODES, DEFAULT_METRIC_TEXT_MODE, DEFAULT_OVERVIEW_METRIC_TEXT_MODE, DEFAULT_HOVER_METRIC_TEXT_MODE, MAX_OVERVIEW_METRICS, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, DEFAULT_HOVER_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, resolveLocaleFromLanguageTag, normalizeLanguageSetting, normalizeThemeAccent, normalizeFontScale, normalizeTokenUnitMode, MODEL_DISPLAY_MODES, MODEL_PLACEHOLDER_CODE_MODES, DEFAULT_MODEL_PLACEHOLDER_CODE_MODE, normalizeModelDisplayMode, normalizeModelHideVendorPrefix, normalizeModelPlaceholderCodeMode, normalizeModelHideEffortSuffix, resolveEffectiveModelDisplaySettings, buildModelDisplaySettingsSig, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, VSCODE_MOUNT_MODES, DEFAULT_VSCODE_MOUNT_MODE, normalizeVsCodeMountMode, normalizeWeeklyLimitMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeMetricCardStyle, normalizeOverviewMetricStyle, normalizeHoverMetricStyle, normalizeMetricGridRows, normalizeOverviewMetricRows, normalizeHoverMetricRows, normalizeMetricCardSize, normalizeMetricCardSizes, normalizeOverviewMetricSizes, normalizeHoverMetricSizes, normalizeMetricTextMode, normalizeOverviewMetricTextMode, normalizeHoverMetricTextMode, deriveMetricCardStyleFromLayout, packMetricBentoLayout, normalizeHoverSyncOverviewMetrics, normalizeHoverMetrics, resolveEffectiveMetricMatrixConfig, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, TOPBAR_MULTI_SESSION_MODES, DEFAULT_TOPBAR_MULTI_SESSION_MODE, normalizeTopbarMultiSessionMode, isTopbarMultiSessionVisible, QUOTA_DISPLAY_MODES, DEFAULT_QUOTA_DISPLAY_MODE, normalizeQuotaDisplayMode, QUOTA_RESET_TIME_FORMATS, DEFAULT_QUOTA_RESET_TIME_FORMAT, normalizeQuotaResetTimeFormat, QUOTA_PACE_MARKER_MODES, DEFAULT_QUOTA_PACE_MARKER, normalizeQuotaPaceMarker, ACCOUNT_QUOTA_REFRESH_MINUTES, DEFAULT_ACCOUNT_QUOTA_REFRESH_MINUTES, normalizeAccountQuotaRefreshMinutes, ACCOUNT_AUTO_SWITCH_THRESHOLDS, DEFAULT_ACCOUNT_AUTO_SWITCH_THRESHOLD, normalizeAccountAutoSwitchThreshold, normalizeContextAgentMode, normalizeExperimentalQuotaReservation, normalizeExperimentalModernUi, normalizeAutoConfigureLaunch, normalizeEnableRemoteSshTelemetry, normalizeEnableVsCodeIntegration, normalizeEnableCliUsageHook, normalizeDeveloperModeEnabled, DEVELOPER_EXPERIMENT_VALUE_TYPES, MAX_DEVELOPER_EXPERIMENT_MODELS, MAX_DEVELOPER_EXPERIMENTS_PER_MODEL, MAX_DEVELOPER_UNIGNORE_PER_MODEL, MAX_DEVELOPER_EXPERIMENT_VALUE_LEN, normalizeDeveloperExperimentOverrides, countDeveloperExperimentOverrides, hasDeveloperExperimentOverrides, isDeveloperExperimentFeatureActive, getActiveDeveloperExperimentOverrides, getActiveDeveloperProxyOptions, hasActiveDeveloperExperimentOverrides, normalizeRiskyFeaturesEnabled, normalizeRiskySubFeatureEnabled, isRiskyFeaturesGateOpen, isRiskyAccountEntryOpen, isRiskyContextWindowEntryOpen, isRiskyAutoCompactEntryOpen, isContextWindowFeatureActive, isAccountSwitchFeatureActive, STAGE_COLOR_TOKENS, METRIC_STAGE_FAMILY_KEYS, METRIC_STAGE_FAMILY_DEFS, CONTEXT_UI_CHANNEL_KEYS, QUOTA_LEGEND_ITEM_KEYS, CAPSULE_HOVER_MODES, DEFAULT_CAPSULE_HOVER_MODE, DEFAULT_HOVER_INTERACTIVE, CAPSULE_CLICK_ACTIONS, DEFAULT_CAPSULE_CLICK_ACTION, MULTI_SESSION_CAPSULE_STYLES, DEFAULT_MULTI_SESSION_CAPSULE_STYLE, CAPSULE_PCT_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_MODES, DEFAULT_CAPSULE_QUOTA_WINDOW, CAPSULE_GRAPHIC_MODES, CAPSULE_CONTEXT_HOVER_LEGEND_MODES, DEFAULT_CAPSULE_CONTEXT_HOVER_LEGEND_MODE, CLI_GRAPHIC_MODES, SLOT_DENSITY_MODES, STEP_COLORABLE_COLUMN_KEYS, STEP_UNIT_COLUMN_KEYS, STEP_DENSITY_COLUMN_KEYS, MAX_CUSTOM_STRUCTURE_PRESETS, DEFAULT_MODULE_CONFIGS, DEFAULT_HOVER_MODULE_CONFIGS, cloneDefaultHoverModuleConfigs, normalizeStageColorValue, getDefaultMetricStageRule, normalizeSingleMetricStageRule, isDefaultMetricStageRule, normalizeMetricStageRules, resolveMetricStageRule, resolveMetricStageFamilyForKey, normalizeContextChannelColors, normalizeCapsuleHoverMode, normalizeHoverInteractive, normalizeCapsuleClickAction, normalizeMultiSessionCapsuleStyle, normalizeCapsuleContextHoverLegendMode, normalizeCapsuleQuotaWindow, getDefaultCapsuleSlotConfig, resolveCapsuleSlotConfig, normalizeCapsuleSlotConfigs, DEFAULT_COMPOSER_MOUNT_ZONE, COMPOSER_MOUNT_ZONES, CAPSULE_MOUNT_ZONES, CAPSULE_ZONE_ITEM_KEYS, isComposerMountZone, isValidCapsuleMountZone, normalizeCapsuleItemZones, resolveEffectiveCapsuleItemZone, groupCapsuleItemsByZone, hasActiveComposerZoneItems, hasActiveTopbarZoneItems, deriveMountSettingsFromItemZones, getDefaultCliSlotConfig, resolveCliSlotConfig, normalizeCliSlotConfigs, normalizeModuleConfigs, normalizeHoverModuleConfigs, resolveEffectiveModuleConfigs, normalizeStepColumnConfigs, CONSUMPTION_MODULE_KEYS, DEFAULT_CONSUMPTION_MODULES, CONSUMPTION_OVERVIEW_METRIC_KEYS, DEFAULT_CONSUMPTION_OVERVIEW_METRICS, MIN_CONSUMPTION_OVERVIEW_METRICS, MAX_CONSUMPTION_OVERVIEW_METRICS, CONSUMPTION_TIME_RANGE_KEYS, DEFAULT_CONSUMPTION_TIME_RANGES, CONSUMPTION_DEFAULT_RANGE_KEYS, DEFAULT_CONSUMPTION_DEFAULT_RANGE, CONSUMPTION_RANKING_TAB_KEYS, CONSUMPTION_MODELS_SORT_KEYS, CONSUMPTION_OTHER_SORT_KEYS, CONSUMPTION_HEATMAP_MODES, CONSUMPTION_TREND_THRESHOLD_MODES, CONSUMPTION_LIST_LIMIT_OPTIONS, DEFAULT_CONSUMPTION_MODULE_CONFIGS, normalizeConsumptionModules, normalizeConsumptionOverviewMetrics, normalizeConsumptionTimeRanges, normalizeConsumptionDefaultRange, normalizeConsumptionModuleConfigs, resolveEffectiveConsumptionModuleConfigs, ALL_CONSUMPTION_COMPUTE_FLAGS, resolveConsumptionComputeFlags, normalizeStructurePresetSnapshot, normalizeStructurePresets, BUILT_IN_STRUCTURE_PRESETS, NETWORK_PROXY_MODES, DEFAULT_NETWORK_PROXY_MODE, DEFAULT_NETWORK_PROXY_BYPASS, normalizeNetworkProxyMode, formatNetworkProxyHost, normalizeNetworkProxyUrl, isValidNetworkProxyUrl, maskNetworkProxyUrl, normalizeNetworkProxyBypass, isValidNetworkProxyBypass, isNetworkProxyGateOpen, isNetworkProxyFeatureActive, DEFAULT_PROMPT_CACHE_ALERT_ENABLED, DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT, PROMPT_CACHE_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_WARN_BEFORE_SEC, PROMPT_CACHE_WARN_BEFORE_PRESETS, DEFAULT_PROMPT_CACHE_OVERLAY_ALERT, DEFAULT_PROMPT_CACHE_OVERLAY_GLOW, DEFAULT_PROMPT_CACHE_DESKTOP_NOTIFY, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_ENABLED, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT, PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_BEFORE_SEC, PROMPT_CACHE_AUTO_COMPACT_BEFORE_PRESETS, PROMPT_CACHE_FAMILIES, DEFAULT_PROMPT_CACHE_FAMILY_TTL_SEC, PROMPT_CACHE_TTL_PRESET_SECONDS, MIN_PROMPT_CACHE_TTL_SEC, MAX_PROMPT_CACHE_TTL_SEC, normalizePromptCacheAlertEnabled, normalizePromptCacheMinContextPct, normalizePromptCacheWarnBeforeSec, normalizePromptCacheOverlayAlert, normalizePromptCacheOverlayGlow, normalizePromptCacheDesktopNotify, normalizePromptCacheAutoCompactEnabled, normalizePromptCacheAutoCompactMinContextPct, normalizePromptCacheAutoCompactBeforeSec, isPromptCacheAutoCompactGateOpen, isPromptCacheAutoCompactActive, normalizePromptCacheTtlSeconds, normalizePromptCacheFamilyTtlSec, normalizePromptCacheModelTtlSec, normalizePromptCacheFamilyName, derivePromptCacheModelGroupId, resolvePromptCacheTtlSec } = (() => {
 const SUPPORTED_LOCALE_ENTRIES = Object.freeze([
 Object.freeze({
 locale: 'zh-CN',
@@ -1170,6 +1170,17 @@ return Boolean(val);
 }
 
 function normalizeEnableRemoteSshTelemetry(val){
+if(val === undefined || val === null || val === '')return true;
+if(typeof val === 'string'){
+const lower = val.trim().toLowerCase();
+if(lower === 'false' || lower === '0' || lower === 'off')return false;
+if(lower === 'true' || lower === '1' || lower === 'on')return true;
+return true;
+}
+return Boolean(val);
+}
+
+function normalizeEnableVsCodeIntegration(val){
 if(val === undefined || val === null || val === '')return true;
 if(typeof val === 'string'){
 const lower = val.trim().toLowerCase();
@@ -3206,7 +3217,7 @@ family,
 familyDefaultSec,
 };
 }
-return { SUPPORTED_LOCALE_ENTRIES, SUPPORTED_LOCALES, SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, FONT_SCALE_KEYS, TOKEN_UNIT_MODES, DEFAULT_TOKEN_UNIT_MODE, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, METRIC_CARD_STYLES, HOVER_METRIC_STYLES, DEFAULT_OVERVIEW_METRIC_STYLE, DEFAULT_HOVER_METRIC_STYLE, DEFAULT_HOVER_SYNC_OVERVIEW_METRICS, MAX_LARGE_METRIC_SLOTS, METRIC_GRID_COLS, METRIC_GRID_ROWS, DEFAULT_METRIC_ROWS, DEFAULT_OVERVIEW_METRIC_ROWS, DEFAULT_HOVER_METRIC_ROWS, METRIC_CARD_SIZES, DEFAULT_OVERVIEW_METRIC_SIZES, DEFAULT_HOVER_METRIC_SIZES, METRIC_TEXT_MODES, DEFAULT_METRIC_TEXT_MODE, DEFAULT_OVERVIEW_METRIC_TEXT_MODE, DEFAULT_HOVER_METRIC_TEXT_MODE, MAX_OVERVIEW_METRICS, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, DEFAULT_HOVER_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, resolveLocaleFromLanguageTag, normalizeLanguageSetting, normalizeThemeAccent, normalizeFontScale, normalizeTokenUnitMode, MODEL_DISPLAY_MODES, MODEL_PLACEHOLDER_CODE_MODES, DEFAULT_MODEL_PLACEHOLDER_CODE_MODE, normalizeModelDisplayMode, normalizeModelHideVendorPrefix, normalizeModelPlaceholderCodeMode, normalizeModelHideEffortSuffix, resolveEffectiveModelDisplaySettings, buildModelDisplaySettingsSig, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, VSCODE_MOUNT_MODES, DEFAULT_VSCODE_MOUNT_MODE, normalizeVsCodeMountMode, normalizeWeeklyLimitMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeMetricCardStyle, normalizeOverviewMetricStyle, normalizeHoverMetricStyle, normalizeMetricGridRows, normalizeOverviewMetricRows, normalizeHoverMetricRows, normalizeMetricCardSize, normalizeMetricCardSizes, normalizeOverviewMetricSizes, normalizeHoverMetricSizes, normalizeMetricTextMode, normalizeOverviewMetricTextMode, normalizeHoverMetricTextMode, deriveMetricCardStyleFromLayout, packMetricBentoLayout, normalizeHoverSyncOverviewMetrics, normalizeHoverMetrics, resolveEffectiveMetricMatrixConfig, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, TOPBAR_MULTI_SESSION_MODES, DEFAULT_TOPBAR_MULTI_SESSION_MODE, normalizeTopbarMultiSessionMode, isTopbarMultiSessionVisible, QUOTA_DISPLAY_MODES, DEFAULT_QUOTA_DISPLAY_MODE, normalizeQuotaDisplayMode, QUOTA_RESET_TIME_FORMATS, DEFAULT_QUOTA_RESET_TIME_FORMAT, normalizeQuotaResetTimeFormat, QUOTA_PACE_MARKER_MODES, DEFAULT_QUOTA_PACE_MARKER, normalizeQuotaPaceMarker, ACCOUNT_QUOTA_REFRESH_MINUTES, DEFAULT_ACCOUNT_QUOTA_REFRESH_MINUTES, normalizeAccountQuotaRefreshMinutes, ACCOUNT_AUTO_SWITCH_THRESHOLDS, DEFAULT_ACCOUNT_AUTO_SWITCH_THRESHOLD, normalizeAccountAutoSwitchThreshold, normalizeContextAgentMode, normalizeExperimentalQuotaReservation, normalizeExperimentalModernUi, normalizeAutoConfigureLaunch, normalizeEnableRemoteSshTelemetry, normalizeEnableCliUsageHook, normalizeDeveloperModeEnabled, DEVELOPER_EXPERIMENT_VALUE_TYPES, MAX_DEVELOPER_EXPERIMENT_MODELS, MAX_DEVELOPER_EXPERIMENTS_PER_MODEL, MAX_DEVELOPER_UNIGNORE_PER_MODEL, MAX_DEVELOPER_EXPERIMENT_VALUE_LEN, normalizeDeveloperExperimentOverrides, countDeveloperExperimentOverrides, hasDeveloperExperimentOverrides, isDeveloperExperimentFeatureActive, getActiveDeveloperExperimentOverrides, getActiveDeveloperProxyOptions, hasActiveDeveloperExperimentOverrides, normalizeRiskyFeaturesEnabled, normalizeRiskySubFeatureEnabled, isRiskyFeaturesGateOpen, isRiskyAccountEntryOpen, isRiskyContextWindowEntryOpen, isRiskyAutoCompactEntryOpen, isContextWindowFeatureActive, isAccountSwitchFeatureActive, STAGE_COLOR_TOKENS, METRIC_STAGE_FAMILY_KEYS, METRIC_STAGE_FAMILY_DEFS, CONTEXT_UI_CHANNEL_KEYS, QUOTA_LEGEND_ITEM_KEYS, CAPSULE_HOVER_MODES, DEFAULT_CAPSULE_HOVER_MODE, DEFAULT_HOVER_INTERACTIVE, CAPSULE_CLICK_ACTIONS, DEFAULT_CAPSULE_CLICK_ACTION, MULTI_SESSION_CAPSULE_STYLES, DEFAULT_MULTI_SESSION_CAPSULE_STYLE, CAPSULE_PCT_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_MODES, DEFAULT_CAPSULE_QUOTA_WINDOW, CAPSULE_GRAPHIC_MODES, CAPSULE_CONTEXT_HOVER_LEGEND_MODES, DEFAULT_CAPSULE_CONTEXT_HOVER_LEGEND_MODE, CLI_GRAPHIC_MODES, SLOT_DENSITY_MODES, STEP_COLORABLE_COLUMN_KEYS, STEP_UNIT_COLUMN_KEYS, STEP_DENSITY_COLUMN_KEYS, MAX_CUSTOM_STRUCTURE_PRESETS, DEFAULT_MODULE_CONFIGS, DEFAULT_HOVER_MODULE_CONFIGS, cloneDefaultHoverModuleConfigs, normalizeStageColorValue, getDefaultMetricStageRule, normalizeSingleMetricStageRule, isDefaultMetricStageRule, normalizeMetricStageRules, resolveMetricStageRule, resolveMetricStageFamilyForKey, normalizeContextChannelColors, normalizeCapsuleHoverMode, normalizeHoverInteractive, normalizeCapsuleClickAction, normalizeMultiSessionCapsuleStyle, normalizeCapsuleContextHoverLegendMode, normalizeCapsuleQuotaWindow, getDefaultCapsuleSlotConfig, resolveCapsuleSlotConfig, normalizeCapsuleSlotConfigs, DEFAULT_COMPOSER_MOUNT_ZONE, COMPOSER_MOUNT_ZONES, CAPSULE_MOUNT_ZONES, CAPSULE_ZONE_ITEM_KEYS, isComposerMountZone, isValidCapsuleMountZone, normalizeCapsuleItemZones, resolveEffectiveCapsuleItemZone, groupCapsuleItemsByZone, hasActiveComposerZoneItems, hasActiveTopbarZoneItems, deriveMountSettingsFromItemZones, getDefaultCliSlotConfig, resolveCliSlotConfig, normalizeCliSlotConfigs, normalizeModuleConfigs, normalizeHoverModuleConfigs, resolveEffectiveModuleConfigs, normalizeStepColumnConfigs, CONSUMPTION_MODULE_KEYS, DEFAULT_CONSUMPTION_MODULES, CONSUMPTION_OVERVIEW_METRIC_KEYS, DEFAULT_CONSUMPTION_OVERVIEW_METRICS, MIN_CONSUMPTION_OVERVIEW_METRICS, MAX_CONSUMPTION_OVERVIEW_METRICS, CONSUMPTION_TIME_RANGE_KEYS, DEFAULT_CONSUMPTION_TIME_RANGES, CONSUMPTION_DEFAULT_RANGE_KEYS, DEFAULT_CONSUMPTION_DEFAULT_RANGE, CONSUMPTION_RANKING_TAB_KEYS, CONSUMPTION_MODELS_SORT_KEYS, CONSUMPTION_OTHER_SORT_KEYS, CONSUMPTION_HEATMAP_MODES, CONSUMPTION_TREND_THRESHOLD_MODES, CONSUMPTION_LIST_LIMIT_OPTIONS, DEFAULT_CONSUMPTION_MODULE_CONFIGS, normalizeConsumptionModules, normalizeConsumptionOverviewMetrics, normalizeConsumptionTimeRanges, normalizeConsumptionDefaultRange, normalizeConsumptionModuleConfigs, resolveEffectiveConsumptionModuleConfigs, ALL_CONSUMPTION_COMPUTE_FLAGS, resolveConsumptionComputeFlags, normalizeStructurePresetSnapshot, normalizeStructurePresets, BUILT_IN_STRUCTURE_PRESETS, NETWORK_PROXY_MODES, DEFAULT_NETWORK_PROXY_MODE, DEFAULT_NETWORK_PROXY_BYPASS, normalizeNetworkProxyMode, formatNetworkProxyHost, normalizeNetworkProxyUrl, isValidNetworkProxyUrl, maskNetworkProxyUrl, normalizeNetworkProxyBypass, isValidNetworkProxyBypass, isNetworkProxyGateOpen, isNetworkProxyFeatureActive, DEFAULT_PROMPT_CACHE_ALERT_ENABLED, DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT, PROMPT_CACHE_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_WARN_BEFORE_SEC, PROMPT_CACHE_WARN_BEFORE_PRESETS, DEFAULT_PROMPT_CACHE_OVERLAY_ALERT, DEFAULT_PROMPT_CACHE_OVERLAY_GLOW, DEFAULT_PROMPT_CACHE_DESKTOP_NOTIFY, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_ENABLED, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT, PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_BEFORE_SEC, PROMPT_CACHE_AUTO_COMPACT_BEFORE_PRESETS, PROMPT_CACHE_FAMILIES, DEFAULT_PROMPT_CACHE_FAMILY_TTL_SEC, PROMPT_CACHE_TTL_PRESET_SECONDS, MIN_PROMPT_CACHE_TTL_SEC, MAX_PROMPT_CACHE_TTL_SEC, normalizePromptCacheAlertEnabled, normalizePromptCacheMinContextPct, normalizePromptCacheWarnBeforeSec, normalizePromptCacheOverlayAlert, normalizePromptCacheOverlayGlow, normalizePromptCacheDesktopNotify, normalizePromptCacheAutoCompactEnabled, normalizePromptCacheAutoCompactMinContextPct, normalizePromptCacheAutoCompactBeforeSec, isPromptCacheAutoCompactGateOpen, isPromptCacheAutoCompactActive, normalizePromptCacheTtlSeconds, normalizePromptCacheFamilyTtlSec, normalizePromptCacheModelTtlSec, normalizePromptCacheFamilyName, derivePromptCacheModelGroupId, resolvePromptCacheTtlSec };
+return { SUPPORTED_LOCALE_ENTRIES, SUPPORTED_LOCALES, SUPPORTED_LANGUAGES, THEME_ACCENT_KEYS, FONT_SCALE_KEYS, TOKEN_UNIT_MODES, DEFAULT_TOKEN_UNIT_MODE, TOPBAR_SLOT_KEYS, DEFAULT_TOPBAR_SLOTS, MIN_TOPBAR_SLOTS, MAX_TOPBAR_SLOTS, DEFAULT_CLI_STATUSLINE_SLOTS, MIN_CLI_STATUSLINE_SLOTS, MAX_CLI_STATUSLINE_SLOTS, CLI_STATUSLINE_PRESETS, OVERVIEW_MODULE_KEYS, DEFAULT_OVERVIEW_MODULES, DEFAULT_HOVER_MODULES, METRIC_CARD_STYLES, HOVER_METRIC_STYLES, DEFAULT_OVERVIEW_METRIC_STYLE, DEFAULT_HOVER_METRIC_STYLE, DEFAULT_HOVER_SYNC_OVERVIEW_METRICS, MAX_LARGE_METRIC_SLOTS, METRIC_GRID_COLS, METRIC_GRID_ROWS, DEFAULT_METRIC_ROWS, DEFAULT_OVERVIEW_METRIC_ROWS, DEFAULT_HOVER_METRIC_ROWS, METRIC_CARD_SIZES, DEFAULT_OVERVIEW_METRIC_SIZES, DEFAULT_HOVER_METRIC_SIZES, METRIC_TEXT_MODES, DEFAULT_METRIC_TEXT_MODE, DEFAULT_OVERVIEW_METRIC_TEXT_MODE, DEFAULT_HOVER_METRIC_TEXT_MODE, MAX_OVERVIEW_METRICS, OVERVIEW_METRIC_KEYS, DEFAULT_OVERVIEW_METRICS, DEFAULT_HOVER_METRICS, STEP_TABLE_COLUMN_KEYS, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT, STEP_TOKEN_SEGMENT_ALIASES, POPOVER_WIDTH_MODES, MIN_POPOVER_WIDTH, MAX_POPOVER_WIDTH, DEFAULT_POPOVER_WIDTH, resolveLocaleFromLanguageTag, normalizeLanguageSetting, normalizeThemeAccent, normalizeFontScale, normalizeTokenUnitMode, MODEL_DISPLAY_MODES, MODEL_PLACEHOLDER_CODE_MODES, DEFAULT_MODEL_PLACEHOLDER_CODE_MODE, normalizeModelDisplayMode, normalizeModelHideVendorPrefix, normalizeModelPlaceholderCodeMode, normalizeModelHideEffortSuffix, resolveEffectiveModelDisplaySettings, buildModelDisplaySettingsSig, normalizePopoverWidthMode, normalizePopoverWidth, parseStepTokenComboSegments, normalizeStepTokenComboFormat, normalizePluginUpdateMode, normalizeWindowMountMode, VSCODE_MOUNT_MODES, DEFAULT_VSCODE_MOUNT_MODE, normalizeVsCodeMountMode, normalizeWeeklyLimitMode, normalizeTopbarCapsuleSlots, normalizeCliStatusLineSlots, resolveEffectiveCliStatusLineSlots, normalizeOverviewMetrics, normalizeOverviewModules, normalizeHoverModules, normalizeMetricCardStyle, normalizeOverviewMetricStyle, normalizeHoverMetricStyle, normalizeMetricGridRows, normalizeOverviewMetricRows, normalizeHoverMetricRows, normalizeMetricCardSize, normalizeMetricCardSizes, normalizeOverviewMetricSizes, normalizeHoverMetricSizes, normalizeMetricTextMode, normalizeOverviewMetricTextMode, normalizeHoverMetricTextMode, deriveMetricCardStyleFromLayout, packMetricBentoLayout, normalizeHoverSyncOverviewMetrics, normalizeHoverMetrics, resolveEffectiveMetricMatrixConfig, normalizeStepTableColumns, normalizeStandalonePort, normalizeModernUi, CONTEXT_AGENT_MODES, DEFAULT_CONTEXT_AGENT_MODE, TOPBAR_MULTI_SESSION_MODES, DEFAULT_TOPBAR_MULTI_SESSION_MODE, normalizeTopbarMultiSessionMode, isTopbarMultiSessionVisible, QUOTA_DISPLAY_MODES, DEFAULT_QUOTA_DISPLAY_MODE, normalizeQuotaDisplayMode, QUOTA_RESET_TIME_FORMATS, DEFAULT_QUOTA_RESET_TIME_FORMAT, normalizeQuotaResetTimeFormat, QUOTA_PACE_MARKER_MODES, DEFAULT_QUOTA_PACE_MARKER, normalizeQuotaPaceMarker, ACCOUNT_QUOTA_REFRESH_MINUTES, DEFAULT_ACCOUNT_QUOTA_REFRESH_MINUTES, normalizeAccountQuotaRefreshMinutes, ACCOUNT_AUTO_SWITCH_THRESHOLDS, DEFAULT_ACCOUNT_AUTO_SWITCH_THRESHOLD, normalizeAccountAutoSwitchThreshold, normalizeContextAgentMode, normalizeExperimentalQuotaReservation, normalizeExperimentalModernUi, normalizeAutoConfigureLaunch, normalizeEnableRemoteSshTelemetry, normalizeEnableVsCodeIntegration, normalizeEnableCliUsageHook, normalizeDeveloperModeEnabled, DEVELOPER_EXPERIMENT_VALUE_TYPES, MAX_DEVELOPER_EXPERIMENT_MODELS, MAX_DEVELOPER_EXPERIMENTS_PER_MODEL, MAX_DEVELOPER_UNIGNORE_PER_MODEL, MAX_DEVELOPER_EXPERIMENT_VALUE_LEN, normalizeDeveloperExperimentOverrides, countDeveloperExperimentOverrides, hasDeveloperExperimentOverrides, isDeveloperExperimentFeatureActive, getActiveDeveloperExperimentOverrides, getActiveDeveloperProxyOptions, hasActiveDeveloperExperimentOverrides, normalizeRiskyFeaturesEnabled, normalizeRiskySubFeatureEnabled, isRiskyFeaturesGateOpen, isRiskyAccountEntryOpen, isRiskyContextWindowEntryOpen, isRiskyAutoCompactEntryOpen, isContextWindowFeatureActive, isAccountSwitchFeatureActive, STAGE_COLOR_TOKENS, METRIC_STAGE_FAMILY_KEYS, METRIC_STAGE_FAMILY_DEFS, CONTEXT_UI_CHANNEL_KEYS, QUOTA_LEGEND_ITEM_KEYS, CAPSULE_HOVER_MODES, DEFAULT_CAPSULE_HOVER_MODE, DEFAULT_HOVER_INTERACTIVE, CAPSULE_CLICK_ACTIONS, DEFAULT_CAPSULE_CLICK_ACTION, MULTI_SESSION_CAPSULE_STYLES, DEFAULT_MULTI_SESSION_CAPSULE_STYLE, CAPSULE_PCT_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_SLOT_KEYS, CAPSULE_QUOTA_WINDOW_MODES, DEFAULT_CAPSULE_QUOTA_WINDOW, CAPSULE_GRAPHIC_MODES, CAPSULE_CONTEXT_HOVER_LEGEND_MODES, DEFAULT_CAPSULE_CONTEXT_HOVER_LEGEND_MODE, CLI_GRAPHIC_MODES, SLOT_DENSITY_MODES, STEP_COLORABLE_COLUMN_KEYS, STEP_UNIT_COLUMN_KEYS, STEP_DENSITY_COLUMN_KEYS, MAX_CUSTOM_STRUCTURE_PRESETS, DEFAULT_MODULE_CONFIGS, DEFAULT_HOVER_MODULE_CONFIGS, cloneDefaultHoverModuleConfigs, normalizeStageColorValue, getDefaultMetricStageRule, normalizeSingleMetricStageRule, isDefaultMetricStageRule, normalizeMetricStageRules, resolveMetricStageRule, resolveMetricStageFamilyForKey, normalizeContextChannelColors, normalizeCapsuleHoverMode, normalizeHoverInteractive, normalizeCapsuleClickAction, normalizeMultiSessionCapsuleStyle, normalizeCapsuleContextHoverLegendMode, normalizeCapsuleQuotaWindow, getDefaultCapsuleSlotConfig, resolveCapsuleSlotConfig, normalizeCapsuleSlotConfigs, DEFAULT_COMPOSER_MOUNT_ZONE, COMPOSER_MOUNT_ZONES, CAPSULE_MOUNT_ZONES, CAPSULE_ZONE_ITEM_KEYS, isComposerMountZone, isValidCapsuleMountZone, normalizeCapsuleItemZones, resolveEffectiveCapsuleItemZone, groupCapsuleItemsByZone, hasActiveComposerZoneItems, hasActiveTopbarZoneItems, deriveMountSettingsFromItemZones, getDefaultCliSlotConfig, resolveCliSlotConfig, normalizeCliSlotConfigs, normalizeModuleConfigs, normalizeHoverModuleConfigs, resolveEffectiveModuleConfigs, normalizeStepColumnConfigs, CONSUMPTION_MODULE_KEYS, DEFAULT_CONSUMPTION_MODULES, CONSUMPTION_OVERVIEW_METRIC_KEYS, DEFAULT_CONSUMPTION_OVERVIEW_METRICS, MIN_CONSUMPTION_OVERVIEW_METRICS, MAX_CONSUMPTION_OVERVIEW_METRICS, CONSUMPTION_TIME_RANGE_KEYS, DEFAULT_CONSUMPTION_TIME_RANGES, CONSUMPTION_DEFAULT_RANGE_KEYS, DEFAULT_CONSUMPTION_DEFAULT_RANGE, CONSUMPTION_RANKING_TAB_KEYS, CONSUMPTION_MODELS_SORT_KEYS, CONSUMPTION_OTHER_SORT_KEYS, CONSUMPTION_HEATMAP_MODES, CONSUMPTION_TREND_THRESHOLD_MODES, CONSUMPTION_LIST_LIMIT_OPTIONS, DEFAULT_CONSUMPTION_MODULE_CONFIGS, normalizeConsumptionModules, normalizeConsumptionOverviewMetrics, normalizeConsumptionTimeRanges, normalizeConsumptionDefaultRange, normalizeConsumptionModuleConfigs, resolveEffectiveConsumptionModuleConfigs, ALL_CONSUMPTION_COMPUTE_FLAGS, resolveConsumptionComputeFlags, normalizeStructurePresetSnapshot, normalizeStructurePresets, BUILT_IN_STRUCTURE_PRESETS, NETWORK_PROXY_MODES, DEFAULT_NETWORK_PROXY_MODE, DEFAULT_NETWORK_PROXY_BYPASS, normalizeNetworkProxyMode, formatNetworkProxyHost, normalizeNetworkProxyUrl, isValidNetworkProxyUrl, maskNetworkProxyUrl, normalizeNetworkProxyBypass, isValidNetworkProxyBypass, isNetworkProxyGateOpen, isNetworkProxyFeatureActive, DEFAULT_PROMPT_CACHE_ALERT_ENABLED, DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT, PROMPT_CACHE_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_WARN_BEFORE_SEC, PROMPT_CACHE_WARN_BEFORE_PRESETS, DEFAULT_PROMPT_CACHE_OVERLAY_ALERT, DEFAULT_PROMPT_CACHE_OVERLAY_GLOW, DEFAULT_PROMPT_CACHE_DESKTOP_NOTIFY, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_ENABLED, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT, PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT_PRESETS, DEFAULT_PROMPT_CACHE_AUTO_COMPACT_BEFORE_SEC, PROMPT_CACHE_AUTO_COMPACT_BEFORE_PRESETS, PROMPT_CACHE_FAMILIES, DEFAULT_PROMPT_CACHE_FAMILY_TTL_SEC, PROMPT_CACHE_TTL_PRESET_SECONDS, MIN_PROMPT_CACHE_TTL_SEC, MAX_PROMPT_CACHE_TTL_SEC, normalizePromptCacheAlertEnabled, normalizePromptCacheMinContextPct, normalizePromptCacheWarnBeforeSec, normalizePromptCacheOverlayAlert, normalizePromptCacheOverlayGlow, normalizePromptCacheDesktopNotify, normalizePromptCacheAutoCompactEnabled, normalizePromptCacheAutoCompactMinContextPct, normalizePromptCacheAutoCompactBeforeSec, isPromptCacheAutoCompactGateOpen, isPromptCacheAutoCompactActive, normalizePromptCacheTtlSeconds, normalizePromptCacheFamilyTtlSec, normalizePromptCacheModelTtlSec, normalizePromptCacheFamilyName, derivePromptCacheModelGroupId, resolvePromptCacheTtlSec };
 })();
 
 // --- shared/currency-catalog.mjs ---
@@ -6345,9 +6356,11 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
 'settings.oth.modelHideEffortDesc': '省略末尾的 (High) / -low / (Thinking) 等后缀',
 'settings.oth.hostTitle': '运行设置',
 'settings.oth.autoLaunchLabel': '自动维护宿主启动参数',
-'settings.oth.autoLaunchDesc': '自动为 Antigravity Desktop 与 IDE 维护调试端口参数',
+'settings.oth.autoLaunchDesc': '维护桌面端、IDE 和 VS Code 调试端口（含 argv.json）',
+'settings.oth.vsCodeIntegrationLabel': '标准 VS Code 集成',
+'settings.oth.vsCodeIntegrationDesc': '维护标准 VS Code 的 argv.json 并注入胶囊，关闭后自动撤回',
 'settings.oth.remoteSshLabel': 'IDE Remote-SSH 远端遥测',
-'settings.oth.remoteSshDesc': '自动识别 IDE Remote-SSH 窗口',
+'settings.oth.remoteSshDesc': '自动识别 IDE 和标准 VS Code 的 Remote-SSH / WSL 窗口',
 'settings.oth.detectExternalQuotaLabel': '检测非自用额度',
 'settings.oth.detectExternalQuotaDesc': '检测同账号多设备或共享池的非本机额度消耗，在可用额度进度条中标出',
 'settings.oth.macWrapperLabel': 'macOS 受管启动器 (.app)',
@@ -8353,9 +8366,11 @@ const I18N_MESSAGES_ZH_TW = Object.freeze({
 "settings.oth.modelHideEffortDesc": "省略末尾的 (High) / -low / (Thinking) 等後綴",
 "settings.oth.hostTitle": "執行設定",
 "settings.oth.autoLaunchLabel": "自動維護宿主啟動參數",
-"settings.oth.autoLaunchDesc": "自動為 Antigravity Desktop 與 IDE 維護偵錯連接埠參數",
+"settings.oth.autoLaunchDesc": "維護桌面端、IDE 和 VS Code 偵錯連接埠（含 argv.json）",
+"settings.oth.vsCodeIntegrationLabel": "標準 VS Code 整合",
+"settings.oth.vsCodeIntegrationDesc": "維護標準 VS Code 的 argv.json 並注入膠囊，關閉後自動撤回",
 "settings.oth.remoteSshLabel": "IDE Remote-SSH 遠端遙測",
-"settings.oth.remoteSshDesc": "自動辨識 IDE Remote-SSH 視窗",
+"settings.oth.remoteSshDesc": "自動辨識 IDE 和標準 VS Code 的 Remote-SSH / WSL 視窗",
 "settings.oth.detectExternalQuotaLabel": "偵測非自用額度",
 "settings.oth.detectExternalQuotaDesc": "偵測同帳號多裝置或共享池的非本機額度消耗，在可用額度進度條中標示",
 "settings.oth.macWrapperLabel": "macOS 受管啟動器 (.app)",
@@ -10377,9 +10392,11 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 'settings.oth.modelHideEffortDesc': 'Strip trailing (High) / -low / (Thinking) suffixes',
 'settings.oth.hostTitle': 'Runtime Settings',
 'settings.oth.autoLaunchLabel': 'Auto-Maintain Host Launch Flags',
-'settings.oth.autoLaunchDesc': 'Automatically maintain debug-port flags for Antigravity Desktop and IDE',
+'settings.oth.autoLaunchDesc': 'Maintain debug ports for Desktop, IDE, and VS Code (incl. argv.json)',
+'settings.oth.vsCodeIntegrationLabel': 'Standard VS Code Integration',
+'settings.oth.vsCodeIntegrationDesc': 'Manage standard VS Code argv.json and capsules; disabling rolls back',
 'settings.oth.remoteSshLabel': 'IDE Remote-SSH Telemetry',
-'settings.oth.remoteSshDesc': 'Automatically detect IDE Remote-SSH windows',
+'settings.oth.remoteSshDesc': 'Detect Remote-SSH / WSL windows in IDE and standard VS Code',
 'settings.oth.detectExternalQuotaLabel': 'Detect Non-Self Quota Usage',
 'settings.oth.detectExternalQuotaDesc': 'Detect quota consumption from other devices or shared pools on the same account and highlight it in the available quota bar',
 'settings.oth.macWrapperLabel': 'Managed macOS Launcher (.app)',
@@ -12384,9 +12401,11 @@ const I18N_MESSAGES_JA_JP = Object.freeze({
 "settings.oth.modelHideEffortDesc": "末尾の (High) / -low / (Thinking) を省略",
 "settings.oth.hostTitle": "実行設定",
 "settings.oth.autoLaunchLabel": "ホスト起動引数を自動管理",
-"settings.oth.autoLaunchDesc": "Antigravity Desktop と IDE のデバッグポート引数を自動管理します",
+"settings.oth.autoLaunchDesc": "Desktop・IDE・VS Code のデバッグポートを自動管理（argv.json 含む）",
+"settings.oth.vsCodeIntegrationLabel": "標準 VS Code 連携",
+"settings.oth.vsCodeIntegrationDesc": "標準 VS Code の argv.json 管理とカプセル注入（オフで自動撤回）",
 "settings.oth.remoteSshLabel": "IDE Remote-SSH リモート計測",
-"settings.oth.remoteSshDesc": "IDE Remote-SSH ウィンドウを自動検出します",
+"settings.oth.remoteSshDesc": "IDE と標準 VS Code の Remote-SSH / WSL ウィンドウを自動検出",
 "settings.oth.detectExternalQuotaLabel": "非自用クォータ消費を検出",
 "settings.oth.detectExternalQuotaDesc": "同一アカウントの別端末や共有プールによる非ローカル消費を検出し、利用可能クォータバーに表示します",
 "settings.oth.macWrapperLabel": "管理下の macOS ランチャー (.app)",
@@ -14387,9 +14406,11 @@ const I18N_MESSAGES_KO_KR = Object.freeze({
 "settings.oth.modelHideEffortDesc": "끝의 (High) / -low / (Thinking) 접미사 생략",
 "settings.oth.hostTitle": "실행 설정",
 "settings.oth.autoLaunchLabel": "호스트 실행 플래그 자동 유지",
-"settings.oth.autoLaunchDesc": "Antigravity Desktop 및 IDE의 디버그 포트 플래그를 자동 유지",
+"settings.oth.autoLaunchDesc": "Desktop·IDE·VS Code 디버그 포트 자동 유지(argv.json 포함)",
+"settings.oth.vsCodeIntegrationLabel": "표준 VS Code 통합",
+"settings.oth.vsCodeIntegrationDesc": "표준 VS Code argv.json 유지 및 캡슐 주입(끄면 자동 회수)",
 "settings.oth.remoteSshLabel": "IDE Remote-SSH 원격 텔레메트리",
-"settings.oth.remoteSshDesc": "IDE Remote-SSH 창을 자동 감지",
+"settings.oth.remoteSshDesc": "IDE와 표준 VS Code의 Remote-SSH / WSL 창 자동 감지",
 "settings.oth.detectExternalQuotaLabel": "비자체 할당량 사용 감지",
 "settings.oth.detectExternalQuotaDesc": "동일 계정의 다른 기기나 공유 풀에서 발생한 외부 소비를 감지해 사용 가능 할당량 막대에 표시합니다",
 "settings.oth.macWrapperLabel": "macOS 관리형 런처 (.app)",
@@ -16390,9 +16411,11 @@ const I18N_MESSAGES_DE_DE = Object.freeze({
 "settings.oth.modelHideEffortDesc": "Nachgestellte (High) / -low / (Thinking) Zusätze entfernen",
 "settings.oth.hostTitle": "Laufzeiteinstellungen",
 "settings.oth.autoLaunchLabel": "Host-Startflags automatisch pflegen",
-"settings.oth.autoLaunchDesc": "Debug-Port-Flags für Antigravity Desktop und IDE automatisch pflegen",
+"settings.oth.autoLaunchDesc": "Debug-Ports für Desktop, IDE und VS Code pflegen (inkl. argv.json)",
+"settings.oth.vsCodeIntegrationLabel": "Standard-VS Code-Integration",
+"settings.oth.vsCodeIntegrationDesc": "Pflegt VS Code argv.json und Kapseln; Deaktivieren entfernt Einträge",
 "settings.oth.remoteSshLabel": "IDE-Remote-SSH-Telemetrie",
-"settings.oth.remoteSshDesc": "IDE-Remote-SSH-Fenster automatisch erkennen",
+"settings.oth.remoteSshDesc": "Remote-SSH- / WSL-Fenster in IDE und Standard-VS Code erkennen",
 "settings.oth.detectExternalQuotaLabel": "Fremd-Kontingentverbrauch erkennen",
 "settings.oth.detectExternalQuotaDesc": "Erkennt Kontingentverbrauch anderer Geräte oder geteilter Pools desselben Kontos und markiert ihn in der Kontingentleiste",
 "settings.oth.macWrapperLabel": "Verwalteter macOS-Launcher (.app)",
@@ -18393,9 +18416,11 @@ const I18N_MESSAGES_FR_FR = Object.freeze({
 "settings.oth.modelHideEffortDesc": "Retirer les suffixes (High) / -low / (Thinking)",
 "settings.oth.hostTitle": "Paramètres d'exécution",
 "settings.oth.autoLaunchLabel": "Maintien auto des options de lancement",
-"settings.oth.autoLaunchDesc": "Maintient automatiquement les options de port de débogage pour Antigravity Desktop et l'IDE",
+"settings.oth.autoLaunchDesc": "Gère les ports de débogage Desktop, IDE et VS Code (argv.json inclus)",
+"settings.oth.vsCodeIntegrationLabel": "Intégration VS Code standard",
+"settings.oth.vsCodeIntegrationDesc": "Gère argv.json et la capsule VS Code ; désactiver retire les ajouts",
 "settings.oth.remoteSshLabel": "Télémétrie IDE Remote-SSH",
-"settings.oth.remoteSshDesc": "Détecte automatiquement les fenêtres IDE Remote-SSH",
+"settings.oth.remoteSshDesc": "Détecte les fenêtres Remote-SSH / WSL dans l'IDE et VS Code",
 "settings.oth.detectExternalQuotaLabel": "Détecter la consommation externe",
 "settings.oth.detectExternalQuotaDesc": "Détecte la consommation de quota d'autres appareils ou pools partagés du même compte et la signale dans la barre de quota",
 "settings.oth.macWrapperLabel": "Lanceur macOS géré (.app)",
@@ -20417,9 +20442,11 @@ const I18N_MESSAGES_VI_VN = Object.freeze({
 'settings.oth.modelHideEffortDesc': 'Bỏ hậu tố (High) / -low / (Thinking) ở cuối',
 'settings.oth.hostTitle': 'Cài đặt vận hành',
 'settings.oth.autoLaunchLabel': 'Tự động duy trì cờ khởi chạy Host',
-'settings.oth.autoLaunchDesc': 'Tự động duy trì cờ debug-port cho Antigravity Desktop và IDE',
+'settings.oth.autoLaunchDesc': 'Duy trì cổng debug cho Desktop, IDE và VS Code (gồm argv.json)',
+'settings.oth.vsCodeIntegrationLabel': 'Tích hợp VS Code tiêu chuẩn',
+'settings.oth.vsCodeIntegrationDesc': 'Quản lý argv.json và viên nang VS Code; tắt sẽ tự thu hồi',
 'settings.oth.remoteSshLabel': 'Đo lường IDE Remote-SSH',
-'settings.oth.remoteSshDesc': 'Tự động phát hiện các cửa sổ IDE Remote-SSH',
+'settings.oth.remoteSshDesc': 'Tự nhận diện cửa sổ Remote-SSH / WSL trong IDE và VS Code',
 'settings.oth.detectExternalQuotaLabel': 'Phát hiện hạn mức ngoài máy',
 'settings.oth.detectExternalQuotaDesc': 'Phát hiện lượng tiêu thụ từ thiết bị khác hoặc nhóm dùng chung cùng tài khoản và đánh dấu trên thanh hạn mức khả dụng',
 'settings.oth.macWrapperLabel': 'Trình khởi chạy macOS (.app)',
@@ -22445,9 +22472,11 @@ const I18N_MESSAGES_RU_RU = Object.freeze({
 'settings.oth.modelHideEffortDesc': 'Убирать суффиксы (High) / -low / (Thinking) в конце',
 'settings.oth.hostTitle': 'Параметры среды выполнения',
 'settings.oth.autoLaunchLabel': 'Автоподдержка флагов запуска хоста',
-'settings.oth.autoLaunchDesc': 'Автоматически поддерживать флаги порта отладки для Antigravity Desktop и IDE',
+'settings.oth.autoLaunchDesc': 'Поддержка портов отладки Desktop, IDE и VS Code (включая argv.json)',
+'settings.oth.vsCodeIntegrationLabel': 'Интеграция со стандартным VS Code',
+'settings.oth.vsCodeIntegrationDesc': 'Управляет argv.json и капсулой VS Code; отключение откатывает записи',
 'settings.oth.remoteSshLabel': 'Телеметрия IDE Remote-SSH',
-'settings.oth.remoteSshDesc': 'Автоматически определять окна IDE Remote-SSH',
+'settings.oth.remoteSshDesc': 'Определять окна Remote-SSH / WSL в IDE и стандартном VS Code',
 'settings.oth.detectExternalQuotaLabel': 'Отслеживать внешний расход квоты',
 'settings.oth.detectExternalQuotaDesc': 'Определять расход квоты с других устройств или из общих пулов того же аккаунта и отмечать его на шкале доступной квоты',
 'settings.oth.macWrapperLabel': 'Управляемый лаунчер macOS (.app)',
@@ -24473,9 +24502,11 @@ const I18N_MESSAGES_IT_IT = Object.freeze({
 'settings.oth.modelHideEffortDesc': 'Rimuove i suffissi (High) / -low / (Thinking)',
 'settings.oth.hostTitle': 'Impostazioni di esecuzione',
 'settings.oth.autoLaunchLabel': 'Mantieni flag di avvio host',
-'settings.oth.autoLaunchDesc': 'Mantiene automaticamente i flag porta di debug per Antigravity Desktop e IDE',
+'settings.oth.autoLaunchDesc': 'Mantiene le porte di debug di Desktop, IDE e VS Code (incl. argv.json)',
+'settings.oth.vsCodeIntegrationLabel': 'Integrazione VS Code standard',
+'settings.oth.vsCodeIntegrationDesc': 'Gestisce argv.json e capsule in VS Code; disattivando li rimuove',
 'settings.oth.remoteSshLabel': 'Telemetria IDE Remote-SSH',
-'settings.oth.remoteSshDesc': 'Rileva automaticamente le finestre IDE Remote-SSH',
+'settings.oth.remoteSshDesc': 'Rileva finestre Remote-SSH / WSL in IDE e VS Code standard',
 'settings.oth.detectExternalQuotaLabel': 'Rileva uso quota esterno',
 'settings.oth.detectExternalQuotaDesc': 'Rileva consumi quota da altri dispositivi o pool condivisi sullo stesso account e li evidenzia nella barra quote',
 'settings.oth.macWrapperLabel': 'Launcher macOS gestito (.app)',
@@ -30368,6 +30399,7 @@ normField('cliStatusLineSlots',normalizeCliStatusLineSlots),
 normField('cliSlotConfigs',normalizeCliSlotConfigs),
 normField('standalonePort',normalizeStandalonePort),
 normField('autoConfigureLaunch',normalizeAutoConfigureLaunch),
+normField('enableVsCodeIntegration',normalizeEnableVsCodeIntegration),
 normField('enableRemoteSshTelemetry',normalizeEnableRemoteSshTelemetry),
 boolField('detectExternalQuotaUsage',false),
 normField('promptCacheAlertEnabled',normalizePromptCacheAlertEnabled),
@@ -34755,6 +34787,12 @@ normalizeAutoConfigureLaunch(nSet?.autoConfigureLaunch)
 return false;
 }
 if(
+normalizeEnableVsCodeIntegration(pSet?.enableVsCodeIntegration)!==
+normalizeEnableVsCodeIntegration(nSet?.enableVsCodeIntegration)
+){
+return false;
+}
+if(
 normalizeEnableRemoteSshTelemetry(pSet?.enableRemoteSshTelemetry)!==
 normalizeEnableRemoteSshTelemetry(nSet?.enableRemoteSshTelemetry)
 ){
@@ -36897,6 +36935,7 @@ const TELEMETRY_RECOMPUTE_SETTING_KEYS = new Set([
 'vsCodeMountMode',
 'enableWindowOverlay',
 'autoConfigureLaunch',
+'enableVsCodeIntegration',
 'enableRemoteSshTelemetry',
 'detectExternalQuotaUsage',
 'showStepSafetyReview',
@@ -37525,6 +37564,11 @@ Number.isInteger(numPort)&& numPort >= 1024 && numPort <= 65535 ? numPort : 0;
 }
 if(Object.prototype.hasOwnProperty.call(safePatch,'autoConfigureLaunch')){
 safePatch.autoConfigureLaunch = normalizeAutoConfigureLaunch(safePatch.autoConfigureLaunch);
+}
+if(Object.prototype.hasOwnProperty.call(safePatch,'enableVsCodeIntegration')){
+safePatch.enableVsCodeIntegration = normalizeEnableVsCodeIntegration(
+safePatch.enableVsCodeIntegration
+);
 }
 if(Object.prototype.hasOwnProperty.call(safePatch,'enableRemoteSshTelemetry')){
 safePatch.enableRemoteSshTelemetry = normalizeEnableRemoteSshTelemetry(
@@ -90125,6 +90169,7 @@ return { SettingsDeveloperTab };
 const { SettingsOtherTab } = (() => {
 const normalizeClientAutoConfigureLaunch = normalizeAutoConfigureLaunch;
 const normalizeClientEnableRemoteSshTelemetry = normalizeEnableRemoteSshTelemetry;
+const normalizeClientEnableVsCodeIntegration = normalizeEnableVsCodeIntegration;
 const normalizeClientExperimentalQuotaReservation = normalizeExperimentalQuotaReservation;
 function formatQuotaReservationLogForClipboard(snapshot){
 const safe = snapshot && typeof snapshot === 'object' ? snapshot :{};
@@ -90146,6 +90191,7 @@ name: 'SettingsOtherTab',
 setup({onCleanup,getProps}){
 let disposed = false;
 let draftAutoConfigureLaunch = true;
+let draftEnableVsCodeIntegration = true;
 let draftEnableRemoteSshTelemetry = true;
 let draftDetectExternalQuotaUsage = false;
 let draftEnableCliUsageHook = false;
@@ -90257,6 +90303,25 @@ const nextEnabled = val === 'on';
 draftAutoConfigureLaunch = nextEnabled;
 autoLaunchToggle.setProps({modelValue: nextEnabled ? 'on' : 'off'});
 await savePreferencePatch({autoConfigureLaunch: nextEnabled},showHostFeedback);
+},
+});
+const vsCodeIntegrationLabelEl = h('span',{
+className: 'settings-action-title',
+text: t('settings.oth.vsCodeIntegrationLabel'),
+});
+const vsCodeIntegrationDescEl = h('span',{
+className: 'settings-action-desc',
+text: t('settings.oth.vsCodeIntegrationDesc'),
+});
+const vsCodeIntegrationToggle = ToggleSwitch({
+modelValue: 'on',
+ariaLabelKey: 'settings.oth.vsCodeIntegrationLabel',
+preset: 'enable',
+onUpdateModelValue: async(val)=>{
+const nextEnabled = val === 'on';
+draftEnableVsCodeIntegration = nextEnabled;
+vsCodeIntegrationToggle.setProps({modelValue: nextEnabled ? 'on' : 'off'});
+await savePreferencePatch({enableVsCodeIntegration: nextEnabled},showHostFeedback);
 },
 });
 const remoteSshLabelEl = h('span',{
@@ -90423,6 +90488,13 @@ content:[
 h('div',{className: 'settings-action-block'},[
 h('div',{className: 'settings-action-info'},[autoLaunchLabelEl,autoLaunchDescEl]),
 autoLaunchToggle.el,
+]),
+h('div',{className: 'settings-action-block'},[
+h('div',{className: 'settings-action-info'},[
+vsCodeIntegrationLabelEl,
+vsCodeIntegrationDescEl,
+]),
+vsCodeIntegrationToggle.el,
 ]),
 h('div',{className: 'settings-action-block'},[
 h('div',{className: 'settings-action-info'},[remoteSshLabelEl,remoteSshDescEl]),
@@ -91581,6 +91653,9 @@ if(cliUsageHook !== undefined)latestCliUsageHook = cliUsageHook;
 syncRebuildButtonState();
 modelDisplayCard.refs.renderSettings(settings);
 draftAutoConfigureLaunch = normalizeClientAutoConfigureLaunch(settings.autoConfigureLaunch);
+draftEnableVsCodeIntegration = normalizeClientEnableVsCodeIntegration(
+settings.enableVsCodeIntegration
+);
 draftEnableRemoteSshTelemetry = normalizeClientEnableRemoteSshTelemetry(
 settings.enableRemoteSshTelemetry
 );
@@ -91615,6 +91690,9 @@ settings.contextWindowSwarmEnabled === true;
 autoLaunchToggle.setProps({
 modelValue: draftAutoConfigureLaunch ? 'on' : 'off',
 });
+vsCodeIntegrationToggle.setProps({
+modelValue: draftEnableVsCodeIntegration ? 'on' : 'off',
+});
 remoteSshToggle.setProps({
 modelValue: draftEnableRemoteSshTelemetry ? 'on' : 'off',
 });
@@ -91646,6 +91724,8 @@ modelDisplayCard.refs.refreshLabels();
 patchText(hostPanelTitleEl,t('settings.oth.hostTitle'));
 patchText(autoLaunchLabelEl,t('settings.oth.autoLaunchLabel'));
 patchText(autoLaunchDescEl,t('settings.oth.autoLaunchDesc'));
+patchText(vsCodeIntegrationLabelEl,t('settings.oth.vsCodeIntegrationLabel'));
+patchText(vsCodeIntegrationDescEl,t('settings.oth.vsCodeIntegrationDesc'));
 patchText(remoteSshLabelEl,t('settings.oth.remoteSshLabel'));
 patchText(remoteSshDescEl,t('settings.oth.remoteSshDesc'));
 patchText(detectExternalQuotaLabelEl,t('settings.oth.detectExternalQuotaLabel'));
@@ -91656,6 +91736,9 @@ patchText(macWrapperDescEl,t('settings.oth.macWrapperDesc'));
 patchText(macWrapperRemoveBtnText,t('settings.oth.macRemoveWrapperBtn'));
 autoLaunchToggle.setProps({
 modelValue: draftAutoConfigureLaunch ? 'on' : 'off',
+});
+vsCodeIntegrationToggle.setProps({
+modelValue: draftEnableVsCodeIntegration ? 'on' : 'off',
 });
 remoteSshToggle.setProps({
 modelValue: draftEnableRemoteSshTelemetry ? 'on' : 'off',
@@ -91714,6 +91797,7 @@ disposed = true;
 if(resetConfirmTimer)clearTimeout(resetConfirmTimer);
 modelDisplayCard.destroy();
 autoLaunchToggle.destroy();
+vsCodeIntegrationToggle.destroy();
 remoteSshToggle.destroy();
 detectExternalQuotaToggle.destroy();
 promptCacheConfig.destroy();
@@ -91737,6 +91821,7 @@ refs:{
 stepModelSelect,
 modelDisplayCard,
 autoLaunchToggle,
+vsCodeIntegrationToggle,
 remoteSshToggle,
 detectExternalQuotaToggle,
 promptCacheConfig,

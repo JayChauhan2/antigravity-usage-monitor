@@ -14,6 +14,7 @@ import {
   normalizeConsumptionDefaultRange,
   normalizeContextAgentMode,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeExperimentalQuotaReservation,
   normalizeHoverInteractive,
   buildModelDisplaySettingsSig,
@@ -357,6 +358,12 @@ export function isEquivalentTelemetry(prev, next) {
   if (
     normalizeAutoConfigureLaunch(pSet?.autoConfigureLaunch) !==
     normalizeAutoConfigureLaunch(nSet?.autoConfigureLaunch)
+  ) {
+    return false;
+  }
+  if (
+    normalizeEnableVsCodeIntegration(pSet?.enableVsCodeIntegration) !==
+    normalizeEnableVsCodeIntegration(nSet?.enableVsCodeIntegration)
   ) {
     return false;
   }

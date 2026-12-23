@@ -652,6 +652,7 @@ export function registerClassifiedEndpoints({
   ideSshCoordinator,
   classifiedTargets,
   localVsCodeSupport,
+  vsCodeIntegrationEnabled = true,
   defaultHubPort,
   localHubInfo,
   probedByWsUrl,
@@ -803,7 +804,7 @@ export function registerClassifiedEndpoints({
           ct.endpointLabel = target.endpointLabel;
         }
       } else if (target.isVsCodeHost) {
-        if (disabledSshRemote || cls.isNonSshRemote) {
+        if (!vsCodeIntegrationEnabled || disabledSshRemote || cls.isNonSshRemote) {
           target.skipOverlayInjection = true;
           target.forceTopbarMode = false;
         } else {

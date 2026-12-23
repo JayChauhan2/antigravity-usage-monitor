@@ -9,6 +9,7 @@ import {
   isContextWindowFeatureActive,
   normalizeAutoConfigureLaunch,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeVsCodeMountMode,
   normalizeWindowMountMode,
 } from '../settings/schema.mjs';
@@ -137,14 +138,14 @@ export function createWindowSyncRunner({
         hasActiveComposerZoneItems(curSettings, { mountMode }) &&
         hasActiveTopbarZoneItems(curSettings, { mountMode })
     );
-    const remoteSshEnabled = normalizeEnableRemoteSshTelemetry(
-      curSettings.enableRemoteSshTelemetry
-    );
+    const remoteSshEnabled = normalizeEnableRemoteSshTelemetry(curSettings.enableRemoteSshTelemetry);
+    const vsCodeIntegrationEnabled = normalizeEnableVsCodeIntegration(curSettings.enableVsCodeIntegration);
     const localVsCodeSupport = localVsCodeSupportCache.getSnapshot({
       env,
       platform,
       homeDir,
       enableRemoteSsh: remoteSshEnabled,
+      enableVsCode: vsCodeIntegrationEnabled,
     });
     const hasPendingVsCodeCleanup = Boolean(
       rememberedVsCodePortFiles.size > 0 &&
@@ -176,7 +177,7 @@ export function createWindowSyncRunner({
     const antigravityNeedsCdp = Boolean(enabled || needsMainCdpContext || needsHostI18n);
 
 
-      return { curSettings, mountMode, vsCodeMountMode, enabled, hasSplitComposerZones, remoteSshEnabled, localVsCodeSupport, hasPendingVsCodeCleanup, contextWindows, ctxMainEnabled, devExperimentOverrides, devProxyOptions, needsContextSwarmProxy, needsMainCdpContext, needsCloudCodeProxy, needsAnyCdpContext, hostI18nDesc, needsHostI18n, antigravityNeedsCdp };
+      return { curSettings, mountMode, vsCodeMountMode, enabled, hasSplitComposerZones, remoteSshEnabled, vsCodeIntegrationEnabled, localVsCodeSupport, hasPendingVsCodeCleanup, contextWindows, ctxMainEnabled, devExperimentOverrides, devProxyOptions, needsContextSwarmProxy, needsMainCdpContext, needsCloudCodeProxy, needsAnyCdpContext, hostI18nDesc, needsHostI18n, antigravityNeedsCdp };
     }
     const {
       curSettings,
@@ -185,6 +186,7 @@ export function createWindowSyncRunner({
       enabled,
       hasSplitComposerZones,
       remoteSshEnabled,
+      vsCodeIntegrationEnabled,
       localVsCodeSupport,
       hasPendingVsCodeCleanup,
       contextWindows,
@@ -354,6 +356,9 @@ export function createWindowSyncRunner({
     }
     const transitionedAutoLaunchOff = launcherState.lastObservedUserAutoLaunch === true && !userAutoLaunch;
     launcherState.lastObservedUserAutoLaunch = userAutoLaunch;
+    const transitionedVsCodeOff =
+      launcherState.lastObservedUserVsCodeIntegration !== false && !vsCodeIntegrationEnabled;
+    launcherState.lastObservedUserVsCodeIntegration = vsCodeIntegrationEnabled;
     if (
       !isRemoteHost &&
       autoConfigureIdeArgv &&
@@ -367,20 +372,18 @@ export function createWindowSyncRunner({
     }
     if (!isRemoteHost && autoConfigureIdeArgv) {
       if (
-        (!userAutoLaunch || !localVsCodeSupport.hasAnySupport) &&
-        (transitionedAutoLaunchOff || launcherState.vsCodeLauncherProvisioned || launcherState.lastVsCodeLauncherProvisionAtMs > 0)
+        (!userAutoLaunch || !vsCodeIntegrationEnabled || !localVsCodeSupport.hasAnySupport) &&
+        (transitionedAutoLaunchOff ||
+          transitionedVsCodeOff ||
+          launcherState.vsCodeLauncherProvisioned ||
+          launcherState.lastVsCodeLauncherProvisionAtMs > 0)
       ) {
-        ensureVsCodeRemoteDebuggingArgv({
-          env,
-          homeDir,
-          enabled: false,
-          enableRemoteSsh: false,
-          platform,
-        });
+        ensureVsCodeRemoteDebuggingArgv({ env, homeDir, enabled: false, enableRemoteSsh: false, platform });
         launcherState.vsCodeLauncherProvisioned = false;
         launcherState.lastVsCodeLauncherProvisionAtMs = 0;
       } else if (
         userAutoLaunch &&
+        vsCodeIntegrationEnabled &&
         localVsCodeSupport.hasAnySupport &&
         (launcherState.lastVsCodeLauncherProvisionAtMs === 0 ||
           Date.now() - launcherState.lastVsCodeLauncherProvisionAtMs >= launcherRecheckIntervalMs)
@@ -699,6 +702,7 @@ export function createWindowSyncRunner({
     const defaultHubPort = Number(LOOPBACK_HUB_ORIGIN_RE.exec(lsRuntimeEndpoint.baseUrl)?.[1]);
     function collectIdeChatProbeTargets() {
     for (const target of ideTargets) {
+      if (target.isVsCodeHost && !vsCodeIntegrationEnabled) continue;
       const primaryChat = pickPrimaryIdeChatTarget(target);
       const chatWs = String(primaryChat?.webSocketDebuggerUrl || '').trim();
       if (!chatWs) continue;
@@ -806,7 +810,7 @@ export function createWindowSyncRunner({
         probedInfo,
         localHubInfo,
         confirmedLocalPorts,
-        enableRemoteSsh: remoteSshEnabled,
+        enableRemoteSsh: remoteSshEnabled && (!target.isVsCodeHost || vsCodeIntegrationEnabled),
         desktopSshWindows,
         platform,
       });
@@ -967,6 +971,7 @@ export function createWindowSyncRunner({
       ideSshCoordinator,
       classifiedTargets,
       localVsCodeSupport,
+      vsCodeIntegrationEnabled,
       defaultHubPort,
       localHubInfo,
       probedByWsUrl,
