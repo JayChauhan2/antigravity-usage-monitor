@@ -94,7 +94,7 @@ import {
 } from '../proxy/system-proxy.mjs';
 import { getEffectiveHostTheme } from '../host/theme-store.mjs';
 import { getEndpointCacheStore, isTrueRemoteEndpoint } from '../upstream/endpoints.mjs';
-import { mergeLocalAndHubSummaries } from '../scanner/local-sources.mjs';
+import { mergeLocalAndHubSummaries, recordMissingLocalHubSummaryProbe, resolveMissingLocalHubSummaryId } from '../scanner/local-sources.mjs';
 import { getFxStatus } from '../pricing/fx-rates.mjs';
 import {
   getLocalCacheRebuildStatus,
@@ -361,10 +361,10 @@ async function readTelemetrySources(
     : readLocalSummarySnapshot(undefined, {
         forceRefresh: Boolean(forceQuotaRefresh && !skipRedundantSummaryForce),
       });
+  const missingId = resolveMissingLocalHubSummaryId(isRemote, localSummaries, requestedConvId, forceQuotaRefresh);
+  const needsHub = !localSummaries.available || endpoint?.isLocalVsCode || Boolean(missingId);
   const [allTrajRes, officialQuotaInfo, contextModelCatalog] = await Promise.all([
-    localSummaries.available && !endpoint?.isLocalVsCode
-      ? Promise.resolve(null)
-      : callLsRpc('GetAllCascadeTrajectories', {}, 5000, endpoint).catch(() => ({})),
+    needsHub ? callLsRpc('GetAllCascadeTrajectories', {}, 5000, endpoint).catch(() => null) : null,
     userStatus
       ? getOfficialQuotaSummary(forceQuotaRefresh, currentAccountName, endpoint)
       : !isRemote && lsRuntimeEndpoint.addr !== 'test.invalid'
@@ -374,6 +374,7 @@ async function readTelemetrySources(
         : null,
     getContextModelCatalog(endpoint),
   ]);
+  if (missingId) recordMissingLocalHubSummaryProbe(missingId, allTrajRes?.trajectorySummaries, { rpcFailed: !allTrajRes || typeof allTrajRes !== 'object' });
 
   const liveBillingChannel =
     !isTrueRemote &&
@@ -384,7 +385,7 @@ async function readTelemetrySources(
         : '';
 
   const mergedSummariesObj = localSummaries.available
-    ? mergeLocalAndHubSummaries(localSummaries.summariesObj, allTrajRes?.trajectorySummaries)
+    ? mergeLocalAndHubSummaries(localSummaries.summariesObj, allTrajRes?.trajectorySummaries, missingId)
     : allTrajRes?.trajectorySummaries || {};
   const sessions = await enumerateAndSyncConversations({
     summariesObj: mergedSummariesObj,

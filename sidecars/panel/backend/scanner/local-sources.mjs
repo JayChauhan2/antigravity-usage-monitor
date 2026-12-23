@@ -610,6 +610,92 @@ function indexScanSummaries(summariesObj, sideQuestionParents) {
 }
 
 
+const MISSING_HUB_PROBE_BACKOFF_MS = [0, 4_000, 10_000, 20_000, 30_000];
+const MISSING_HUB_CLOUD_OR_ERROR_COOLDOWN_MS = 30_000;
+const MAX_MISSING_HUB_PROBE_MEMO = 64;
+const missingHubSummaryProbeMemo = new Map();
+
+function trimMissingHubProbeMemo() {
+  while (missingHubSummaryProbeMemo.size >= MAX_MISSING_HUB_PROBE_MEMO) {
+    const oldestKey = missingHubSummaryProbeMemo.keys().next().value;
+    if (oldestKey === undefined) break;
+    missingHubSummaryProbeMemo.delete(oldestKey);
+  }
+}
+
+/**
+ * 判断本机缺失摘要的窗口会话 ID 当前是否应向 Hub 补查 `GetAllCascadeTrajectories`：
+ * - 已落盘到本地摘要库或非合法 UUID 时直接跳过；
+ * - 首次未命中立即放行下一次探测，避免刚打开新标签页尚未发消息时被长冷却误伤；
+ * - 连续未命中（如云端对话或已删除/已归档会话）按阶梯退避至 30s，避免 2s 轮询反复触发全量 Hub 摘要 RPC；
+ * - 强制刷新 (`forceRefresh`) 始终穿透冷却。
+ *
+ * @param {boolean} isRemote
+ * @param {{ available?: boolean, byId?: Map<string, object> }|null|undefined} localSummaries
+ * @param {string} requestedConvId
+ * @param {boolean} [forceRefresh=false]
+ * @param {number} [nowMs=Date.now()]
+ * @returns {string}
+ */
+export function resolveMissingLocalHubSummaryId(
+  isRemote,
+  localSummaries,
+  requestedConvId,
+  forceRefresh = false,
+  nowMs = Date.now()
+) {
+  if (isRemote || !localSummaries?.available) return '';
+  const id = String(requestedConvId || '').trim().toLowerCase();
+  if (!id || !UUID_RE.test(id)) return '';
+  if (localSummaries.byId?.has(id)) {
+    missingHubSummaryProbeMemo.delete(id);
+    return '';
+  }
+  if (!forceRefresh) {
+    const rec = missingHubSummaryProbeMemo.get(id);
+    if (rec && nowMs < rec.nextAllowedAtMs) return '';
+  }
+  return id;
+}
+
+/**
+ * 记录一次本机缺失会话的 Hub 补查结果并更新下次允许探测时间。
+ *
+ * @param {string} missingId
+ * @param {Record<string, object>|null|undefined} hubSummariesObj
+ * @param {{ rpcFailed?: boolean, nowMs?: number }} [opts]
+ */
+export function recordMissingLocalHubSummaryProbe(
+  missingId,
+  hubSummariesObj,
+  { rpcFailed = false, nowMs = Date.now() } = {}
+) {
+  const id = String(missingId || '').trim().toLowerCase();
+  if (!id || !UUID_RE.test(id)) return;
+  const matchedKey =
+    !rpcFailed && hubSummariesObj && typeof hubSummariesObj === 'object'
+      ? Object.keys(hubSummariesObj).find((k) => String(k || '').trim().toLowerCase() === id)
+      : '';
+  const hubSum = matchedKey ? hubSummariesObj[matchedKey] : null;
+  if (hubSum && typeof hubSum === 'object' && hubSum.cloud !== true) {
+    missingHubSummaryProbeMemo.delete(id);
+    return;
+  }
+  const prev = missingHubSummaryProbeMemo.get(id);
+  if (prev) missingHubSummaryProbeMemo.delete(id);
+  else trimMissingHubProbeMemo();
+  const isCloudOrError = Boolean(rpcFailed || (hubSum && hubSum.cloud === true));
+  const misses = (prev?.misses || 0) + 1;
+  const backoffIdx = Math.min(misses - 1, MISSING_HUB_PROBE_BACKOFF_MS.length - 1);
+  const cooldownMs = isCloudOrError
+    ? MISSING_HUB_CLOUD_OR_ERROR_COOLDOWN_MS
+    : MISSING_HUB_PROBE_BACKOFF_MS[backoffIdx];
+  missingHubSummaryProbeMemo.set(id, {
+    misses,
+    nextAllowedAtMs: nowMs + cooldownMs,
+  });
+}
+
 /**
  * 将独立本机 Hub（如 VS Code 官方扩展拉起的 `agy --hub`）内存中的实时摘要叠加到本地摘要库快照上：
  * - 当 Hub 内存摘要为空对象 `{}` 时直接原样返回 `localSummariesObj`，保持 `localSummaryIndexes` 零拷贝 WeakMap 命中；
@@ -617,10 +703,23 @@ function indexScanSummaries(summariesObj, sideQuestionParents) {
  *
  * @param {Record<string, object>|null|undefined} localSummariesObj
  * @param {Record<string, object>|null|undefined} hubSummariesObj
+ * @param {string} [missingId] Desktop 路由先于摘要落盘时，只补入当前窗口缺失的本机会话 ID（忽略云端会话）。
  * @returns {Record<string, object>}
  */
-export function mergeLocalAndHubSummaries(localSummariesObj, hubSummariesObj) {
+export function mergeLocalAndHubSummaries(localSummariesObj, hubSummariesObj, missingId = '') {
   const baseObj = localSummariesObj && typeof localSummariesObj === 'object' ? localSummariesObj : {};
+  const targetLower = String(missingId || '').trim().toLowerCase();
+  if (targetLower) {
+    if (!hubSummariesObj || typeof hubSummariesObj !== 'object') return baseObj;
+    const key = Object.keys(hubSummariesObj).find(
+      (id) => String(id || '').trim().toLowerCase() === targetLower
+    );
+    const hubSum = key ? hubSummariesObj[key] : null;
+    if (!hubSum || typeof hubSum !== 'object' || hubSum.cloud === true) {
+      return baseObj;
+    }
+    return { ...baseObj, [key]: hubSum };
+  }
   const hubEntries =
     hubSummariesObj && typeof hubSummariesObj === 'object' ? Object.entries(hubSummariesObj) : [];
   if (hubEntries.length === 0) {
@@ -796,4 +895,5 @@ export function prepareScannerSourceSnapshot({
 
 export function clearScannerLiveCascadeIds() {
   lastKnownLocalLiveCascadeIds = null;
+  missingHubSummaryProbeMemo.clear();
 }
