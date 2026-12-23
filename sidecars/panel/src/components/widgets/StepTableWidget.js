@@ -7,8 +7,9 @@
 
 import { normalizeClientFontScale } from '../../core/appearance.js';
 import { buildColumnSizerSpec, createStepColumnSizer } from '../../features/steps/stepColumnSizing.js';
-import { buildRowTops, calculateStepVirtualWindow, measureStepRowHeight } from '../../features/steps/stepVirtualWindow.js';
+import { buildRowTops, calculateStepVirtualWindow, findRowIndexAtOffset, measureStepRowHeight } from '../../features/steps/stepVirtualWindow.js';
 import { createStepTableInteractions } from '../../features/steps/stepTableInteractions.js';
+import { BRANCH_LANE_STEP_PX, computeStepBranchRailLayout, computeVisibleMaxRailLanes } from '../../features/steps/stepBranchRail.js';
 import { createStepRowRenderer } from '../../features/steps/stepRowRenderer.js';
 import { defineComponent } from '../../core/component.js';
 import {
@@ -45,6 +46,7 @@ export function formatTurnPromptText(rawPrompt, { hasMedia = false, mediaOnly = 
 const VIRTUAL_ROW_THRESHOLD = 80;
 const FALLBACK_VIEWPORT_H = 560;
 const BASE_SINGLE_ROW_H = 28;
+const RAIL_WIDTH_IDLE_MS = 500;
 const SIZER_ROW_KEY = '__vsizer__';
 const SPACER_TOP_KEY = '__vspacer_top__';
 const SPACER_BOTTOM_KEY = '__vspacer_bottom__';
@@ -60,6 +62,8 @@ export const StepTableWidget = defineComponent({
       typeof props.onSelectAgentScopes === 'function' ? props.onSelectAgentScopes : null;
     const onVirtualHeightChange =
       typeof props.onVirtualHeightChange === 'function' ? props.onVirtualHeightChange : null;
+    const onLayoutChange =
+      typeof props.onLayoutChange === 'function' ? props.onLayoutChange : null;
     const onSortChange =
       typeof props.onSortChange === 'function' ? props.onSortChange : null;
     const onPreviewColumns =
@@ -345,7 +349,11 @@ export const StepTableWidget = defineComponent({
       activeColDrag = { startKeys, getWorkingKeys: session.getWorkingItems, colCells, session };
     }
 
-    const rowRenderer = createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, interactions });
+    const rowRenderer = createStepRowRenderer({
+      interactiveBadges,
+      onSelectAgentScopes,
+      interactions,
+    });
     let lastRenderedRows = null;
     let lastRenderOptions = '';
     let trackedCascadeId = null;
@@ -361,6 +369,8 @@ export const StepTableWidget = defineComponent({
     let renderedBottomSpacerH = -1;
     let scrollRafId = 0;
     let calibrateRafId = 0;
+    let railWidthTimer = 0;
+    let lastAppliedRailExtraPx = 0;
     let lastFontScale = 1;
     let calibratedSingleRowH = 0;
 
@@ -368,7 +378,70 @@ export const StepTableWidget = defineComponent({
       tableEl: stepsTableEl, theadRow: stepsTheadRow, paneEl: stepsTablePane,
       getDataset: () => activeDataset, getFontScale: () => lastFontScale,
     });
-    const { lockColumnWidthsIfNeeded, unlockColumnWidths, readUiFontScale } = columnSizer;
+    const {
+      lockColumnWidthsIfNeeded,
+      unlockColumnWidths,
+      setRailExtraWidth,
+      applyRailExtraToLockedCols,
+      readUiFontScale,
+    } = columnSizer;
+
+    function clearScheduledRailWidthSync() {
+      if (railWidthTimer) {
+        clearTimeout(railWidthTimer);
+        railWidthTimer = 0;
+      }
+    }
+
+    function computeTargetBranchRailExtra() {
+      const ds = activeDataset;
+      if (!ds?.isVirtualized || !ds.branchRailLayout || !ds.rowTops || ds.tableSteps.length === 0) {
+        return 0;
+      }
+      const n = ds.tableSteps.length;
+      const scrollTop = Math.max(0, Number(stepsTablePane.scrollTop || 0));
+      const rawClientH = Number(stepsTablePane.clientHeight || 0);
+      const viewportH = rawClientH > 0 ? rawClientH : FALLBACK_VIEWPORT_H;
+      const rawTheadH = Number(
+        stepsThead.offsetHeight || stepsThead.getBoundingClientRect?.()?.height || 0
+      );
+      const theadH = rawTheadH > 0 ? rawTheadH : getEstRowHeights().single;
+      const viewTop = scrollTop;
+      const viewBottom = scrollTop + Math.max(0, viewportH - theadH);
+      const firstVis = findRowIndexAtOffset(ds.rowTops, n, viewTop);
+      const lastVis = findRowIndexAtOffset(ds.rowTops, n, Math.max(viewTop, viewBottom - 1));
+      const visMaxLanes = computeVisibleMaxRailLanes(ds.branchRailLayout, firstVis, lastVis);
+      return (visMaxLanes - 1) * BRANCH_LANE_STEP_PX;
+    }
+
+    function syncVisibleBranchRailWidth({ notifyLayout = false } = {}) {
+      clearScheduledRailWidthSync();
+      const targetExtra = computeTargetBranchRailExtra();
+      lastAppliedRailExtraPx = targetExtra;
+      const deferApply = Boolean(notifyLayout && onLayoutChange);
+      const changed = setRailExtraWidth(targetExtra, { deferApply });
+      if (changed && deferApply) {
+        onLayoutChange({ sync: true });
+        applyRailExtraToLockedCols();
+      }
+    }
+
+    function scheduleScrollBranchRailWidthSync() {
+      const targetExtra = computeTargetBranchRailExtra();
+      if (Math.abs(targetExtra - lastAppliedRailExtraPx) < 0.01) {
+        clearScheduledRailWidthSync();
+        return;
+      }
+      if (railWidthTimer) {
+        clearTimeout(railWidthTimer);
+        railWidthTimer = 0;
+      }
+      railWidthTimer = setTimeout(() => {
+        railWidthTimer = 0;
+        if (!activeDataset?.isVirtualized) return;
+        syncVisibleBranchRailWidth({ notifyLayout: true });
+      }, RAIL_WIDTH_IDLE_MS);
+    }
 
     function getEstRowHeights() {
       const single =
@@ -480,7 +553,7 @@ export const StepTableWidget = defineComponent({
       }
     }
 
-    function renderCurrentWindow({ force = false, enteringRowKeys = null } = {}) {
+    function renderCurrentWindow({ force = false, enteringRowKeys = null, syncRailWidth = true } = {}) {
       const ds = activeDataset;
       if (!ds) return;
       const {
@@ -492,6 +565,8 @@ export const StepTableWidget = defineComponent({
         locale,
         cellCtx,
         railActive,
+        branchRailLayout,
+        branchLaneCount,
         showAgentBadge,
         showStepTurnRail,
         useRootTurn,
@@ -510,6 +585,7 @@ export const StepTableWidget = defineComponent({
       let bottomSpacerH = 0;
 
       if (isVirtualized) {
+        if (syncRailWidth) syncVisibleBranchRailWidth();
         const scrollTop = Math.max(0, Number(stepsTablePane.scrollTop || 0));
         const rawClientH = Number(stepsTablePane.clientHeight || 0);
         const viewportH = rawClientH > 0 ? rawClientH : FALLBACK_VIEWPORT_H;
@@ -549,15 +625,21 @@ export const StepTableWidget = defineComponent({
         return useRootTurn ? `${revPrefix}root:${tIdx}` : `${revPrefix}${st?.agentId || 'main'}:${tIdx}`;
       }
 
-      function formattedTurnPrompt(st) {
-        const raw = getStepPrompt(st);
-        const hasMedia = getStepHasMedia(st);
-        const mediaOnly = getStepMediaOnly(st);
+      function formattedPromptValue(raw, hasMedia, mediaOnly) {
         const cacheKey = `${mediaOnly ? 2 : hasMedia ? 1 : 0}:${raw}`;
         if (!formattedPrompts.has(cacheKey)) {
           formattedPrompts.set(cacheKey, formatTurnPromptText(raw, { hasMedia, mediaOnly }));
         }
         return formattedPrompts.get(cacheKey);
+      }
+
+      function formattedTurnPrompt(st) {
+        return formattedPromptValue(getStepPrompt(st), getStepHasMedia(st), getStepMediaOnly(st));
+      }
+
+      function formattedOwnPrompt(st) {
+        const raw = (st?.turnPromptClean ?? st?.turnPrompt) || '';
+        return formattedPromptValue(raw, Boolean(st?.turnHasMedia), Boolean(st?.turnMediaOnly));
       }
 
       const windowItems = [];
@@ -585,6 +667,8 @@ export const StepTableWidget = defineComponent({
         const hasTurn = Boolean(tKey);
         const hasUp = hasTurn && getTurnKeyAt(idx - 1) === tKey;
         const hasDown = hasTurn && getTurnKeyAt(idx + 1) === tKey;
+        const branchMeta = branchRailLayout?.rows?.[idx] || null;
+        const turnIdx = getStepTurnIdx(st) || 0;
         windowItems.push({
           isSizer: false,
           isSpacer: false,
@@ -597,7 +681,12 @@ export const StepTableWidget = defineComponent({
           hasDown,
           isStart: Boolean(hasTurn && (getStepIsStart(st) || !hasDown)),
           isLatest: hasTurn && getStepIsLatest(st),
-          prompt: hasTurn ? formattedTurnPrompt(st) : '',
+          turnIdx,
+          prompt: hasTurn || branchMeta ? formattedTurnPrompt(st) : '',
+          ownPrompt: branchMeta ? formattedOwnPrompt(st) : '',
+          branchMeta,
+          branchLaneCount: branchMeta?.rowLaneSpan || branchLaneCount || 0,
+          branchRailWidthPx: branchMeta?.rowRailWidthPx || branchRailLayout?.railWidthPx || 0,
         });
       }
 
@@ -626,10 +715,19 @@ export const StepTableWidget = defineComponent({
     function refreshViewport() {
       if (!activeDataset?.isVirtualized) return;
       const scaleChanged = syncFontScaleIfChanged();
-      if (columnSizer.needsLock()) {
+      const paneW = columnSizer.getPaneContentWidth();
+      const needRelock = columnSizer.needsLock();
+      if (needRelock && paneW <= 0) {
         unlockColumnWidths();
       }
-      renderCurrentWindow({ force: scaleChanged, enteringRowKeys: null });
+      renderCurrentWindow({
+        force: scaleChanged,
+        enteringRowKeys: null,
+        syncRailWidth: !railWidthTimer && !findWidthMorphingPopover(stepsTablePane),
+      });
+      if (needRelock && paneW > 0) {
+        lockColumnWidthsIfNeeded();
+      }
       scheduleCalibrateRowHeights();
     }
 
@@ -637,14 +735,15 @@ export const StepTableWidget = defineComponent({
       hideTurnTip();
       hideAnomalyTip();
       if (!activeDataset?.isVirtualized) return;
+      scheduleScrollBranchRailWidthSync();
       if (typeof requestAnimationFrame === 'function') {
         if (scrollRafId) return;
         scrollRafId = requestAnimationFrame(() => {
           scrollRafId = 0;
-          renderCurrentWindow({ force: false, enteringRowKeys: null });
+          renderCurrentWindow({ force: false, enteringRowKeys: null, syncRailWidth: false });
         });
       } else {
-        renderCurrentWindow({ force: false, enteringRowKeys: null });
+        renderCurrentWindow({ force: false, enteringRowKeys: null, syncRailWidth: false });
       }
     }
 
@@ -839,11 +938,20 @@ export const StepTableWidget = defineComponent({
       };
 
       const useRootTurn = Boolean(hasSubagents && isMergedMultiAgents);
-      let railActive = false;
-      if (effectiveTurnRail && activeDataset?.showStepTurnRail && activeDataset.useRootTurn === useRootTurn &&
-          activeDataset.tableSteps === tableSteps) {
-        railActive = activeDataset.railActive;
-      } else if (effectiveTurnRail) {
+      const reuseCachedRail = Boolean(
+        effectiveTurnRail &&
+        activeDataset?.showStepTurnRail &&
+        activeDataset.useRootTurn === useRootTurn &&
+        activeDataset.tableSteps === tableSteps
+      );
+      const branchRailLayout = reuseCachedRail
+        ? activeDataset.branchRailLayout || null
+        : effectiveTurnRail && useRootTurn
+          ? computeStepBranchRailLayout(tableSteps, { isBranchMode: true, useRootTurn })
+          : null;
+      const branchLaneCount = branchRailLayout ? branchRailLayout.laneCount : 0;
+      let railActive = reuseCachedRail ? Boolean(activeDataset.railActive) : Boolean(branchRailLayout);
+      if (effectiveTurnRail && !reuseCachedRail && !railActive) {
         for (let i = 0; i < tableSteps.length; i++) {
           const st = tableSteps[i];
           const tIdx = useRootTurn ? (st?.rootTurnIndex ?? st?.turnIndex) : st?.turnIndex;
@@ -860,6 +968,7 @@ export const StepTableWidget = defineComponent({
       const isVirtualized = !standalone && !disableVirtualization && tableSteps.length > VIRTUAL_ROW_THRESHOLD;
       patchClasses(stepsTableEl, {
         'has-turn-rail': railActive,
+        'has-branch-rail': Boolean(branchRailLayout),
         'is-virtualized': isVirtualized,
       });
 
@@ -884,6 +993,8 @@ export const StepTableWidget = defineComponent({
         locale,
         cellCtx,
         railActive,
+        branchRailLayout,
+        branchLaneCount,
         showAgentBadge,
         showStepTurnRail: effectiveTurnRail,
         useRootTurn,
@@ -915,6 +1026,7 @@ export const StepTableWidget = defineComponent({
       clickSuppressor.clear();
       stepsTablePane.removeEventListener('scroll', onPaneScroll);
       stepsTbody.removeEventListener('mouseleave', onTbodyLeave);
+      clearScheduledRailWidthSync();
       if (scrollRafId && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(scrollRafId);
         scrollRafId = 0;

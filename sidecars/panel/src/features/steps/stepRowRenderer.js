@@ -7,10 +7,15 @@ import { buildStepCacheDiagnostic, buildStepTimingDiagnostic, hasStepCacheDiagno
 import { t } from '../../i18n/index.js';
 import { STEP_COLUMN_REGISTRY, isCompactionStepItem } from '../../registries/stepColumnRegistry.js';
 import { formatAgentBadgeText, formatAgentLabel, getAgentBadgeClass } from '../../domain/agentPresentation.js';
+import { buildBranchRailTooltipData, patchBranchRailSvg } from './stepBranchRail.js';
 
 const MAX_ROW_POOL_SIZE = 96;
 
-export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, interactions }) {
+export function createStepRowRenderer({
+  interactiveBadges,
+  onSelectAgentScopes,
+  interactions,
+}) {
   const rowPool = [];
   const activeEnterTimers = new Map();
   const { clearCellHover, clearTimingCellHover, clearRowTimingHovers, buildStepRowDiagnostic, showAnomalyTip, hideAnomalyTip, bindTurnHover, bindTimingHover } = interactions;
@@ -27,7 +32,7 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
 
 
   function patchRows(tbody, windowItems, context) {
-    const { locale, colOrderSig, showAgentBadge, railActive, colKeys, cellCtx, isVirtualized, wantedSet, tableSteps, effectiveScopes, enteringRowKeys } = context;
+    const { locale, colOrderSig, showAgentBadge, railActive, branchRailLayout, colKeys, cellCtx, isVirtualized, wantedSet, tableSteps, effectiveScopes, enteringRowKeys } = context;
     patchKeyedList(tbody, windowItems, {
       keyFn: (item) => item.rowKey,
       sigFn: (item) => {
@@ -54,7 +59,9 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
         const revertedSig = st.isReverted ? 'R' : '';
         const cacheDiagSig = st.cacheDiagnosisSig || '';
         const cacheCurrencySig = cacheDiagSig ? cellCtx.currencySig || '' : '';
-        return `${locale}:${colOrderSig}:${stripeSig}:${badgeSig}:${anomalySig}:${safetySig}:${compactSig}:${revertedSig}:${cacheDiagSig}:${cacheCurrencySig}:${railActive}:${item.hasTurn}:${item.hasUp}:${item.hasDown}:${item.isStart}:${item.isLatest}:${item.prompt}:${parts}`;
+        const bm = item.branchMeta;
+        const branchSig = bm ? `${item.logicalIdx}:${bm.svgSig}:${bm.relationLine || ''}:${item.ownPrompt || ''}:${item.turnIdx || 0}` : '';
+        return `${locale}:${colOrderSig}:${stripeSig}:${badgeSig}:${anomalySig}:${safetySig}:${compactSig}:${revertedSig}:${cacheDiagSig}:${cacheCurrencySig}:${railActive}:${item.hasTurn}:${item.hasUp}:${item.hasDown}:${item.isStart}:${item.isLatest}:${item.prompt}:${branchSig}:${parts}`;
       },
       createRow: (item) => {
         if (item.isSizer) {
@@ -165,8 +172,15 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
           }
           return;
         }
-        const { st, hasTurn, hasUp, hasDown, isStart, isLatest, prompt } = item;
-        patchClasses(tr, { 'is-stripe-even': Boolean(isVirtualized && item.isStripeEven) });
+        const { st, hasTurn, hasUp, hasDown, isStart, isLatest, prompt, branchMeta, branchLaneCount, branchRailWidthPx } = item;
+        const rowSpan = Number(branchMeta?.rowLaneSpan || 0);
+        patchClasses(tr, {
+          'is-stripe-even': Boolean(isVirtualized && item.isStripeEven),
+          'row-lanes-1': rowSpan === 1,
+          'row-lanes-2': rowSpan === 2,
+          'row-lanes-3': rowSpan === 3,
+          'row-lanes-4': rowSpan >= 4,
+        });
         if (refs.colOrderSig !== colOrderSig) {
           if (refs.hoverTd) {
             clearCellHover(refs.hoverTd);
@@ -211,7 +225,7 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
 
         const firstColKey = colKeys[0];
         const firstTd = firstColKey ? refs.cellMap.get(firstColKey)?.td || null : null;
-        const showRowRail = Boolean(hasTurn && firstTd);
+        const showRowRail = Boolean((hasTurn || branchMeta) && firstTd);
         if (showRowRail && !refs.railEl) {
           refs.railEl = h('span', { className: 'turn-rail', 'aria-hidden': 'true' });
         }
@@ -329,10 +343,8 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
         });
         if (hasRowTip) {
           const anchorEl = firstTd || tr;
-          tr.onmouseenter = () => {
-            showAnomalyTip(anchorEl, rowDiagGetter());
-          };
-          tr.onmouseleave = hideAnomalyTip;
+          tr.onmouseenter = () => showAnomalyTip(anchorEl, rowDiagGetter());
+          tr.onmouseleave = () => hideAnomalyTip();
         } else {
           tr.onmouseenter = null;
           tr.onmouseleave = null;
@@ -341,11 +353,25 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
         patchAttr(refs.railEl, 'hidden', !showRowRail);
         if (showRowRail) {
           const marker = isStart ? ' is-origin' : !hasUp && hasDown ? ' is-cap' : '';
-          patchAttr(
-            refs.railEl,
-            'class',
-            `turn-rail${isLatest ? ' is-latest' : ''}${hasUp ? ' has-up' : ''}${hasDown ? ' has-down' : ''}${marker}`
-          );
+          const turnStateCls = `${isLatest ? ' is-latest' : ''}${hasUp ? ' has-up' : ''}${hasDown ? ' has-down' : ''}${marker}`;
+          if (branchMeta) {
+            patchAttr(
+              refs.railEl,
+              'class',
+              `turn-rail is-branch${turnStateCls}`
+            );
+            patchBranchRailSvg(refs.railEl, branchMeta, branchLaneCount || 2);
+          } else {
+            if (refs.railEl.firstChild) {
+              while (refs.railEl.firstChild) refs.railEl.removeChild(refs.railEl.firstChild);
+              if (refs.railEl.dataset) delete refs.railEl.dataset.branchSvgSig;
+            }
+            patchAttr(
+              refs.railEl,
+              'class',
+              `turn-rail${turnStateCls}`
+            );
+          }
         }
 
         const hasTimingTip = hasStepTimingData(st);
@@ -361,18 +387,30 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
             ? cacheDiagGetter
             : null;
 
-        const hoverTd = showRowRail && prompt ? firstTd : null;
+        const branchTipGetter =
+          branchMeta && branchRailLayout
+            ? () =>
+                buildBranchRailTooltipData(branchRailLayout, tableSteps, item.logicalIdx, {
+                  rootPrompt: prompt,
+                  ownPrompt: item.ownPrompt || '',
+                  turnIndex: item.turnIdx || 0,
+                })
+            : null;
+        const hoverTd = showRowRail && (branchTipGetter || prompt) ? firstTd : null;
         if (refs.hoverTd !== hoverTd) clearCellHover(refs.hoverTd);
         refs.hoverTd = hoverTd;
         if (hoverTd) {
           bindTurnHover(hoverTd, {
             badge: refs.agentBadgeEl,
+            railEl: refs.railEl,
+            railHitWidth: branchMeta ? 4 + (branchRailWidthPx || 12) + 1 : 16,
+            tipGetter: branchTipGetter,
             prompt,
             rowAnchorEl: firstTd || tr,
             rowDiagGetter,
             timingDiagGetter: firstCellDiagGetter,
             tr,
-          }, firstColKey === 'step' && !hasRowTip);
+          });
         }
 
         if (!refs.timingHoverTds) refs.timingHoverTds = new Set();
@@ -436,6 +474,10 @@ export function createStepRowRenderer({ interactiveBadges, onSelectAgentScopes, 
             'is-compaction': false,
             'is-anomaly-warn': false,
             'is-anomaly-danger': false,
+            'row-lanes-1': false,
+            'row-lanes-2': false,
+            'row-lanes-3': false,
+            'row-lanes-4': false,
           });
           tr.onmouseenter = null;
           tr.onmouseleave = null;

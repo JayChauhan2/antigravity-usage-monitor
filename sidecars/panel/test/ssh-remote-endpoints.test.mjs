@@ -3954,6 +3954,164 @@ test('fetchTelemetry does not dedupe an expanded full-steps request against an i
   }
 });
 
+test('hydrateOverlayStepsOnOpen restores cached steps synchronously, aborts in-flight slim polls, and rejects late stepsOmitted overwrites', async () => {
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  const requests = [];
+  const mainSteps = [{ stepIndex: 1, createdAtMs: 1000 }, { stepIndex: 2, createdAtMs: 2000 }];
+  const subSteps = [{ stepIndex: 1, agentId: 'sub-1', isSubagent: true, createdAtMs: 1500 }];
+  let mode = 'full';
+  const pendingResolvers = [];
+
+  try {
+    globalThis.window = {
+      location: { protocol: 'http:', origin: 'http://127.0.0.1:41000', pathname: '/' },
+      [WINDOW_BRIDGE_KEY]: {
+        port: 49992,
+        token: 'tok-hydrate',
+        transportMode: 'http',
+        [WINDOW_BRIDGE_ENDPOINT_KEY]: LOCAL_ENDPOINT_ID,
+      },
+    };
+    globalThis.fetch = (url, init) => {
+      const urlStr = String(url);
+      requests.push(urlStr);
+      const isSlim = urlStr.includes('includeSteps=0');
+      const wantsUnchanged = !isSlim && urlStr.includes('stepRevision=rev-7693');
+      const bodyObj = isSlim
+        ? {
+            endpoint: { id: LOCAL_ENDPOINT_ID, isRemote: false, label: '' },
+            stepsOmitted: true,
+            activeConversation: {
+              cascadeId: 'hydrate-cid',
+              hasSubagents: true,
+              stepCount: 2,
+              totalStepsAllAgents: 3,
+              recentSteps: undefined,
+              agents: [
+                { agentId: 'main', isMain: true, stepCount: 2, recentSteps: undefined },
+                { agentId: 'sub-1', isMain: false, stepCount: 1, recentSteps: undefined },
+              ],
+            },
+            conversations: [{ cascadeId: 'hydrate-cid' }],
+            quotas: { pools: [] },
+          }
+        : wantsUnchanged
+          ? {
+              endpoint: { id: LOCAL_ENDPOINT_ID, isRemote: false, label: '' },
+              stepRevision: 'rev-7693',
+              stepsUnchanged: true,
+              activeConversation: {
+                cascadeId: 'hydrate-cid',
+                hasSubagents: true,
+                stepCount: 2,
+                totalStepsAllAgents: 3,
+                recentSteps: undefined,
+                agents: [
+                  { agentId: 'main', isMain: true, stepCount: 2, recentSteps: undefined },
+                  { agentId: 'sub-1', isMain: false, stepCount: 1, recentSteps: undefined },
+                ],
+              },
+              conversations: [{ cascadeId: 'hydrate-cid' }],
+              quotas: { pools: [] },
+            }
+          : {
+              endpoint: { id: LOCAL_ENDPOINT_ID, isRemote: false, label: '' },
+              stepRevision: 'rev-7693',
+              activeConversation: {
+                cascadeId: 'hydrate-cid',
+                hasSubagents: true,
+                stepCount: 2,
+                totalStepsAllAgents: 3,
+                recentSteps: mainSteps,
+                agents: [
+                  { agentId: 'main', isMain: true, stepCount: 2, recentSteps: mainSteps },
+                  { agentId: 'sub-1', isMain: false, stepCount: 1, recentSteps: subSteps },
+                ],
+              },
+              conversations: [{ cascadeId: 'hydrate-cid' }],
+              quotas: { pools: [] },
+            };
+      if (mode === 'hold-slim' && isSlim) {
+        return new Promise((resolve, reject) => {
+          init?.signal?.addEventListener?.('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+          pendingResolvers.push(() =>
+            resolve({
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              json: async () => bodyObj,
+              text: async () => JSON.stringify(bodyObj),
+            })
+          );
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: () => 'application/json' },
+        json: async () => bodyObj,
+        text: async () => JSON.stringify(bodyObj),
+      });
+    };
+
+    const { fetchTelemetry, hydrateOverlayStepsOnOpen, setOverlayStepsDemand, invalidateTelemetryPoll } =
+      await import('../src/store/telemetryActions.js');
+    const { telemetryStore } = await import('../src/store/telemetryState.js');
+
+    invalidateTelemetryPoll();
+    // 1. Open popover fetches full steps and populates conversationViewCache
+    setOverlayStepsDemand(true);
+    await fetchTelemetry({ force: false });
+    assert.equal(telemetryStore.getState().telemetry?.activeConversation?.recentSteps?.length, 2);
+
+    // 2. Popover closes -> background slim poll omits steps
+    setOverlayStepsDemand(false);
+    await fetchTelemetry({ force: false });
+    assert.equal(telemetryStore.getState().telemetry?.stepsOmitted, true);
+    assert.equal(telemetryStore.getState().telemetry?.activeConversation?.recentSteps, undefined);
+
+    // 3. User reopens popover -> hydrateOverlayStepsOnOpen restores full steps synchronously at 0ms
+    //    and sends stepRevision=rev-7693 for lightweight stepsUnchanged validation
+    setOverlayStepsDemand(true);
+    hydrateOverlayStepsOnOpen();
+    const immediateTel = telemetryStore.getState().telemetry;
+    assert.equal(immediateTel?.stepsOmitted, false, 'stepsOmitted must clear synchronously from cache');
+    assert.equal(immediateTel?.activeConversation?.recentSteps?.length, 2, 'Root steps restored synchronously at 0ms');
+    assert.equal(immediateTel?.activeConversation?.agents?.[1]?.recentSteps?.length, 1, 'Subagent steps restored synchronously at 0ms');
+    assert.match(requests[requests.length - 1], /stepRevision=rev-7693/, 'Reopen validation reuses cached stepRevision');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(telemetryStore.getState().telemetry?.activeConversation?.recentSteps?.length, 2, 'stepsUnchanged response keeps hydrated steps');
+
+    // 4. Late in-flight includeSteps=0 poll resolving AFTER popover reopens must never blank out steps
+    mode = 'hold-slim';
+    setOverlayStepsDemand(false);
+    const pLateSlim = fetchTelemetry({ force: false });
+    setOverlayStepsDemand(true);
+    // Simulate late slim response arriving even before hydrateOverlayStepsOnOpen aborted it
+    pendingResolvers.splice(0).forEach((fn) => fn());
+    await pLateSlim;
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(Boolean(telemetryStore.getState().telemetry?.stepsOmitted), false, 'Late slim poll must not commit stepsOmitted while popover is open');
+    assert.equal(telemetryStore.getState().telemetry?.activeConversation?.recentSteps?.length, 2);
+    assert.ok(
+      requests.filter((u) => !u.includes('includeSteps=0')).length >= 3,
+      'Late slim poll while popover is open must immediately trigger a full-steps fetch'
+    );
+
+    setOverlayStepsDemand(false);
+    invalidateTelemetryPoll();
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    globalThis.fetch = prevFetch;
+  }
+});
+
 test('Slim overlay telemetry (includeSteps=0) caps and merges multi-agent sparklineSteps and detects sparkline changes in isEquivalentTelemetry', async () => {
   const h = backendHarness({ userStatus: { email: 'local@example.com' } });
   const ep = h.registerRemoteEndpoint({

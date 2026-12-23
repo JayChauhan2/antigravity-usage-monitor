@@ -752,6 +752,13 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
           let naturalTableW = 0;
           if (tableEl.style) {
             const wasLocked = Boolean(tableEl.classList?.contains?.('is-cols-locked'));
+            const useVirtualBranchMeasure = Boolean(
+              tableEl.classList?.contains?.('has-branch-rail') &&
+                tableEl.classList?.contains?.('is-virtualized')
+            );
+            const railExtraPx = useVirtualBranchMeasure
+              ? Math.max(0, Number(tableEl.dataset?.railExtraPx || 0))
+              : 0;
             const prevW = tableEl.style.width || '';
             const prevMinW = tableEl.style.minWidth || '';
             const theadEl = wasLocked ? tableEl.querySelector?.('thead') : null;
@@ -766,6 +773,10 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
                   if (lockedThs[i]?.style) lockedThs[i].style.width = '';
                 }
               }
+              if (useVirtualBranchMeasure) {
+                // 屏蔽屏外 overscan 多轨行干扰，按单轨自然宽度 + 当前可见视口轨宽增量精确测算弹窗目标宽
+                tableEl.classList.add('is-measuring-cols');
+              }
               tableEl.style.minWidth = '';
               tableEl.style.width = 'max-content';
               const { scaleX: tableScaleX } = getVisualTransformScale(tableEl, popoverEl);
@@ -775,8 +786,11 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
                 Number(tableEl.scrollWidth || 0),
                 Number(tableEl.offsetWidth || 0)
               );
-              naturalTableW = Math.ceil(Math.max(unscaledRectW, layoutTableW));
+              naturalTableW = Math.ceil(Math.max(unscaledRectW, layoutTableW) + railExtraPx);
             } finally {
+              if (useVirtualBranchMeasure) {
+                tableEl.classList.remove('is-measuring-cols');
+              }
               tableEl.style.width = prevW;
               tableEl.style.minWidth = prevMinW;
               if (wasLocked) {

@@ -3,7 +3,11 @@
  */
 
 import { FONT_SCALE_FACTORS, normalizeClientFontScale } from '../../core/appearance.js';
-import { getElementContentWidth, getVisualTransformScale } from '../../core/geometry.js';
+import {
+  findWidthMorphingPopover,
+  getElementContentWidth,
+  getVisualTransformScale,
+} from '../../core/geometry.js';
 import { patchClasses } from '../../core/domPatch.js';
 import { findStepInsertion } from '../../domain/telemetrySelectors.js';
 import { hasStepSafetyReview } from '../../domain/stepDiagnostics.js';
@@ -423,13 +427,100 @@ export function createStepColumnSizer({ tableEl, theadRow, paneEl, getDataset, g
   let lockedColKey = '';
   let lockedPaneWidth = 0;
   let lockedWhileScaled = false;
+  let baseWidths = [];
+  let natWidths = [];
+  let baseTableWidth = 0;
+  let natTableWidth = 0;
+  let appliedRailExtraPx = 0;
+
   function getPaneContentWidth() {
     return getElementContentWidth(paneEl);
   }
 
   function computeColLockKey(ds) {
     if (!ds?.isVirtualized) return '';
-    return `${ds.locale}:${ds.colOrderSig}:${getFontScale()}:${ds.showAgentBadge ? 1 : 0}:${ds.railActive ? 1 : 0}:${ds.sortKey || ''}:${ds.sortDir || ''}:${ds.sizerSpec?.sig || ''}`;
+    return `${ds.locale}:${ds.colOrderSig}:${getFontScale()}:${ds.showAgentBadge ? 1 : 0}:${ds.railActive ? 1 : 0}:${ds.branchRailLayout ? 1 : 0}:${ds.sortKey || ''}:${ds.sortDir || ''}:${ds.sizerSpec?.sig || ''}`;
+  }
+
+  function applyRailExtraToLockedCols() {
+    if (!lockedColKey || baseWidths.length === 0) return;
+    const ths = theadRow.children || [];
+    const colCount = Math.min(ths.length, baseWidths.length);
+    if (colCount === 0) return;
+
+    // 弹窗正处于 150ms 自动拓宽/回缩形变时，保持右侧列精确锁定、仅放开首列 auto 随弹窗左缘逐帧平滑伸缩，消除跳动
+    if (findWidthMorphingPopover(paneEl)) {
+      if (ths[0]?.style) ths[0].style.width = '';
+      for (let i = 1; i < colCount; i++) {
+        if (ths[i]?.style) ths[i].style.width = `${baseWidths[i].toFixed(2)}px`;
+      }
+      if (tableEl.style) tableEl.style.minWidth = '';
+      return;
+    }
+
+    const rawExtra = Math.max(0, appliedRailExtraPx);
+    const outWidths = baseWidths.slice(0, colCount);
+    let effTableW = baseTableWidth;
+
+    if (rawExtra > 0) {
+      const targetTableW = baseTableWidth + rawExtra;
+      if (targetTableW <= lockedPaneWidth + 0.5) {
+        outWidths[0] = baseWidths[0] + rawExtra;
+        effTableW = targetTableW;
+      } else {
+        const overflow = targetTableW - lockedPaneWidth;
+        const col0Surplus =
+          natWidths.length === colCount ? Math.max(0, baseWidths[0] - natWidths[0]) : 0;
+        const absorb0 = Math.min(col0Surplus, overflow);
+        const col0Add = rawExtra - absorb0;
+        outWidths[0] = baseWidths[0] + col0Add;
+        const remOverflow = overflow - absorb0;
+        const fitsPaneWithExtra =
+          natTableWidth > 0 && natTableWidth + rawExtra <= lockedPaneWidth + 0.5;
+        if (remOverflow > 0.01 && fitsPaneWithExtra && natWidths.length === colCount) {
+          let sibSurplus = 0;
+          for (let i = 1; i < colCount; i++) {
+            sibSurplus += Math.max(0, baseWidths[i] - natWidths[i]);
+          }
+          if (sibSurplus > 0.01) {
+            const absorbSib = Math.min(sibSurplus, remOverflow);
+            for (let i = 1; i < colCount; i++) {
+              const s = Math.max(0, baseWidths[i] - natWidths[i]);
+              if (s > 0) {
+                outWidths[i] = baseWidths[i] - (absorbSib * s) / sibSurplus;
+              }
+            }
+            effTableW = baseTableWidth + col0Add - absorbSib;
+          } else {
+            effTableW = baseTableWidth + col0Add;
+          }
+        } else {
+          effTableW = baseTableWidth + col0Add;
+        }
+      }
+    }
+
+    for (let i = 0; i < colCount; i++) {
+      if (ths[i]?.style) {
+        ths[i].style.width = `${outWidths[i].toFixed(2)}px`;
+      }
+    }
+    if (tableEl.style) {
+      tableEl.style.minWidth = effTableW > lockedPaneWidth + 0.5 ? `${Math.ceil(effTableW)}px` : '';
+    }
+  }
+
+  function setRailExtraWidth(extraPx = 0, { deferApply = false } = {}) {
+    const nextExtra = Math.max(0, Number(extraPx || 0));
+    if (tableEl.dataset) {
+      tableEl.dataset.railExtraPx = nextExtra > 0 ? String(nextExtra) : '0';
+    }
+    if (Math.abs(nextExtra - appliedRailExtraPx) < 0.01) return false;
+    appliedRailExtraPx = nextExtra;
+    if (!deferApply) {
+      applyRailExtraToLockedCols();
+    }
+    return true;
   }
 
   function unlockColumnWidths() {
@@ -437,8 +528,12 @@ export function createStepColumnSizer({ tableEl, theadRow, paneEl, getDataset, g
     lockedColKey = '';
     lockedPaneWidth = 0;
     lockedWhileScaled = false;
+    baseWidths = [];
+    natWidths = [];
+    baseTableWidth = 0;
+    natTableWidth = 0;
     if (!wasLocked) return;
-    patchClasses(tableEl, { 'is-cols-locked': false });
+    patchClasses(tableEl, { 'is-cols-locked': false, 'is-measuring-cols': false });
     if (tableEl.style) {
       tableEl.style.minWidth = '';
     }
@@ -448,31 +543,15 @@ export function createStepColumnSizer({ tableEl, theadRow, paneEl, getDataset, g
     }
   }
 
-  function lockColumnWidthsIfNeeded() {
-    if (!getDataset()?.isVirtualized) return;
-    const paneW = getPaneContentWidth();
-    if (paneW <= 0) return;
-    const nextKey = computeColLockKey(getDataset());
-    const { scaleX: preScaleX } = getVisualTransformScale(tableEl);
-    const scaleSettled = lockedWhileScaled && Math.abs(preScaleX - 1) <= 0.001;
-    if (lockedColKey === nextKey && Math.abs(paneW - lockedPaneWidth) < 1 && !scaleSettled) return;
-
-    const ths = theadRow.children || [];
-    const colCount = getDataset().colKeys.length;
-    if (ths.length !== colCount) return;
-
-    // Release fixed layout momentarily if stale so browser resolves natural widths from sizer + header
-    if (tableEl.classList?.contains('is-cols-locked')) {
-      unlockColumnWidths();
-    }
-
-    const { scaleX } = getVisualTransformScale(tableEl);
+  function readMeasuredWidths(ths, colCount, scaleX) {
     const widths = [];
     let sumWidths = 0;
     for (let i = 0; i < colCount; i++) {
       const rawW = Number(ths[i]?.getBoundingClientRect?.()?.width || 0);
       const w = rawW > 0 ? rawW / scaleX : Number(ths[i]?.offsetWidth || 0);
-      if (!Number.isFinite(w) || w <= 0) return;
+      if (!Number.isFinite(w) || w <= 0) {
+        return null;
+      }
       widths.push(w);
       sumWidths += w;
     }
@@ -483,20 +562,76 @@ export function createStepColumnSizer({ tableEl, theadRow, paneEl, getDataset, g
       Number(tableEl.offsetWidth || 0)
     );
     const tableW = Math.max(unscaledTableRectW, layoutTableW, sumWidths);
-    if (!Number.isFinite(tableW) || tableW <= 0) return;
+    if (!Number.isFinite(tableW) || tableW <= 0) return null;
+    return { widths, tableW };
+  }
 
-    for (let i = 0; i < colCount; i++) {
-      if (ths[i]?.style) {
-        ths[i].style.width = `${widths[i].toFixed(2)}px`;
+  function lockColumnWidthsIfNeeded() {
+    const ds = getDataset();
+    if (!ds?.isVirtualized) return;
+    const paneW = getPaneContentWidth();
+    if (paneW <= 0) return;
+    const nextKey = computeColLockKey(ds);
+    const { scaleX: preScaleX } = getVisualTransformScale(tableEl);
+    const scaleSettled = lockedWhileScaled && Math.abs(preScaleX - 1) <= 0.001;
+    const isMorphing = Boolean(findWidthMorphingPopover(paneEl));
+    if (
+      lockedColKey === nextKey &&
+      !scaleSettled &&
+      (Math.abs(paneW - lockedPaneWidth) < 1 || isMorphing)
+    ) {
+      applyRailExtraToLockedCols();
+      return;
+    }
+
+    const ths = theadRow.children || [];
+    const colCount = ds.colKeys.length;
+    if (ths.length !== colCount) return;
+
+    // Release fixed layout momentarily and normalize branch padding to 1-lane baseline so sibling columns never drift
+    if (tableEl.classList?.contains('is-cols-locked')) {
+      unlockColumnWidths();
+    }
+    const useBranchBaseline = Boolean(ds.branchRailLayout);
+    if (!useBranchBaseline) {
+      appliedRailExtraPx = 0;
+      if (tableEl.dataset) tableEl.dataset.railExtraPx = '0';
+    }
+    const reservedExtra = useBranchBaseline ? Math.max(0, appliedRailExtraPx) : 0;
+    const prevTableWidthStyle = tableEl.style?.width || '';
+    if (useBranchBaseline) {
+      patchClasses(tableEl, { 'is-measuring-cols': true });
+    }
+
+    const { scaleX } = getVisualTransformScale(tableEl);
+    let measuredNat = null;
+    let measuredBase = null;
+    try {
+      if (useBranchBaseline && tableEl.style) {
+        // 先读取单轨自然列宽，再扣除已为多轨预留的轨宽增量测算基线列宽，避免非首列被拉宽
+        tableEl.style.width = 'max-content';
+        measuredNat = readMeasuredWidths(ths, colCount, scaleX);
+        const availBaseW = Math.max(1, paneW - reservedExtra);
+        tableEl.style.width = reservedExtra > 0 ? `${availBaseW.toFixed(2)}px` : prevTableWidthStyle;
+      }
+      measuredBase = readMeasuredWidths(ths, colCount, scaleX);
+    } finally {
+      if (useBranchBaseline) {
+        if (tableEl.style) tableEl.style.width = prevTableWidthStyle;
+        patchClasses(tableEl, { 'is-measuring-cols': false });
       }
     }
-    if (tableEl.style) {
-      tableEl.style.minWidth = tableW > paneW + 0.5 ? `${Math.ceil(tableW)}px` : '';
-    }
-    patchClasses(tableEl, { 'is-cols-locked': true });
+    if (!measuredBase) return;
+
+    baseWidths = measuredBase.widths;
+    natWidths = measuredNat ? measuredNat.widths : [];
+    baseTableWidth = measuredBase.tableW;
+    natTableWidth = measuredNat ? measuredNat.tableW : 0;
     lockedColKey = nextKey;
     lockedPaneWidth = paneW;
     lockedWhileScaled = Math.abs(scaleX - 1) > 0.001;
+    applyRailExtraToLockedCols();
+    patchClasses(tableEl, { 'is-cols-locked': true });
   }
 
   function readUiFontScale(fallbackScaleKey = '') {
@@ -512,9 +647,18 @@ export function createStepColumnSizer({ tableEl, theadRow, paneEl, getDataset, g
     if (!lockedColKey || lockedColKey !== computeColLockKey(ds)) return true;
     const scaleSettled = lockedWhileScaled && Math.abs(getVisualTransformScale(tableEl).scaleX - 1) <= 0.001;
     if (scaleSettled) return true;
+    if (findWidthMorphingPopover(paneEl)) return false;
     const paneW = getPaneContentWidth();
     return paneW > 0 && Math.abs(paneW - lockedPaneWidth) >= 1;
   }
 
-  return { getPaneContentWidth, lockColumnWidthsIfNeeded, unlockColumnWidths, readUiFontScale, needsLock };
+  return {
+    getPaneContentWidth,
+    lockColumnWidthsIfNeeded,
+    unlockColumnWidths,
+    setRailExtraWidth,
+    applyRailExtraToLockedCols,
+    readUiFontScale,
+    needsLock,
+  };
 }

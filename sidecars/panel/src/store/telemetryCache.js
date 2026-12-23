@@ -63,7 +63,9 @@ export function recordConversationViewToCache(payload) {
   let stepCount = Array.isArray(active?.recentSteps) ? active.recentSteps.length : 0;
   if (Array.isArray(active?.agents)) {
     for (const ag of active.agents) {
-      if (Array.isArray(ag?.recentSteps)) stepCount += ag.recentSteps.length;
+      if (Array.isArray(ag?.recentSteps) && ag.recentSteps !== active.recentSteps) {
+        stepCount += ag.recentSteps.length;
+      }
     }
   }
   const entry = {

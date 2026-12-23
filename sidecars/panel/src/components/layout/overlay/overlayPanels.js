@@ -22,7 +22,11 @@ import {
   normalizePluginUpdateMode as normalizeClientUpdateMode,
 } from '../../../../shared/settings-normalization.mjs';
 import { resolveOverlayCtxInspectorAgentId } from '../../../domain/telemetrySelectors.js';
-import { fetchTelemetry, setOverlayStepsDemand } from '../../../store/telemetryActions.js';
+import {
+  fetchTelemetry,
+  hydrateOverlayStepsOnOpen,
+  setOverlayStepsDemand,
+} from '../../../store/telemetryActions.js';
 import { telemetryStore } from '../../../store/telemetryState.js';
 import { lockDeepDeveloperMode, uiStore } from '../../../store/uiStore.js';
 import {
@@ -872,13 +876,7 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
     setOverlayStepsDemand(popoverOpen);
     if (popoverOpen) {
       ensureAppMounted();
-      const curTel = telemetryStore.getState().telemetry;
-      if (
-        curTel?.stepsOmitted ||
-        (curTel?.activeConversation && !Array.isArray(curTel.activeConversation.recentSteps))
-      ) {
-        void fetchTelemetry({ force: false });
-      }
+      hydrateOverlayStepsOnOpen();
     }
     if (zoneManager?.syncPopoverOpenState) {
       zoneManager.syncPopoverOpenState(popoverOpen);

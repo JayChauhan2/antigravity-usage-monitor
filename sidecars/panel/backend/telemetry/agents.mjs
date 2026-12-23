@@ -11,6 +11,8 @@ import {
   findTrajectoryCacheEntry,
   readTrajectoryModelFacts,
 } from './steps.mjs';
+import { attachMultiAgentRailRelations } from '../metrics/model-steps.mjs';
+import { readSwarmBoardForCascade } from '../scanner/local-sources.mjs';
 import { extractLiveActivity, parseSwarmWorkerRole } from '../metrics/activity.mjs';
 import { mergeCacheMissSummaries } from '../metrics/cache-attribution.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -470,8 +472,14 @@ export function buildActiveConversationAssembly({
     for (const key of agent.fallbackModelKeys) combinedFallbackKeys.add(key);
   }
 
+  const hasSwarmSubs = subagentSummaries.some((s) => Boolean(s?.isSwarmWorker));
+  const swarmBoard =
+    hasSwarmSubs && epKey === LOCAL_ENDPOINT_ID && activeCascadeId
+      ? readSwarmBoardForCascade(activeCascadeId)
+      : null;
   const assemblyMetaSig = JSON.stringify([
     activeCascadeId || '',
+    swarmBoard?.sig || '',
     activeConvSummary?.title || '',
     activeConvSummary?.swarmTitle || '',
     activeConvSummary?.status || 'IDLE',
@@ -676,7 +684,19 @@ export function buildActiveConversationAssembly({
 
     familyTurns = assignFamilyTurns(mainStepsForFamily, allCombinedEnrichedSteps,
       sameScope ? cachedAssembly.familyTurns : null);
-    const mapped = step => familyTurns.get(step) || step;
+    const railMapped = attachMultiAgentRailRelations({
+      activeCascadeId,
+      mainStepsForFamily: mainStepsForFamily.map((step) => familyTurns.get(step) || step),
+      subagentSummaries,
+      subAgentTelemetries,
+      allCombinedEnrichedSteps,
+      swarmBoard,
+      immutable: true,
+    });
+    const mapped = (step) => {
+      const turned = familyTurns.get(step) || step;
+      return railMapped?.get(turned) || turned;
+    };
     mainRecentSteps = mainRecentSteps.map(mapped);
     for (const agent of subAgentTelemetries) agent.recentSteps = agent.recentSteps.map(mapped);
     const combinedSpeed = summarizeSpeed(allCombinedRawSteps);

@@ -903,6 +903,7 @@ export function projectDisplayStep(st) {
     streamBufferedHint, anomaly, anomalySig,
     safetyReview, safetyReviewSig,
     cacheDiagnosis, cacheDiagnosisSig,
+    railEvent, railIncoming, parentAgentId, railSig,
     contextTokens, inputTokens, cacheReadTokens,
     outputTokens, thinkingTokens, responseTokens, cacheHitPct, costUsd, inCostUsd,
     cacheCostUsd, outCostUsd, agentId, agentCascadeId, agentKind, agentOrdinal,
@@ -923,6 +924,10 @@ export function projectDisplayStep(st) {
     ...(anomaly ? { anomaly, anomalySig } : {}),
     ...(safetyReview ? { safetyReview, safetyReviewSig } : {}),
     ...(cacheDiagnosis ? { cacheDiagnosis, cacheDiagnosisSig } : {}),
+    ...(railEvent ? { railEvent } : {}),
+    ...(railIncoming ? { railIncoming } : {}),
+    ...(parentAgentId ? { parentAgentId } : {}),
+    ...(railSig ? { railSig } : {}),
     contextTokens, inputTokens, cacheReadTokens,
     outputTokens, thinkingTokens, responseTokens, cacheHitPct, costUsd, inCostUsd,
     cacheCostUsd, outCostUsd, agentId, agentCascadeId, agentKind, agentOrdinal,
@@ -985,7 +990,11 @@ export function areExactDisplayStepsEqual(before, after) {
     before.rootTurnHasMedia === after.rootTurnHasMedia && before.rootTurnMediaOnly === after.rootTurnMediaOnly &&
     sameOptionalDisplayPayload(before.anomaly, before.anomalySig, after.anomaly, after.anomalySig) &&
     sameOptionalDisplayPayload(before.safetyReview, before.safetyReviewSig, after.safetyReview, after.safetyReviewSig) &&
-    sameOptionalDisplayPayload(before.cacheDiagnosis, before.cacheDiagnosisSig, after.cacheDiagnosis, after.cacheDiagnosisSig)
+    sameOptionalDisplayPayload(before.cacheDiagnosis, before.cacheDiagnosisSig, after.cacheDiagnosis, after.cacheDiagnosisSig) &&
+    String(before.parentAgentId || '') === String(after.parentAgentId || '') &&
+    String(before.railSig || '') === String(after.railSig || '') &&
+    sameOptionalDisplayPayload(before.railEvent, before.railSig, after.railEvent, after.railSig) &&
+    sameOptionalDisplayPayload(before.railIncoming, before.railSig, after.railIncoming, after.railSig)
   );
 }
 

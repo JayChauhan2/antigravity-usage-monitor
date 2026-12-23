@@ -729,6 +729,7 @@ export const jsOrder = [
   'src/features/steps/stepColumnSizing.js',
   'src/features/steps/stepVirtualWindow.js',
   'src/features/steps/stepTableInteractions.js',
+  'src/features/steps/stepBranchRail.js',
   'src/features/steps/stepRowRenderer.js',
   'src/components/widgets/StepTableWidget.js',
   'src/registries/consumptionRegistry.js',

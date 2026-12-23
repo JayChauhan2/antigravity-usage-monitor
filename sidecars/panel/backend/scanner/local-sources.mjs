@@ -200,9 +200,14 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export const stepTitleProbeMemo = new Map();
 export const MAX_STEP_TITLE_PROBE_MEMO = 2048;
 export const swarmManifestMemo = new Map();
+export const swarmBoardMemo = new Map();
 export let lastKnownLocalLiveCascadeIds = null;
 
-function findSwarmMembersPath(normId, brainCascadeIdsByDir) {
+const MAX_SWARM_BOARD_READ_BYTES = 512 * 1024;
+const MAX_SWARM_BOARD_ENTRIES = 240;
+const SWARM_MENTION_RE = /(?:^|[\s([{"'`:：，。])@([a-z0-9][a-z0-9_-]{0,23})\b/gi;
+
+function findSwarmFilePath(normId, fileName, brainCascadeIdsByDir) {
   const dirs = Array.isArray(BRAIN_DIRS) && BRAIN_DIRS.length > 0 ? BRAIN_DIRS : [BRAIN_DIR];
   let bestPath = '';
   let bestMtime = -1;
@@ -211,7 +216,7 @@ function findSwarmMembersPath(normId, brainCascadeIdsByDir) {
     // 根目录不可读时仍尝试直接读取，只有确认缺失时才跳过。
     const knownIds = brainCascadeIdsByDir?.get(dir);
     if (knownIds === null || (knownIds && !knownIds.has(normId))) continue;
-    const candidate = join(dir, normId, '.system_generated', 'swarm', 'members.json');
+    const candidate = join(dir, normId, '.system_generated', 'swarm', fileName);
     if (!existsSync(candidate)) continue;
     if (dirs.length === 1) return candidate;
     try {
@@ -225,6 +230,135 @@ function findSwarmMembersPath(normId, brainCascadeIdsByDir) {
     }
   }
   return bestPath;
+}
+
+function findSwarmMembersPath(normId, brainCascadeIdsByDir) {
+  return findSwarmFilePath(normId, 'members.json', brainCascadeIdsByDir);
+}
+
+function parseSwarmBoardTimeMs(rawTime) {
+  const clean = String(rawTime || '').trim();
+  if (!clean) return 0;
+  const isoLike = clean.includes('T') ? clean : clean.replace(' ', 'T');
+  const ms = Date.parse(isoLike);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function extractSwarmBoardMentions(text, senderHandle) {
+  const raw = String(text || '');
+  if (!raw || !raw.includes('@')) return [];
+  const seen = new Set();
+  const out = [];
+  SWARM_MENTION_RE.lastIndex = 0;
+  let match;
+  while ((match = SWARM_MENTION_RE.exec(raw)) !== null) {
+    const handle = String(match[1] || '').trim().toLowerCase();
+    if (!handle || handle === senderHandle || handle === 'all' || seen.has(handle)) continue;
+    seen.add(handle);
+    out.push(handle);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+function formatSwarmBoardSnippet(rawText) {
+  const clean = String(rawText || '')
+    .replace(/^(?:\s*@[a-z0-9][a-z0-9_-]{0,23}\s*)+/i, '')
+    .replace(/[`#*_>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > 180 ? `${clean.slice(0, 179)}…` : clean;
+}
+
+/**
+ * 按会话 ID 读取本地 `brain/<cascadeId>/.system_generated/swarm/board.jsonl` 蜂群留言板摘要
+ * （有界尾部读取 + `mtimeMs + size` 缓存），供调用明细分支导轨还原工蜂间的 `#seq` / `@mention` 关系。
+ *
+ * @param {string} cascadeId
+ * @param {Map<string, Set<string> | null>} [brainCascadeIdsByDir]
+ * @returns {{ sig: string, entries: Array<{ seq: number, agent: string, targets: string[], timeMs: number, kind: string, channel: string, snippet: string }> } | null}
+ */
+export function readSwarmBoardForCascade(cascadeId, brainCascadeIdsByDir) {
+  if (!cascadeId) return null;
+  const normId = String(cascadeId).trim().toLowerCase();
+  if (!UUID_RE.test(normId)) return null;
+  const boardPath = findSwarmFilePath(normId, 'board.jsonl', brainCascadeIdsByDir);
+  if (!boardPath) {
+    swarmBoardMemo.delete(normId);
+    return null;
+  }
+  try {
+    const st = statSync(boardPath);
+    const mtimeMs = Number(st?.mtimeMs || 0);
+    const size = Number(st?.size || 0);
+    if (size <= 0) {
+      swarmBoardMemo.delete(normId);
+      return null;
+    }
+    const cached = swarmBoardMemo.get(normId);
+    if (
+      cached &&
+      cached.path === boardPath &&
+      cached.mtimeMs === mtimeMs &&
+      cached.size === size
+    ) {
+      return cached.board;
+    }
+    let raw = '';
+    if (size <= MAX_SWARM_BOARD_READ_BYTES) {
+      raw = readFileSync(boardPath, 'utf8');
+    } else {
+      const fd = openSync(boardPath, 'r');
+      try {
+        const buf = Buffer.allocUnsafe(MAX_SWARM_BOARD_READ_BYTES);
+        const bytesRead = readSync(fd, buf, 0, MAX_SWARM_BOARD_READ_BYTES, size - MAX_SWARM_BOARD_READ_BYTES);
+        const slice = buf.subarray(0, bytesRead).toString('utf8');
+        const nl = slice.indexOf('\n');
+        raw = nl >= 0 ? slice.slice(nl + 1) : '';
+      } finally {
+        closeSync(fd);
+      }
+    }
+    const lines = raw.split(/\r?\n/).filter(Boolean);
+    const tailLines = lines.length > MAX_SWARM_BOARD_ENTRIES
+      ? lines.slice(lines.length - MAX_SWARM_BOARD_ENTRIES)
+      : lines;
+    const entries = [];
+    for (const line of tailLines) {
+      let item;
+      try {
+        item = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!item || typeof item !== 'object') continue;
+      const agent = String(item.agent || '').replace(/^@+/, '').trim().toLowerCase();
+      if (!agent) continue;
+      const seq = Number(item.seq || 0);
+      const text = String(item.text || '');
+      const kind = String(item.kind || '').trim().toLowerCase();
+      const rawTargets = extractSwarmBoardMentions(text, agent);
+      const targets = kind === 'brief' && rawTargets.length > 1 ? rawTargets.slice(0, 1) : rawTargets;
+      entries.push({
+        seq: Number.isFinite(seq) && seq > 0 ? Math.floor(seq) : 0,
+        agent,
+        targets,
+        timeMs: parseSwarmBoardTimeMs(item.time),
+        kind,
+        channel: String(item.channel || '').replace(/^#+/, '').trim().toLowerCase(),
+        snippet: formatSwarmBoardSnippet(text),
+      });
+    }
+    const board = entries.length > 0 ? { sig: `${mtimeMs}:${size}`, entries } : null;
+    if (swarmBoardMemo.size >= MAX_TRANSCRIPT_MEMO_ENTRIES && !swarmBoardMemo.has(normId)) {
+      const oldestKey = swarmBoardMemo.keys().next().value;
+      if (oldestKey !== undefined) swarmBoardMemo.delete(oldestKey);
+    }
+    swarmBoardMemo.set(normId, { path: boardPath, mtimeMs, size, board });
+    return board;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -896,4 +1030,5 @@ export function prepareScannerSourceSnapshot({
 export function clearScannerLiveCascadeIds() {
   lastKnownLocalLiveCascadeIds = null;
   missingHubSummaryProbeMemo.clear();
+  swarmBoardMemo.clear();
 }

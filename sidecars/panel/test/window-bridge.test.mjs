@@ -2379,9 +2379,10 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.equal(mockSettings.showStepTurnRail, true, 'Turn rail switch updates showStepTurnRail to true');
     assert.equal(previewStepTable.classList.contains('has-turn-rail'), true, 'Preview step table activates turn rail immediately');
     const previewFirstTd = previewStepTable.children[1].children[0].children[0];
-    previewFirstTd.onmouseenter?.({ target: previewFirstTd });
+    const previewFirstRail = previewFirstTd.querySelector('.turn-rail');
+    previewFirstTd.onmouseenter?.({ target: previewFirstRail });
     const previewTurnTip = sec3.querySelector('.turn-prompt-tip');
-    assert.equal(previewTurnTip.hasAttribute('hidden'), false, 'Hovering first cell in preview reveals turn prompt tooltip');
+    assert.equal(previewTurnTip.hasAttribute('hidden'), false, 'Hovering turn rail in preview reveals turn prompt tooltip');
     assert.ok(previewTurnTip.textContent.includes('并发刷新令牌'), 'Preview turn tooltip displays realistic engineering prompt');
     previewFirstTd.onmouseleave?.();
 
@@ -2998,8 +2999,10 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
 
     const turnPromptTipEl = stepsPane.querySelector('.turn-prompt-tip');
     assert.equal(turnPromptTipEl.hasAttribute('hidden'), true, 'Prompt preview tooltip hidden initially');
-    stepRows[0].children[0].onmouseenter({ target: stepRows[0].children[0] });
-    assert.equal(turnPromptTipEl.hasAttribute('hidden'), false, 'Hovering first cell opens turn prompt preview');
+    stepRows[0].children[0].onmouseenter({ target: stepRows[0].children[0].children[stepRows[0].children[0].children.length - 1] });
+    assert.equal(turnPromptTipEl.hasAttribute('hidden'), true, 'Hovering step text does not open turn prompt preview');
+    stepRows[0].children[0].onmouseenter({ target: row0Rail });
+    assert.equal(turnPromptTipEl.hasAttribute('hidden'), false, 'Hovering turn rail opens turn prompt preview');
     assert.equal(turnPromptTipEl.textContent, '请优化调用明细与轮次导轨');
     stepRows[0].children[0].onmouseleave();
     assert.equal(turnPromptTipEl.hasAttribute('hidden'), true, 'Leaving cell hides turn prompt preview');

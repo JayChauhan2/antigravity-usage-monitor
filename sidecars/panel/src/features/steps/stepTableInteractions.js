@@ -12,7 +12,13 @@ export function createStepTableInteractions({ getBoundsEl }) {
     role: 'tooltip',
     hidden: true,
   });
-  const hideTurnTip = () => patchAttr(turnTipEl, 'hidden', true);
+  let activeTurnTipAnchor = null;
+  let activeTurnTipKey = '';
+  const hideTurnTip = () => {
+    activeTurnTipAnchor = null;
+    activeTurnTipKey = '';
+    patchAttr(turnTipEl, 'hidden', true);
+  };
 
   const anomalyTipTitleEl = h('div', { className: 'step-anomaly-tip-title' });
   const anomalyTipSubEl = h('div', { className: 'step-anomaly-tip-sub text-mono', hidden: true });
@@ -55,30 +61,140 @@ export function createStepTableInteractions({ getBoundsEl }) {
     if (!(panelRect.width > 0 && panelRect.height > 0)) return;
     const tipH = tipEl.offsetHeight || 56;
     const tipW = tipEl.offsetWidth || 220;
-    const placeAbove =
-      panelRect.bottom - anchorRect.bottom < tipH + 10 &&
-      anchorRect.top - panelRect.top > tipH + 6;
-    const topPx = placeAbove
-      ? Math.max(4, Math.round(anchorRect.top - panelRect.top - tipH - 5))
+    const spaceBelow = panelRect.bottom - anchorRect.bottom;
+    const spaceAbove = anchorRect.top - panelRect.top;
+    const placeAbove = spaceBelow < tipH + 10 && spaceAbove > spaceBelow;
+    const rawTopPx = placeAbove
+      ? Math.round(anchorRect.top - panelRect.top - tipH - 5)
       : Math.round(anchorRect.bottom - panelRect.top + 5);
+    const maxTop = Math.max(4, Math.round(panelRect.height - tipH - 6));
+    const topPx = Math.min(maxTop, Math.max(4, rawTopPx));
+    const offsetParentEl = tipEl.offsetParent || boundsEl;
+    const offsetRect =
+      offsetParentEl && typeof offsetParentEl.getBoundingClientRect === 'function'
+        ? offsetParentEl.getBoundingClientRect()
+        : panelRect;
     const maxLeft = Math.max(6, Math.round(panelRect.width - tipW - 8));
     const leftPx = Math.min(
       maxLeft,
       Math.max(6, Math.round(anchorRect.left - panelRect.left))
     );
-    tipEl.style.top = `${topPx}px`;
-    tipEl.style.left = `${leftPx}px`;
+    tipEl.style.top = `${Math.round(panelRect.top + topPx - offsetRect.top)}px`;
+    tipEl.style.left = `${Math.round(panelRect.left + leftPx - offsetRect.left)}px`;
   }
 
-  function showTurnTip(anchorCell, promptText) {
-    const text = String(promptText || '').trim();
-    if (!anchorCell || !text) {
+  function renderBranchCardTip(card) {
+    while (turnTipEl.firstChild) {
+      turnTipEl.removeChild(turnTipEl.firstChild);
+    }
+    const laneCls = `rail-lane-${Number(card.colorSlot || 0)}`;
+    const headLeftParts = [
+      h('span', { className: `rail-tip-dot ${laneCls}`, 'aria-hidden': 'true' }),
+      h('span', { className: 'rail-tip-name', text: card.agentLabel || '' }),
+    ];
+    if (card.inlineOrigin) {
+      headLeftParts.push(h('span', { className: 'rail-tip-origin', text: card.inlineOrigin }));
+    }
+    const headRightParts = [];
+    if (card.metaTag) {
+      headRightParts.push(h('span', { className: 'rail-tip-meta text-mono', text: card.metaTag }));
+    }
+    if (card.stepLabel) {
+      headRightParts.push(h('span', { className: 'rail-tip-step text-mono', text: card.stepLabel }));
+    }
+    turnTipEl.appendChild(
+      h('div', { className: 'rail-tip-head' }, [
+        h('span', { className: 'rail-tip-agent' }, headLeftParts),
+        ...(headRightParts.length > 0
+          ? [h('span', { className: 'rail-tip-head-right' }, headRightParts)]
+          : []),
+      ])
+    );
+
+    if (card.relationText) {
+      turnTipEl.appendChild(h('div', { className: 'rail-tip-rel', text: card.relationText }));
+    }
+
+    if (card.contentText) {
+      turnTipEl.appendChild(h('div', { className: 'rail-tip-content', text: card.contentText }));
+    }
+
+    if (card.secondaryText) {
+      turnTipEl.appendChild(h('div', { className: 'rail-tip-context-text', text: card.secondaryText }));
+    }
+
+    if (Array.isArray(card.activeLanes) && card.activeLanes.length >= 2) {
+      turnTipEl.appendChild(
+        h(
+          'div',
+          { className: 'rail-tip-lanes' },
+          card.activeLanes.map((item) =>
+            h('span', { className: `rail-tip-lane-item${item.isSelf ? ' is-self' : ''}` }, [
+              h('span', {
+                className: `rail-tip-dot rail-lane-${Number(item.colorSlot || 0)}`,
+                'aria-hidden': 'true',
+              }),
+              h('span', { text: item.badge || item.label || '' }),
+            ])
+          )
+        )
+      );
+    }
+  }
+
+  function showTurnTip(anchorCell, tipInput) {
+    if (!anchorCell || !tipInput) {
       hideTurnTip();
       return;
     }
+    const resolved = typeof tipInput === 'function' ? tipInput() : tipInput;
+    if (!resolved) {
+      hideTurnTip();
+      return;
+    }
+    if (typeof resolved === 'object' && resolved.isBranchCard) {
+      const nextKey = String(resolved.key || '');
+      if (
+        activeTurnTipAnchor === anchorCell &&
+        activeTurnTipKey === nextKey &&
+        !turnTipEl.hasAttribute('hidden')
+      ) {
+        return;
+      }
+      hideAnomalyTip();
+      patchClasses(turnTipEl, { 'is-branch-card': true });
+      renderBranchCardTip(resolved);
+      patchAttr(turnTipEl, 'hidden', false);
+      activeTurnTipAnchor = anchorCell;
+      activeTurnTipKey = nextKey;
+      positionFloatingTip(turnTipEl, anchorCell);
+      return;
+    }
+
+    const text = String(resolved || '').trim();
+    if (!text) {
+      hideTurnTip();
+      return;
+    }
+    const textKey = `text:${text}`;
+    if (
+      activeTurnTipAnchor === anchorCell &&
+      activeTurnTipKey === textKey &&
+      !turnTipEl.hasAttribute('hidden')
+    ) {
+      return;
+    }
     hideAnomalyTip();
+    if (turnTipEl.classList?.contains?.('is-branch-card')) {
+      while (turnTipEl.firstChild) {
+        turnTipEl.removeChild(turnTipEl.firstChild);
+      }
+      patchClasses(turnTipEl, { 'is-branch-card': false });
+    }
     patchText(turnTipEl, text);
     patchAttr(turnTipEl, 'hidden', false);
+    activeTurnTipAnchor = anchorCell;
+    activeTurnTipKey = textKey;
     positionFloatingTip(turnTipEl, anchorCell);
   }
 
@@ -151,15 +267,23 @@ export function createStepTableInteractions({ getBoundsEl }) {
 
   const hoverRows = new WeakMap();
   const timingHoverRows = new WeakMap();
-  function enterStepCell(event) {
-    const { badge, prompt } = hoverRows.get(this);
-    if (event?.target === badge) hideTurnTip();
-    else showTurnTip(this, prompt);
-  }
 
-  function moveInStepCell(event) {
-    const { badge } = hoverRows.get(this);
-    if (event?.target === badge) hideTurnTip();
+  function isEventOverTurnRail(cell, entry, event) {
+    if (!cell || !entry) return false;
+    const target = event?.target;
+    if (entry.railEl && target && (target === entry.railEl || entry.railEl.contains?.(target))) {
+      return true;
+    }
+    if (target && target !== cell) {
+      return false;
+    }
+    const rect = cell.getBoundingClientRect?.();
+    const hitW = Number(entry.railHitWidth) > 0 ? Number(entry.railHitWidth) : 16;
+    if (rect && Number.isFinite(rect.left) && typeof event?.clientX === 'number') {
+      const relX = event.clientX - rect.left;
+      return relX >= 0 && relX <= hitW;
+    }
+    return false;
   }
 
   function buildStepRowDiagnostic(
@@ -220,11 +344,11 @@ export function createStepTableInteractions({ getBoundsEl }) {
   }
 
   function moveAlongTurnRail(event) {
-    const { badge, prompt, rowDiagGetter, timingDiagGetter } = hoverRows.get(this);
-    const rect = this.getBoundingClientRect?.();
-    const relX = rect ? (event?.clientX ?? 0) - rect.left : 0;
-    if (event?.target !== badge && relX <= 18) {
-      showTurnTip(this, prompt);
+    const entry = hoverRows.get(this);
+    if (!entry) return;
+    const { tipGetter, prompt, rowDiagGetter, timingDiagGetter } = entry;
+    if (isEventOverTurnRail(this, entry, event)) {
+      showTurnTip(this, tipGetter || prompt);
     } else {
       hideTurnTip();
       const diag = timingDiagGetter?.() || rowDiagGetter?.();
@@ -291,10 +415,10 @@ export function createStepTableInteractions({ getBoundsEl }) {
   }
 
 
-  function bindTurnHover(cell, entry, wholeCell) {
+  function bindTurnHover(cell, entry) {
     hoverRows.set(cell, entry);
-    cell.onmouseenter = wholeCell ? enterStepCell : null;
-    cell.onmousemove = wholeCell ? moveInStepCell : moveAlongTurnRail;
+    cell.onmouseenter = moveAlongTurnRail;
+    cell.onmousemove = moveAlongTurnRail;
     cell.onmouseleave = leaveStepCell;
   }
   function bindTimingHover(cell, entry) {

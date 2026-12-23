@@ -908,3 +908,289 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
   }
   return inferCompactionStepModels(result);
 }
+
+function getStepAnchorMs(st, anchor = 'start') {
+  const startMs = Number(st?.createdAtMs || 0);
+  if (!(startMs > 0)) return 0;
+  if (anchor === 'end') {
+    const durSec = Number(st?.totalDurationSec ?? st?.streamDurationSec ?? 0);
+    if (Number.isFinite(durSec) && durSec > 0 && durSec < 3600) {
+      return startMs + Math.round(durSec * 1000);
+    }
+  }
+  return startMs;
+}
+
+function pickClosestStepForTs(steps, targetMs, { preferBefore = true, anchor = 'start', maxBeforeMs = 120_000, maxAfterMs = 20_000 } = {}) {
+  if (!Array.isArray(steps) || steps.length === 0 || !(targetMs > 0)) return null;
+  let bestBefore = null;
+  let bestBeforeGap = Infinity;
+  let bestAfter = null;
+  let bestAfterGap = Infinity;
+  for (let i = 0; i < steps.length; i += 1) {
+    const st = steps[i];
+    const ts = getStepAnchorMs(st, anchor);
+    if (!(ts > 0)) continue;
+    if (ts <= targetMs) {
+      const gap = targetMs - ts;
+      if (gap <= maxBeforeMs && gap <= bestBeforeGap) { bestBefore = st; bestBeforeGap = gap; }
+    } else {
+      const gap = ts - targetMs;
+      if (gap <= maxAfterMs && gap < bestAfterGap) { bestAfter = st; bestAfterGap = gap; }
+    }
+  }
+  return preferBefore ? (bestBefore || bestAfter) : (bestAfter || bestBefore);
+}
+
+const MAX_RAIL_EVENT_REFS = 24;
+
+function insertOrderedRailRef(list, ref) {
+  if (!ref?.id || list.length >= MAX_RAIL_EVENT_REFS || list.some((x) => x.id === ref.id)) return;
+  list.push(ref);
+  if (list.length > 1) {
+    list.sort((a, b) => (Number(a.order) || 9999) - (Number(b.order) || 9999));
+  }
+}
+
+function attachRailEventToStep(step, { kind, target = null, from = null, seq = 0, summary = '' }) {
+  if (!step || !kind) return;
+  if (!step.railEvent) {
+    step.railEvent = { kind, targets: [], froms: [], seqs: [], summary: '' };
+  } else if (
+    (step.railEvent.kind === 'receive' && (kind === 'spawn' || kind === 'message' || kind === 'return')) ||
+    (step.railEvent.kind === 'broadcast' && kind !== 'broadcast')
+  ) {
+    step.railEvent.kind = kind;
+  }
+  insertOrderedRailRef(step.railEvent.targets, target);
+  insertOrderedRailRef(step.railEvent.froms, from);
+  const seqNum = Number(seq || 0);
+  if (Number.isInteger(seqNum) && seqNum > 0 && !step.railEvent.seqs.includes(seqNum)) {
+    step.railEvent.seqs.push(seqNum);
+  }
+  if (summary && !step.railEvent.summary) step.railEvent.summary = summary;
+}
+
+/**
+ * 为多代理汇总时间线补齐跨代理通信边（`railEvent` / `railIncoming` / `parentAgentId` / `railSig`）：
+ * - 蜂群优先对齐本地 `board.jsonl` 的 `#seq` / `@mention` 真实留言记录；
+ * - 常规子代理、旁路提问和远端缺失 `board.jsonl` 的蜂群工蜂按父子归属和轮次时间窗自动还原派发、追问和回传关系。
+ */
+export function attachMultiAgentRailRelations({
+  activeCascadeId = '',
+  mainStepsForFamily = [],
+  subagentSummaries = [],
+  subAgentTelemetries = [],
+  allCombinedEnrichedSteps = [],
+  swarmBoard = null,
+  immutable = false,
+}) {
+  if (!Array.isArray(allCombinedEnrichedSteps) || allCombinedEnrichedSteps.length === 0) return null;
+  let origSteps = null;
+  if (immutable) {
+    origSteps = allCombinedEnrichedSteps.slice();
+    const clonesByOrig = new Map();
+    for (let i = 0; i < allCombinedEnrichedSteps.length; i += 1) {
+      const orig = allCombinedEnrichedSteps[i];
+      if (!orig || orig.isReverted) continue;
+      const copy = { ...orig };
+      delete copy.railEvent;
+      delete copy.railIncoming;
+      delete copy.parentAgentId;
+      delete copy.railSig;
+      clonesByOrig.set(orig, copy);
+      allCombinedEnrichedSteps[i] = copy;
+    }
+    mainStepsForFamily = mainStepsForFamily.map((st) => clonesByOrig.get(st) || st);
+  }
+  const rootCidLower = String(activeCascadeId || '').trim().toLowerCase();
+  const stepsByAgent = new Map();
+  for (const st of allCombinedEnrichedSteps) {
+    if (!st || st.isReverted) continue;
+    const aid = st.agentId || 'main';
+    let arr = stepsByAgent.get(aid);
+    if (!arr) { arr = []; stepsByAgent.set(aid, arr); }
+    arr.push(st);
+  }
+
+  const agentMetaById = new Map();
+  const agentIdByLower = new Map();
+  const agentIdByHandle = new Map([['coordinator', 'main']]);
+  const mainRef = { id: 'main', order: 0, badge: '主', label: '主代理', handle: 'coordinator', isSide: false, isSwarm: false, parentId: '' };
+  agentMetaById.set('main', mainRef);
+  if (rootCidLower) agentIdByLower.set(rootCidLower, 'main');
+
+  const subMetas = [];
+  for (let i = 0; i < subAgentTelemetries.length; i += 1) {
+    const subTel = subAgentTelemetries[i];
+    const subSum = subagentSummaries[i] || {};
+    const id = String(subTel?.agentId || subSum?.cascadeId || '').trim();
+    if (!id) continue;
+    const idLower = id.toLowerCase();
+    const rawHandle = String(subTel?.customRole || subSum?.swarmMemberName || '').replace(/^@+/, '').trim().toLowerCase();
+    const meta = {
+      id,
+      idLower,
+      order: Number(subTel?.agentOrdinal || subTel?.agentIndex || i + 1),
+      badge: String(subTel?.badgeText || ''),
+      label: String(subTel?.agentLabel || subTel?.shortLabel || id.slice(0, 8)),
+      handle: rawHandle,
+      isSide: Boolean(subTel?.isSideQuestion || subSum?.isSideQuestion),
+      isSwarm: subTel?.agentKind === 'swarm_worker' || Boolean(subSum?.isSwarmWorker),
+      isRunning: Boolean(subTel?.isRunning),
+      rawParentLower: String(subSum?.parentConversationId || '').trim().toLowerCase(),
+      createdTimeMs: Number(subSum?.createdTimeMs || 0),
+      parentId: 'main',
+    };
+    agentMetaById.set(id, meta);
+    agentIdByLower.set(idLower, id);
+    if (meta.isSwarm && rawHandle && !agentIdByHandle.has(rawHandle)) agentIdByHandle.set(rawHandle, id);
+    subMetas.push(meta);
+  }
+  for (const meta of subMetas) {
+    const resolvedParent = meta.rawParentLower ? agentIdByLower.get(meta.rawParentLower) : '';
+    meta.parentId = resolvedParent && resolvedParent !== meta.id ? resolvedParent : 'main';
+    for (const st of stepsByAgent.get(meta.id) || []) st.parentAgentId = meta.parentId;
+  }
+
+  const toRef = (id) => {
+    const m = agentMetaById.get(id);
+    return m ? { id: m.id, order: m.order || 0, badge: m.badge, label: m.label, ...(m.handle ? { handle: m.handle } : {}) } : null;
+  };
+
+  // 1. 蜂群真实留言板（board.jsonl）精确对齐 #seq / @mention
+  const swarmLinkedSubIds = new Set();
+  const swarmReturnedSubIds = new Set();
+  for (const post of Array.isArray(swarmBoard?.entries) ? swarmBoard.entries : []) {
+    const senderId = agentIdByHandle.get(post.agent);
+    if (!senderId) continue;
+    const targetIds = [];
+    for (const handle of post.targets || []) {
+      const tid = agentIdByHandle.get(handle);
+      if (tid && tid !== senderId && !targetIds.includes(tid)) targetIds.push(tid);
+    }
+    const senderStep = pickClosestStepForTs(stepsByAgent.get(senderId), post.timeMs, { preferBefore: true, anchor: 'end', maxBeforeMs: 120_000, maxAfterMs: 15_000 });
+    if (senderStep) {
+      let kind = 'broadcast';
+      if (post.kind === 'brief' && targetIds.length > 0) {
+        kind = 'spawn';
+        for (const tid of targetIds) swarmLinkedSubIds.add(tid);
+      } else if (targetIds.length === 1 && targetIds[0] === 'main' && senderId !== 'main') {
+        kind = 'return';
+        swarmReturnedSubIds.add(senderId);
+      } else if (targetIds.length > 0) {
+        kind = 'message';
+      }
+      if (targetIds.length > 0) {
+        for (const tid of targetIds) attachRailEventToStep(senderStep, { kind, target: toRef(tid), seq: post.seq, summary: post.snippet });
+      } else {
+        attachRailEventToStep(senderStep, { kind: 'broadcast', seq: post.seq, summary: post.snippet });
+      }
+    }
+    for (const tid of targetIds) {
+      const targetSteps = stepsByAgent.get(tid);
+      if (!targetSteps?.length) continue;
+      let recvStep = post.seq > 0
+        ? targetSteps.find((st) => st.isTurnStart && new RegExp(`#${post.seq}\\b`).test(String(st.turnPromptClean || st.turnPrompt || ''))) || null
+        : null;
+      if (!recvStep && post.timeMs > 0) {
+        recvStep = pickClosestStepForTs(targetSteps, post.timeMs - 1500, { preferBefore: false, maxBeforeMs: 0, maxAfterMs: 180_000 });
+      }
+      if (!recvStep) continue;
+      if (tid === 'main' && senderId !== 'main') {
+        attachRailEventToStep(recvStep, { kind: 'receive', from: toRef(senderId), seq: post.seq, summary: post.snippet });
+      } else if (!recvStep.railIncoming) {
+        const sRef = toRef(senderId);
+        if (sRef) recvStep.railIncoming = { fromId: sRef.id, fromBadge: sRef.badge, fromLabel: sRef.label, ...(post.seq > 0 ? { seq: post.seq } : {}) };
+      }
+    }
+  }
+
+  // 2. 常规子代理、旁路提问和无本地 board.jsonl 的远端蜂群工蜂
+  for (const meta of subMetas) {
+    const subSteps = stepsByAgent.get(meta.id);
+    if (!subSteps?.length) continue;
+    const parentSteps = stepsByAgent.get(meta.parentId) || stepsByAgent.get('main') || mainStepsForFamily;
+    const parentRef = toRef(meta.parentId) || mainRef;
+    const selfRef = toRef(meta.id);
+
+    if (meta.isSide) {
+      attachRailEventToStep(subSteps[0], { kind: 'side', from: parentRef, summary: String(subSteps[0].turnPromptClean || subSteps[0].turnPrompt || '').slice(0, 160) });
+      continue;
+    }
+
+    const firstStep = subSteps[0];
+    let spawnParentStep = null;
+    if (!swarmLinkedSubIds.has(meta.id)) {
+      const spawnAnchorMs = Number(firstStep.createdAtMs || meta.createdTimeMs || 0);
+      spawnParentStep = pickClosestStepForTs(parentSteps, spawnAnchorMs + 1500, { preferBefore: true, anchor: 'end', maxBeforeMs: 300_000, maxAfterMs: 0 });
+      if (spawnParentStep && selfRef) {
+        attachRailEventToStep(spawnParentStep, { kind: 'spawn', target: selfRef, summary: String(firstStep.turnPromptClean || firstStep.turnPrompt || '').slice(0, 160) });
+        if (!firstStep.railIncoming) firstStep.railIncoming = { fromId: parentRef.id, fromBadge: parentRef.badge, fromLabel: parentRef.label };
+      }
+
+      for (let i = 1; i < subSteps.length; i += 1) {
+        const st = subSteps[i];
+        if (!st.isTurnStart || !(Number(st.turnIndex) > 1)) continue;
+        const prevTs = Number(subSteps[i - 1]?.createdAtMs || 0);
+        const currTs = Number(st.createdAtMs || 0);
+        if (!(currTs > 0)) continue;
+        const msgParentStep = pickClosestStepForTs(parentSteps, currTs + 1500, {
+          preferBefore: true,
+          anchor: 'end',
+          maxBeforeMs: prevTs > 0 ? Math.max(2_000, currTs - prevTs + 1500) : 180_000,
+          maxAfterMs: 0,
+        });
+        if (msgParentStep && msgParentStep !== spawnParentStep && selfRef) {
+          attachRailEventToStep(msgParentStep, { kind: 'message', target: selfRef, summary: String(st.turnPromptClean || st.turnPrompt || '').slice(0, 160) });
+          if (!st.railIncoming) st.railIncoming = { fromId: parentRef.id, fromBadge: parentRef.badge, fromLabel: parentRef.label };
+        }
+      }
+    }
+
+    const lastStep = subSteps[subSteps.length - 1];
+    const lastTs = Number(lastStep?.createdAtMs || 0);
+    if (lastTs > 0 && !meta.isRunning && !swarmReturnedSubIds.has(meta.id) && !lastStep.railEvent) {
+      const subRootTurn = Number(lastStep.rootTurnIndex || 0);
+      const sameTurnParents = subRootTurn > 0
+        ? parentSteps.filter((p) => Number(p?.rootTurnIndex ?? p?.turnIndex ?? 0) === subRootTurn)
+        : parentSteps;
+      let returnParentStep = pickClosestStepForTs(sameTurnParents, lastTs - 500, {
+        preferBefore: false, anchor: 'start', maxBeforeMs: 0, maxAfterMs: 300_000,
+      });
+      if (!returnParentStep && subRootTurn > 0) {
+        const cand = pickClosestStepForTs(parentSteps, lastTs - 500, {
+          preferBefore: false, anchor: 'start', maxBeforeMs: 0, maxAfterMs: 30_000,
+        });
+        if (cand && !cand.isTurnStart) returnParentStep = cand;
+      }
+      if (returnParentStep && returnParentStep !== spawnParentStep && selfRef) {
+        attachRailEventToStep(lastStep, { kind: 'return', target: parentRef });
+        attachRailEventToStep(returnParentStep, { kind: 'receive', from: selfRef });
+      }
+    }
+  }
+
+  for (const st of allCombinedEnrichedSteps) {
+    if (!st.railEvent && !st.railIncoming) continue;
+    const ev = st.railEvent;
+    const inc = st.railIncoming;
+    const evPart = ev ? `${ev.kind}:${(ev.targets || []).map((t) => t.id).join(',')}:${(ev.froms || []).map((f) => f.id).join(',')}:${(ev.seqs || []).join(',')}` : '';
+    const incPart = inc ? `${inc.fromId || ''}:${inc.seq || 0}` : '';
+    st.railSig = `${evPart}|${incPart}`;
+  }
+  if (!origSteps) return null;
+  const replaced = new Map();
+  for (let i = 0; i < allCombinedEnrichedSteps.length; i += 1) {
+    const orig = origSteps[i];
+    const copy = allCombinedEnrichedSteps[i];
+    if (!orig || copy === orig) continue;
+    if (!copy.railEvent && !copy.railIncoming && !copy.parentAgentId && !copy.railSig &&
+        !orig.railEvent && !orig.railIncoming && !orig.parentAgentId && !orig.railSig) {
+      allCombinedEnrichedSteps[i] = orig;
+    } else {
+      replaced.set(orig, copy);
+    }
+  }
+  return replaced;
+}

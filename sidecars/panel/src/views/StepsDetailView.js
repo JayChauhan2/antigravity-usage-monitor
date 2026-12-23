@@ -75,6 +75,7 @@ export const StepsDetailView = defineComponent({
     let stepQuickChip = '';
     let currentTableSteps = [];
     let currentAllConvSteps = [];
+    let currentRenderedCascadeId = '';
     let currentDisplaySettings = {};
     let sortKey = '';
     let sortDir = '';
@@ -166,6 +167,7 @@ export const StepsDetailView = defineComponent({
     const stepTableWidget = StepTableWidget({
       onSelectAgentScopes: applyAgentScopesSelection,
       onVirtualHeightChange: () => stepsScroll?.refresh(),
+      onLayoutChange,
       onSortChange: (nextKey, nextDir) => {
         sortKey = nextKey || '';
         sortDir = nextDir || '';
@@ -484,6 +486,9 @@ export const StepsDetailView = defineComponent({
         stepQuickChip = '';
         sortKey = '';
         sortDir = '';
+        currentTableSteps = [];
+        currentAllConvSteps = [];
+        currentRenderedCascadeId = '';
         turnsList.resetExpanded();
       }
 
@@ -602,6 +607,21 @@ export const StepsDetailView = defineComponent({
       patchAttr(stepsScroll.el, 'hidden', !isStepsMode);
       patchAttr(turnsScroll.el, 'hidden', !isTurnsMode);
       patchAttr(modelsScroll.el, 'hidden', !showModels);
+      const expectedStepCount = Math.max(
+        0,
+        Number(activeModelSource?.stepCount ?? slice.activeConversation?.totalStepsAllAgents ?? 0)
+      );
+      if (
+        slice.stepsOmitted &&
+        !showModels &&
+        steps.length === 0 &&
+        expectedStepCount > 0 &&
+        currentRenderedCascadeId === currentCid &&
+        currentTableSteps.length > 0
+      ) {
+        // 忽略收起态残余的 stepsOmitted 精简帧，避免已渲染的步骤明细被误清空成 0 行
+        return;
+      }
 
       const availableModelKeys = new Set();
       const modelColorByGroup = new Map();
@@ -825,13 +845,17 @@ export const StepsDetailView = defineComponent({
         patchText(anomalyFilterLabelEl, `${baseLabel}${kindSuffix}`);
       }
 
+      const effectiveDisplayTotal =
+        slice.stepsOmitted && steps.length === 0 && expectedStepCount > 0
+          ? expectedStepCount
+          : steps.length;
       const stepsTabLabel =
         tableSteps.length !== steps.length
           ? t('steps.tabStepsFiltered', {
               filtered: tableSteps.length,
-              total: steps.length,
+              total: effectiveDisplayTotal,
             })
-          : t('steps.tabSteps', { count: steps.length });
+          : t('steps.tabSteps', { count: effectiveDisplayTotal });
 
       subTabSwitch.setProps({
         ariaLabel: t('steps.title'),
@@ -848,6 +872,9 @@ export const StepsDetailView = defineComponent({
         : slice.recentSteps || [];
       currentTableSteps = tableSteps;
       currentAllConvSteps = allConversationSteps;
+      if (tableSteps.length > 0) {
+        currentRenderedCascadeId = currentCid;
+      }
       currentDisplaySettings = displaySettings;
       const currencyOpts = {
         displayCurrency: slice.displayCurrency,
@@ -959,6 +986,7 @@ export const StepsDetailView = defineComponent({
         activeConversation: st.telemetry?.activeConversation,
         cascadeId: st.telemetry?.activeConversation?.cascadeId,
         recentSteps: st.telemetry?.activeConversation?.recentSteps,
+        stepsOmitted: Boolean(st.telemetry?.stepsOmitted),
         sessionModelBreakdown: st.telemetry?.activeConversation?.modelBreakdown,
         modelDisplayMode: normalizeModelDisplayMode(
           st.telemetry?.settings?.modelDisplayMode,

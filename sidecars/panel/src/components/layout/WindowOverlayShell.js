@@ -51,7 +51,7 @@ import {
   formatPromptCacheCountdown,
 } from '../../../shared/telemetry-display-rules.mjs';
 
-import { fetchTelemetry, selectConversation, setOverlayStepsDemand, startAsyncTelemetryLoop } from '../../store/telemetryActions.js';
+import { fetchTelemetry, hydrateOverlayStepsOnOpen, selectConversation, setOverlayStepsDemand, startAsyncTelemetryLoop } from '../../store/telemetryActions.js';
 import { skipPromptCacheAutoCompactCycle } from '../../store/settingsActions.js';
 import { getDefaultCtxInspectorAgentId, resolveOverlayCtxInspectorAgentId, resolveScopedConversation } from '../../domain/telemetrySelectors.js';
 import { telemetryStore } from '../../store/telemetryState.js';
@@ -1284,6 +1284,10 @@ export function mountWindowOverlay() {
         return;
       }
       if (!document.hidden && !disposed) {
+        if (panels.popoverOpen) {
+          setOverlayStepsDemand(true);
+          hydrateOverlayStepsOnOpen();
+        }
         uiStore.setState({ monitorVisible: panels.popoverOpen });
         renderCapsuleTelemetry();
         syncHostRouteIfChanged();
