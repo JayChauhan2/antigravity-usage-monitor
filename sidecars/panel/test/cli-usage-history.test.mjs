@@ -469,6 +469,28 @@ test('statusline buildMergedCliCapsuleContext uses quotas.meta.fetchedAtMs for q
   assert.equal(boolOnly.quotas, null);
 });
 
+test('calendar ranges include today and start at local midnight exactly N - 1 dates ago', () => {
+  const nowMs = new Date(2026, 2, 10, 12).getTime();
+  for (const days of [7, 14, 30]) {
+    const range = days + 'd';
+    const start = new Date(2026, 2, 10 - (days - 1)).getTime();
+    const steps = [start - 1, start, nowMs, nowMs + 1].map((createdAtMs, stepIndex) =>
+      makeStep({ createdAtMs, stepIndex, inputTokens: 10 ** stepIndex, cacheReadTokens: 0, outputTokens: 0, thinkingTokens: 0, responseTokens: 0 })
+    );
+    const report = buildCliUsageReport({
+      nowMs,
+      range,
+      entries: [{ cascadeId: '11111111-1111-4111-8111-111111111111', appSource: 'cli', steps }],
+    });
+    assert.equal(report.windows.selected.totalTokens, 110, range);
+    if (days === 14) {
+      assert.equal(report.daily14.reduce((sum, day) => sum + day.totalTokens, 0), 110);
+    } else {
+      assert.equal(report.windows[range].totalTokens, 110, range);
+    }
+  }
+});
+
 test('cli-usage-report & render: true all-model shares, archived accounting vs hidden history, subagent grouping, failed-attempt filtering, multi-currency and 9 locales', () => {
   const nowMs = Date.parse('2026-11-27T12:00:00');
   const rootCid = '11111111-1111-4111-8111-111111111111';

@@ -442,7 +442,7 @@ test('trendSeries buckets hourly for <=72h windows (today/24h) and daily for >72
 
   const p7d = await h.buildTelemetryPayloadInternal('c1', false, { range: '7d' });
   const trend7d = p7d.consumption.trendSeries;
-  assert.ok(trend7d.length >= 7 && trend7d.length <= 8);
+  assert.equal(trend7d.length, 7);
   assert.equal(trend7d[0].granularity, 'day');
   assert.match(trend7d[0].fullLabel, /\d+月\d+日 \(周[日一二三四五六]\)/);
   assert.equal(trend7d.reduce((sum, b) => sum + b.tokens, 0), 900);

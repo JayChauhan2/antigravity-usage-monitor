@@ -200,26 +200,17 @@ export function resolveTimeWindow(
       };
     }
     case '7d':
-      return {
-        key: '7d',
-        label: '近 7 天',
-        startMs: getStartOfLocalOffsetDaysMs(nowMs, 7),
-        endMs: nowMs,
-      };
     case '14d':
+    case '30d': {
+      // 今天计作第一个自然日，按本地日历回退以跨越夏令时切换。
+      const days = Number.parseInt(rangeKey, 10);
       return {
-        key: '14d',
-        label: '近 14 天',
-        startMs: getStartOfLocalOffsetDaysMs(nowMs, 14),
+        key: rangeKey,
+        label: `近 ${days} 天`,
+        startMs: getStartOfLocalOffsetDaysMs(nowMs, days - 1),
         endMs: nowMs,
       };
-    case '30d':
-      return {
-        key: '30d',
-        label: '近 30 天',
-        startMs: getStartOfLocalOffsetDaysMs(nowMs, 30),
-        endMs: nowMs,
-      };
+    }
     case 'custom': {
       const s = Number(customStartMs) > 0 ? Number(customStartMs) : 0;
       const e = Number(customEndMs) > 0 ? Number(customEndMs) : nowMs;
