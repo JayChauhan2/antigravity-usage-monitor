@@ -273,6 +273,7 @@ test('StepTableWidget renders SVG multi-lane branch rail, hover tips, debounced 
   assert.ok(layout.rows[4].connectors.some((c) => c.type === 'fork'), 'Spawn row must draw fork curve');
   assert.ok(layout.rows[0].connectors.some((c) => c.type === 'merge'), 'Receive row must draw merge curve');
   assert.equal(layout.rows[2].relationLine, '', 'Ordinary child step must not attach relation line');
+  assert.equal(layout.rows[2].nodeKind, 'cap', 'Unmerged child branch top step must use terminus cap');
   assert.match(layout.rows[4].relationLine, /派发 → 子代理 #1 · 子代理 #2/);
 
   table.refs.renderStepTable(multiSteps, 'conv-multi', DEFAULT_STEP_COLUMN_KEYS, 'zh-CN', {
@@ -384,12 +385,14 @@ test('StepTableWidget renders SVG multi-lane branch rail, hover tips, debounced 
   // Turn 2: connected internally (row 1 -> row 2), broken above row 1 and below row 2
   assert.equal(hasLane0(crossLayout.rows[1].upEntries), false, 'Turn 2 top must not connect up to Turn 3');
   assert.equal(hasLane0(crossLayout.rows[1].downEntries), true, 'Turn 2 top connects down within Turn 2');
+  assert.equal(crossLayout.rows[1].nodeKind, 'cap', 'Turn 2 top must render terminus cap');
   assert.equal(hasLane0(crossLayout.rows[2].upEntries), true, 'Turn 2 start connects up within Turn 2');
   assert.equal(hasLane0(crossLayout.rows[2].downEntries), false, 'Turn 2 start must not connect down to Turn 1');
   assert.equal(crossLayout.rows[2].nodeKind, 'origin');
   // Turn 1: broken above row 3, continuous behind sub1 (row 4), ends cleanly at row 5
   assert.equal(hasLane0(crossLayout.rows[3].upEntries), false, 'Turn 1 top must not connect up to Turn 2');
   assert.equal(hasLane0(crossLayout.rows[3].downEntries), true, 'Turn 1 top connects down within Turn 1');
+  assert.equal(crossLayout.rows[3].nodeKind, 'comm', 'Turn 1 top receiving sub1 merge must keep comm node');
   assert.equal(hasLane0(crossLayout.rows[4].upEntries), true, 'Lane 0 passes behind same-turn subagent');
   assert.equal(hasLane0(crossLayout.rows[4].downEntries), true, 'Lane 0 passes behind same-turn subagent');
   assert.equal(hasLane0(crossLayout.rows[5].upEntries), true, 'Turn 1 start connects up within Turn 1');

@@ -364,9 +364,9 @@
 }
 
 .turn-rail.is-cap::after {
-  width: 3.5px;
-  height: 3.5px;
-  background: var(--rail-line);
+  width: 7px;
+  height: 2px;
+  background: var(--rail-dot);
 }
 
 .turn-rail.is-origin::after {
@@ -486,8 +486,8 @@
 }
 
 .rail-node-dot {
-  width: 5.5px;
-  height: 5.5px;
+  width: 4.5px;
+  height: 4.5px;
   border-radius: var(--radius-pill);
   background: var(--rail-c, var(--accent-primary));
   box-shadow: 0 0 0 1.25px var(--surface-panel);
@@ -520,9 +520,10 @@
 }
 
 .rail-node-dot.is-cap {
-  width: 4.5px;
-  height: 4.5px;
-  opacity: 0.8;
+  width: 7px;
+  height: 2.5px;
+  border-radius: var(--radius-pill);
+  background: var(--rail-c, var(--accent-primary));
   box-shadow: none;
 }
 
