@@ -171,6 +171,31 @@ test('Issue #213: resolveModelInfo upgrades legacy element display when dynamicM
   assert.equal(normalizeCyclePoolFilter('Gemini 4 Argon'), 'Argon');
 });
 
+test('Issue #213: Helium IDs without display labels merge across versions and retain their tiers and costs', () => {
+  for (const tier of ['', '-max', '-xhigh', '-high', '-medium', '-low', '-tiered', '-preview']) {
+    const legacy = resolveModelInfo('gemini-4-helium' + tier);
+    const current = resolveModelInfo('gemini-helium' + tier);
+    assert.equal(legacy.label, current.label.replace('Gemini ', 'Gemini 4 '));
+    assert.equal(getCanonicalModelGroupKey(legacy.baseLabel), 'Gemini Helium');
+    assert.equal(legacy.pricing.input, current.pricing.input);
+  }
+
+  const nowMs = Date.parse('2026-12-21T12:00:00Z');
+  const steps = ['gemini-4-helium-high', 'gemini-helium-high'].map((modelKey, stepIndex) => ({
+    modelKey, stepIndex, createdAtMs: nowMs - 2000 + stepIndex * 1000,
+    inputTokens: 1_000_000, outputTokens: 100_000, isComplete: true,
+  }));
+  const { models } = buildCliUsageReport({
+    nowMs,
+    entries: [{ cascadeId: '11111111-1111-4111-8111-111111111111', appSource: 'cli', steps }],
+  });
+  assert.equal(models.length, 1);
+  assert.equal(models[0].label, 'Gemini Helium');
+  assert.equal(models[0].calls, 2);
+  assert.equal(models[0].totalTokens, 2_200_000);
+  assert.equal(models[0].costUsd, 4.5);
+});
+
 test('Issue #213: calculation, trend, congestion, full telemetry, CLI usage report, and frontend stepChartMath merge legacy and unversioned Gemini element steps into one model', async () => {
   const nowMs = Date.now();
   // Anchor inside a 15-minute trend slot so t1/t2/t3 never straddle a bucket boundary at :10/:25/:40/:55

@@ -444,11 +444,13 @@ export function formatGenericModelSlug(slug = '') {
     return `Gemini ${ver} ${tier}${lite}${tierSuffix}`;
   }
   const codenameMatch = s.match(
-    /^gemini-(argon|carbon|neon|hydrogen|helium|helix)(?:-(max|xhigh|high|medium|low|extra-low|tiered|preview))?$/i
+    /^gemini-(argon|carbon|neon|hydrogen|(?:4-)?helium|helix)(?:-(max|xhigh|high|medium|low|extra-low|tiered|preview))?$/i
   );
   if (codenameMatch) {
-    const codename =
-      codenameMatch[1].charAt(0).toUpperCase() + codenameMatch[1].slice(1).toLowerCase();
+    const codename = codenameMatch[1]
+      .split('-')
+      .map((part) => part[0].toUpperCase() + part.slice(1).toLowerCase())
+      .join(' ');
     const suffixKey = codenameMatch[2] ? codenameMatch[2].toLowerCase() : '';
     const tierSuffix =
       suffixKey === 'max'
