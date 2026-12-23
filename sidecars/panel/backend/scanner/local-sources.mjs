@@ -28,9 +28,42 @@ const CONV_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const TRANSCRIPT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const brainDirListingMemo = new Map();
+export const convDirListingMemo = new Map();
+export const annDirListingMemo = new Map();
 export const knownExistingTranscriptPaths = new Set();
 export const localConversationFileSnapshot = createLocalConversationFileSnapshot();
 const localSummaryIndexes = new WeakMap();
+const DIR_LISTING_SETTLE_MS = 1000;
+
+export function clearLocalDirListingMemos() {
+  brainDirListingMemo.clear();
+  convDirListingMemo.clear();
+  annDirListingMemo.clear();
+}
+
+function readSettledDirEntries(dir, memo, nowScanMs, parseEntry, buildExtra = null) {
+  const dirSt = statSync(dir, { throwIfNoEntry: false });
+  if (!dirSt || (typeof dirSt.isDirectory === 'function' && !dirSt.isDirectory())) {
+    memo.delete(dir);
+    return null;
+  }
+  const mtimeMs = Number(dirSt.mtimeMs || 0);
+  const ctimeMs = Number(dirSt.ctimeMs || 0);
+  const size = Number(dirSt.size || 0);
+  const isSettled = mtimeMs > 0 && nowScanMs - mtimeMs > DIR_LISTING_SETTLE_MS;
+  let cached = isSettled ? memo.get(dir) : null;
+  if (!cached || cached.mtimeMs !== mtimeMs || cached.ctimeMs !== ctimeMs || cached.size !== size) {
+    memo.delete(dir);
+    const items = [];
+    for (const rawName of readdirSync(dir)) {
+      const parsed = parseEntry(String(rawName || ''));
+      if (parsed) items.push(parsed);
+    }
+    cached = { mtimeMs, ctimeMs, size, items, ...(buildExtra ? buildExtra(items) : null) };
+    if (isSettled) memo.set(dir, cached);
+  }
+  return cached;
+}
 
 /**
  * 联合扫描本地多端（Desktop / CLI / IDE）的 `conversations` 与 `brain/<id>/.system_generated/logs/transcript.jsonl`，
@@ -43,23 +76,30 @@ export function scanLocalConversationFiles() {
   const readableDirs = new Set();
   const readableConversationDirs = new Set();
   let complete = true;
+  const nowScanMs = Date.now();
   const convDirs =
     Array.isArray(CONVERSATION_DIRS) && CONVERSATION_DIRS.length > 0
       ? CONVERSATION_DIRS
       : [CONVERSATIONS_DIR];
   for (const dir of convDirs) {
-    if (!dir || !existsSync(dir)) continue;
+    if (!dir) continue;
     try {
-      const names = readdirSync(dir);
+      const cachedConv = readSettledDirEntries(dir, convDirListingMemo, nowScanMs, (name) => {
+        const m = name.match(CONV_FILE_RE);
+        return m ? [m[1].toLowerCase(), join(dir, name)] : null;
+      });
+      if (!cachedConv) continue;
+      const { items } = cachedConv;
       readableDirs.add(dir);
       readableConversationDirs.add(dir);
-      for (const rawName of names) {
-        const name = String(rawName || '');
-        const m = name.match(CONV_FILE_RE);
-        if (!m) continue;
-        const cascadeId = m[1].toLowerCase();
-        if (!map.has(cascadeId)) map.set(cascadeId, []);
-        map.get(cascadeId).push(join(dir, name));
+      for (let i = 0; i < items.length; i++) {
+        const [cascadeId, fullPath] = items[i];
+        let list = map.get(cascadeId);
+        if (!list) {
+          list = [];
+          map.set(cascadeId, list);
+        }
+        list.push(fullPath);
       }
     } catch (err) {
       if (err?.code !== 'ENOENT') {
@@ -74,36 +114,28 @@ export function scanLocalConversationFiles() {
   for (const dir of brainDirs) {
     if (!dir) continue;
     try {
-      const dirSt = statSync(dir, { throwIfNoEntry: false });
-      if (!dirSt) {
-        brainCascadeIdsByDir.set(dir, null);
-        brainDirListingMemo.delete(dir);
-        continue;
-      }
-      const dirMtimeMs = dirSt.mtimeMs || 0;
-      let cachedListing = dirMtimeMs > 0 ? brainDirListingMemo.get(dir) : null;
-      if (!cachedListing || cachedListing.mtimeMs !== dirMtimeMs) {
-        const uuidItems = [];
-        const cascadeIds = new Set();
-        for (const rawName of readdirSync(dir)) {
-          const name = String(rawName || '').trim();
+      const cachedListing = readSettledDirEntries(
+        dir,
+        brainDirListingMemo,
+        nowScanMs,
+        (rawName) => {
+          const name = rawName.trim();
           const cascadeId = name.toLowerCase();
-          if (!TRANSCRIPT_UUID_RE.test(cascadeId)) continue;
-          uuidItems.push({ name, cascadeId });
-          cascadeIds.add(cascadeId);
-        }
-        cachedListing = { mtimeMs: dirMtimeMs, uuidItems, cascadeIds };
-        if (dirMtimeMs > 0) {
-          brainDirListingMemo.set(dir, cachedListing);
-        }
+          return TRANSCRIPT_UUID_RE.test(cascadeId) ? { name, cascadeId } : null;
+        },
+        (items) => ({ cascadeIds: new Set(items.map((x) => x.cascadeId)) })
+      );
+      if (!cachedListing) {
+        brainCascadeIdsByDir.set(dir, null);
+        continue;
       }
       brainCascadeIdsByDir.set(dir, cachedListing.cascadeIds);
       readableDirs.add(dir);
-      for (const { name, cascadeId } of cachedListing.uuidItems) {
+      for (const { name, cascadeId } of cachedListing.items) {
         const transcriptPath = join(dir, name, '.system_generated', 'logs', 'transcript.jsonl');
         if (!knownExistingTranscriptPaths.has(transcriptPath)) {
           if (!existsSync(transcriptPath)) continue;
-          if (dirMtimeMs > 0) {
+          if (cachedListing.mtimeMs > 0) {
             knownExistingTranscriptPaths.add(transcriptPath);
           }
         }
@@ -120,16 +152,19 @@ export function scanLocalConversationFiles() {
   const annotationDirs = Array.isArray(ANNOTATION_DIRS) ? ANNOTATION_DIRS : [];
   if (annotationDirs.length > 0 && map.size > 0) {
     for (const annDir of annotationDirs) {
-      if (!annDir || !existsSync(annDir)) continue;
+      if (!annDir) continue;
       try {
-        for (const rawName of readdirSync(annDir)) {
-          const name = String(rawName || '');
-          if (!name.toLowerCase().endsWith('.pbtxt')) continue;
-          const cascadeId = name.slice(0, -6).toLowerCase();
+        const cachedAnn = readSettledDirEntries(annDir, annDirListingMemo, nowScanMs, (name) =>
+          name.toLowerCase().endsWith('.pbtxt')
+            ? [name.slice(0, -6).toLowerCase(), join(annDir, name)]
+            : null
+        );
+        if (!cachedAnn) continue;
+        const { items } = cachedAnn;
+        for (let i = 0; i < items.length; i++) {
+          const [cascadeId, fullPath] = items[i];
           const fileList = map.get(cascadeId);
-          if (fileList) {
-            fileList.push(join(annDir, name));
-          }
+          if (fileList) fileList.push(fullPath);
         }
       } catch {
         // 忽略注释目录读取异常

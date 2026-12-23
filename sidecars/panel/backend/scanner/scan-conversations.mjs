@@ -44,7 +44,7 @@ import {
   sqliteReconciledInputSigMap,
 } from './incremental-activity.mjs';
 import {
-  brainDirListingMemo,
+  clearLocalDirListingMemos,
   clearScannerLiveCascadeIds,
   computeFallbackDiskInfo,
   discoverLocalConversationFiles,
@@ -121,7 +121,7 @@ export function collectAuthoritativeLiveCascadeIds(endpoint = null) {
   localSummaryMemo.sig = '';
   localSummaryMemo.byRootsKey.clear();
   localSummaryMemo.byDbPath.clear();
-  brainDirListingMemo.clear();
+  clearLocalDirListingMemos();
   knownExistingTranscriptPaths.clear();
   const diskConvMap = discoverLocalConversationFiles();
   const localSnap = readLocalSummarySnapshot();
@@ -192,7 +192,7 @@ export function clearScannerRuntimeMemos(endpointId = null, { totalHint = 0, arm
   remoteIncrementalCursorMap.clear();
   activeTasksMemo.clear();
   swarmManifestMemo.clear();
-  brainDirListingMemo.clear();
+  clearLocalDirListingMemos();
   knownExistingTranscriptPaths.clear();
   localConversationFileSnapshot.clear();
   clearScannerLiveCascadeIds();
