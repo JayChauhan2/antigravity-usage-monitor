@@ -2,6 +2,22 @@
 
 All notable changes to **Antigravity Usage & Speed Monitor** are documented in this file.
 
+## [1.6.6] - 2026-12
+
+### Added
+- **Independent Standard VS Code Integration Toggle (#212 / @Souma-Sumire, #215)**: Added a dedicated **Standard VS Code Integration** toggle under **Control Center → Other → Runtime Settings** so users can disable standard VS Code `argv.json` management and capsule injection without affecting Antigravity Desktop / IDE or Remote-SSH telemetry, automatically rolling back managed entries and detaching overlays on disable, and clarified runtime setting descriptions across all 10 locales.
+
+### Changed & Optimized
+- **Incremental Frozen Historical Usage Aggregation & Lower Memory Footprint (#209 / @treerobin06)**: Introduced zero-strong-reference cold history freezing, O(1) window boundary tracking (eliminating 3-minute cache thrashing on clamped/compaction steps), and settled directory listing caching for significantly faster range switching, conversation switching, and steady-state polling on large histories.
+- **Telemetry Delta Transport, Storage Hydration, FTS5 Search & Frontend Render Speedup (#206)**: Added `displayDelta=1&listPatches=1` negotiation with exact single-interval step/list patches and multi-range history cache isolation, `WeakRef` active conversation tail checkpoints, ordered batch SQLite ledger hydration, selective Protobuf decoding, bounded FTS5 backfill with cache-clear cancellation, frontend table/chart/overlay memoization, and lossless 10-locale dictionary key deduplication.
+- **Gemini Helium Series Pricing (#203)**: Added official pricing entries for the Gemini Helium model family.
+
+### Fixed
+- **Merged Renamed Gemini Element Models After Official `"4"` Removal (#213 / @AkiyamaMakoto, #214)**: Unified historical `"Gemini 4 <Element>"` and current `"Gemini <Element>"` entries for all 6 official element codenames (`Argon`, `Carbon`, `Neon`, `Hydrogen`, `Helium`, `Helix`) across backend rankings, trends, monthly stacks, congestion radar, quota calibration, CLI reports, and frontend step filters/charts, added missing unversioned `Carbon` / `Argon` pricing, and fixed `sameStableDynamicModelMap` to compare JS `Map` instances accurately.
+- **Antigravity 2.42+ Unified Session Account Switch Rebound & Capture Mismatch (#205 / @zzz1465720680)**: Added full dual-slot support for Antigravity 2.42+ unified session credentials (`gemini:antigravity-unified` + `antigravity-unified-session` flag) and official OAuth client ranking across Windows, macOS, Linux, and WSL2 (including Windows-side unified flag sync under `wsl-wincred`) with atomic rollback.
+- **Desktop Network-Blip OAuth Browser Popup Loop (#208 / @JinSheng-oam, #211)**: Blocked Desktop / IDE / local LS environments from falling back to `agy -p "/usage"` during transient network blips (preserving stale official quota cache instead), and added exponential backoff (`2m → 60m`) plus timeout/OAuth circuit-breaking for pure headless CLI environments.
+- **Desktop Pending New-Session Residual Metrics (#202 / @paul-chiu-2486, #204 / @mikessslxxx)**: Kept newly opened Desktop conversations isolated until their summaries reach local SQLite by querying Hub on demand with stepped backoff and cloud-summary filtering instead of falling back to the previous conversation's metrics.
+
 ## [1.6.5] - 2026-12
 
 ### Added

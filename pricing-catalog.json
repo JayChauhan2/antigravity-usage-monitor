@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "catalogVersion": "2026.12.22.1",
-  "updatedAt": "2026-12-22T22:40:00+09:00",
-  "latestPluginVersion": "1.6.5",
+  "catalogVersion": "2026.12.23.1",
+  "updatedAt": "2026-12-23T11:35:00+09:00",
+  "latestPluginVersion": "1.6.6",
   "releaseUrl": "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest",
   "downloadUrl": "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/latest/download/usage-monitor.zip",
   "archiveFallbackUrl": "https://codeload.github.com/yuhuan-dev/antigravity-usage-monitor/zip/refs/heads/main",
