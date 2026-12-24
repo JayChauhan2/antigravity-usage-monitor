@@ -8192,8 +8192,8 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
 "shareCard.cacheSavedRow": "缓存节省",
 "shareCard.receiptTotal": "等效 API 费用",
 "hoverCard.kvAddRow": "添加数据行",
-"hoverCard.kvAddTitle": "添加键值行",
-"hoverCard.kvSwitchTitle": "切换键值行",
+"hoverCard.kvAddTitle": "添加数据行",
+"hoverCard.kvSwitchTitle": "更换此行数据",
 "hoverCard.quotaPoolScope": "额度池范围",
 "hoverCard.poolFamilyAuto": "跟随槽位",
 "hoverCard.poolFamilyCurrent": "当前模型",
@@ -8260,53 +8260,53 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
 "hoverPreset.speed_detail": "速度详情组合",
 "hoverPreset.token_summary": "Token 缓存组合",
 "hoverPreset.consumption_mini": "用量统计组合",
-"hoverPreset.kv_list": "极简键值清单",
+"hoverPreset.kv_list": "精简数据清单",
 "hoverPreset.speedTitle": "速度详情",
 "hoverPreset.tokenTitle": "Token 用量",
 "hoverPreset.consTitle": "用量速览",
 "hoverPreset.kvTitle": "实时速览",
 "hoverBlock.addMenuTitle": "添加悬浮内容",
-"hoverBlock.groupPresets": "一键组合起步（展开后可自由改）",
-"hoverBlock.groupPanels": "完整专业组件",
-"hoverBlock.presetTag": "组合",
+"hoverBlock.groupPresets": "快捷模板",
+"hoverBlock.groupPanels": "完整功能模块",
+"hoverBlock.presetTag": "模板",
 "hoverBlock.addedTag": "已添加",
 "hoverBlock.cardBreakRemoveHint": "点击移除分卡，合并上下卡片",
-"hoverBlock.card_header": "卡片标题行",
-"hoverBlock.hero": "大字主指标",
-"hoverBlock.stat_row": "多列指标行",
-"hoverBlock.ratio_bar": "比例条 / Top 模型",
-"hoverBlock.kv_list": "键值清单",
-"hoverBlock.meta_line": "双端尾行",
-"hoverBlock.menuAria": "编辑此积木行",
+"hoverBlock.card_header": "标题栏",
+"hoverBlock.hero": "大号主数值",
+"hoverBlock.stat_row": "横向指标列",
+"hoverBlock.ratio_bar": "占比条 / Top 模型",
+"hoverBlock.kv_list": "数据清单",
+"hoverBlock.meta_line": "底部小字栏",
+"hoverBlock.menuAria": "调整此行",
 "hoverBlock.noneOption": "不显示",
 "hoverBlock.headerIconLabel": "标题图标",
 "hoverBlock.headerTitleLabel": "自定义标题",
 "hoverBlock.titlePlaceholder": "留空则使用默认标题",
-"hoverBlock.headerBadgeLabel": "右侧角标指标",
-"hoverBlock.pickHeroMetric": "选择主指标",
-"hoverBlock.heroAccessoryLabel": "右侧附饰",
+"hoverBlock.headerBadgeLabel": "右侧小角标",
+"hoverBlock.pickHeroMetric": "选择主数据",
+"hoverBlock.heroAccessoryLabel": "右侧搭配",
 "hoverBlock.accNone": "无",
 "hoverBlock.accSparkline": "走势折线",
-"hoverBlock.accBadge": "副指标微标",
-"hoverBlock.pickStatAtom": "替换指标格",
-"hoverBlock.addStatCell": "增加一列指标",
-"hoverBlock.dividerTopLabel": "顶部细分割线",
-"hoverBlock.ratioSourceLabel": "比例条数据来源",
+"hoverBlock.accBadge": "小标签",
+"hoverBlock.pickStatAtom": "更换此项数据",
+"hoverBlock.addStatCell": "增加一列",
+"hoverBlock.dividerTopLabel": "顶部细分隔线",
+"hoverBlock.ratioSourceLabel": "显示内容",
 "hoverBlock.ratioTokenSession": "会话 Token 占比",
 "hoverBlock.ratioTokenStep": "本次 Token 占比",
 "hoverBlock.ratioContext": "上下文窗口分布",
 "hoverBlock.ratioTopModels": "Top 3 模型排行",
-"hoverBlock.metaLeftLabel": "左侧尾注指标",
-"hoverBlock.metaRightLabel": "右侧尾注指标",
+"hoverBlock.metaLeftLabel": "底部左侧内容",
+"hoverBlock.metaRightLabel": "底部右侧内容",
 "hoverBlock.moveUp": "上移",
 "hoverBlock.moveDown": "下移",
-"hoverBlock.splitAbove": "上方分卡",
-"hoverBlock.splitBelow": "下方分卡",
-"hoverBlock.groupAtomic": "新建空白积木卡片",
-"hoverBlock.addRowIntoCard": "往此卡片加一行",
-"hoverBlock.addRowMenuTitle": "添加积木行到此卡片",
-"hoverBlock.addCardBtn": "添加新卡片 / 组合 / 专业组件",
-"hoverBlock.dragRowHint": "上下拖拽可调序或拖入其他卡片",
+"hoverBlock.splitAbove": "在此处拆成独立卡片",
+"hoverBlock.splitBelow": "向下拆成独立卡片",
+"hoverBlock.groupAtomic": "单行内容（新建卡片）",
+"hoverBlock.addRowIntoCard": "在此卡片中新增内容",
+"hoverBlock.addRowMenuTitle": "添加一行内容",
+"hoverBlock.addCardBtn": "添加内容",
+"hoverBlock.dragRowHint": "拖动可调整顺序或移入其他卡片",
 "hoverBlock.mergeWithAbove": "合并到上一张卡片",
 "hoverBlock.dropNewCardHint": "拖到此处拆成独立卡片",
 "hoverCard.defaultTitle": "实时概览",
@@ -8379,6 +8379,29 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
 'settings.str.consMonthlyBottomTokens': '柱底 Token 标签',
 'settings.str.consSafetyAlert': '状态告警徽章',
 'settings.str.consSafetyBottomRow': '下排三分类明细行',
+"hoverBlock.undoBtn": "撤销",
+"hoverBlock.undoDone": "已撤销上一步",
+"hoverBlock.canvasGuideHint": "点击画布中任意数据可直接更换，拖动左侧把手可调顺序",
+"hoverBlock.modeOffHint": "当前已关闭悬浮窗，这里的修改暂不会弹出",
+"hoverBlock.modeEnableBtn": "开启悬浮窗",
+"hoverBlock.modePanoramaHint": "当前为「全景模式」，移入胶囊会显示全景而不是此单项",
+"hoverBlock.modeSwitchToSlotBtn": "切为按槽聚焦",
+"hoverBlock.modeSlotHint": "当前为「按槽聚焦」，移入胶囊会按单项显示而不是全景",
+"hoverBlock.modeSwitchToPanoramaBtn": "切为全景模式",
+"hoverPreset.desc_speed_detail": "大号速度 + 走势折线 + 均值和峰值",
+"hoverPreset.desc_token_summary": "总 Token + 占比条 + 缓存明细",
+"hoverPreset.desc_consumption_mini": "今日用量 + Top 3 模型排行",
+"hoverPreset.desc_kv_list": "额度、上下文、速度逐行展示",
+"hoverBlock.desc_card_header": "图标、卡片标题和右侧小角标",
+"hoverBlock.desc_hero": "醒目主数据，可搭配走势折线或小标签",
+"hoverBlock.desc_stat_row": "一排并列展示 2～4 项关键指标",
+"hoverBlock.desc_ratio_bar": "Token 占比条、上下文分布或 Top 3 模型",
+"hoverBlock.desc_kv_list": "逐行列出额度、速度、上下文等常用项",
+"hoverBlock.desc_meta_line": "卡片底端左右两段补充信息",
+"hoverBlock.desc_panel_metrics": "可拖拽调大小的实时指标网格",
+"hoverBlock.desc_panel_context": "各通道占比条和详情图例",
+"hoverBlock.desc_panel_quotas": "5h / 周额度进度和重置倒计时",
+"hoverBlock.desc_panel_live_tasks": "运行中的会话和子代理实时状态",
 });
 return { I18N_MESSAGES_ZH_CN };
 })();
@@ -10314,8 +10337,8 @@ const I18N_MESSAGES_ZH_TW = Object.freeze({
 "shareCard.cacheSavedRow": "快取節省",
 "shareCard.receiptTotal": "等效 API 費用",
 "hoverCard.kvAddRow": "新增資料列",
-"hoverCard.kvAddTitle": "新增鍵值列",
-"hoverCard.kvSwitchTitle": "切換鍵值列",
+"hoverCard.kvAddTitle": "新增資料列",
+"hoverCard.kvSwitchTitle": "更換此列資料",
 "hoverCard.quotaPoolScope": "額度池範圍",
 "hoverCard.poolFamilyAuto": "跟隨槽位",
 "hoverCard.poolFamilyCurrent": "目前模型",
@@ -10382,53 +10405,53 @@ const I18N_MESSAGES_ZH_TW = Object.freeze({
 "hoverPreset.speed_detail": "速度詳情組合",
 "hoverPreset.token_summary": "Token 快取組合",
 "hoverPreset.consumption_mini": "用量統計組合",
-"hoverPreset.kv_list": "極簡鍵值清單",
+"hoverPreset.kv_list": "精簡資料清單",
 "hoverPreset.speedTitle": "速度詳情",
 "hoverPreset.tokenTitle": "Token 用量",
 "hoverPreset.consTitle": "用量速覽",
 "hoverPreset.kvTitle": "即時速覽",
 "hoverBlock.addMenuTitle": "新增懸浮內容",
-"hoverBlock.groupPresets": "一鍵組合起步（展開後可自由改）",
-"hoverBlock.groupPanels": "完整專業元件",
-"hoverBlock.presetTag": "組合",
+"hoverBlock.groupPresets": "快捷範本",
+"hoverBlock.groupPanels": "完整功能模組",
+"hoverBlock.presetTag": "範本",
 "hoverBlock.addedTag": "已新增",
 "hoverBlock.cardBreakRemoveHint": "點擊移除分卡，合併上下卡片",
-"hoverBlock.card_header": "卡片標題列",
-"hoverBlock.hero": "大字主指標",
-"hoverBlock.stat_row": "多欄指標列",
-"hoverBlock.ratio_bar": "比例條 / Top 模型",
-"hoverBlock.kv_list": "鍵值清單",
-"hoverBlock.meta_line": "雙端尾列",
-"hoverBlock.menuAria": "編輯此積木列",
+"hoverBlock.card_header": "標題列",
+"hoverBlock.hero": "大號主數值",
+"hoverBlock.stat_row": "橫向指標列",
+"hoverBlock.ratio_bar": "占比條 / Top 模型",
+"hoverBlock.kv_list": "資料清單",
+"hoverBlock.meta_line": "底部小字列",
+"hoverBlock.menuAria": "調整此列",
 "hoverBlock.noneOption": "不顯示",
 "hoverBlock.headerIconLabel": "標題圖示",
 "hoverBlock.headerTitleLabel": "自訂標題",
 "hoverBlock.titlePlaceholder": "留空則使用預設標題",
-"hoverBlock.headerBadgeLabel": "右側角標指標",
-"hoverBlock.pickHeroMetric": "選擇主指標",
-"hoverBlock.heroAccessoryLabel": "右側附飾",
+"hoverBlock.headerBadgeLabel": "右側小角標",
+"hoverBlock.pickHeroMetric": "選擇主資料",
+"hoverBlock.heroAccessoryLabel": "右側搭配",
 "hoverBlock.accNone": "無",
 "hoverBlock.accSparkline": "走勢折線",
-"hoverBlock.accBadge": "副指標微標",
-"hoverBlock.pickStatAtom": "替換指標格",
-"hoverBlock.addStatCell": "增加一欄指標",
+"hoverBlock.accBadge": "小標籤",
+"hoverBlock.pickStatAtom": "更換此項資料",
+"hoverBlock.addStatCell": "增加一欄",
 "hoverBlock.dividerTopLabel": "頂部細分隔線",
-"hoverBlock.ratioSourceLabel": "比例條資料來源",
+"hoverBlock.ratioSourceLabel": "顯示內容",
 "hoverBlock.ratioTokenSession": "工作階段 Token 占比",
 "hoverBlock.ratioTokenStep": "本次 Token 佔比",
 "hoverBlock.ratioContext": "上下文視窗分佈",
 "hoverBlock.ratioTopModels": "Top 3 模型排行",
-"hoverBlock.metaLeftLabel": "左側尾註指標",
-"hoverBlock.metaRightLabel": "右側尾註指標",
+"hoverBlock.metaLeftLabel": "底部左側內容",
+"hoverBlock.metaRightLabel": "底部右側內容",
 "hoverBlock.moveUp": "上移",
 "hoverBlock.moveDown": "下移",
-"hoverBlock.splitAbove": "上方分卡",
-"hoverBlock.splitBelow": "下方分卡",
-"hoverBlock.groupAtomic": "建立空白積木卡片",
-"hoverBlock.addRowIntoCard": "往此卡片加一列",
-"hoverBlock.addRowMenuTitle": "新增積木列到此卡片",
-"hoverBlock.addCardBtn": "新增卡片 / 組合 / 專業元件",
-"hoverBlock.dragRowHint": "上下拖曳可調序或拖入其他卡片",
+"hoverBlock.splitAbove": "在此處拆成獨立卡片",
+"hoverBlock.splitBelow": "向下拆成獨立卡片",
+"hoverBlock.groupAtomic": "單列內容（新建卡片）",
+"hoverBlock.addRowIntoCard": "在此卡片中新增內容",
+"hoverBlock.addRowMenuTitle": "新增一列內容",
+"hoverBlock.addCardBtn": "新增內容",
+"hoverBlock.dragRowHint": "拖曳可調整順序或移入其他卡片",
 "hoverBlock.mergeWithAbove": "合併到上一張卡片",
 "hoverBlock.dropNewCardHint": "拖到此處拆成獨立卡片",
 "hoverCard.defaultTitle": "即時概覽",
@@ -10501,6 +10524,29 @@ const I18N_MESSAGES_ZH_TW = Object.freeze({
 "settings.str.consMonthlyBottomTokens": "柱底 Token 標籤",
 "settings.str.consSafetyAlert": "狀態告警徽章",
 "settings.str.consSafetyBottomRow": "下排三分類明細列",
+"hoverBlock.undoBtn": "復原",
+"hoverBlock.undoDone": "已復原上一步",
+"hoverBlock.canvasGuideHint": "點擊畫布中任意資料即可更換，拖曳左側把手可調順序",
+"hoverBlock.modeOffHint": "目前已關閉懸浮窗，這裡的修改暫不會顯示",
+"hoverBlock.modeEnableBtn": "開啟懸浮窗",
+"hoverBlock.modePanoramaHint": "目前為「全景模式」，移入膠囊會顯示全景而非此單項",
+"hoverBlock.modeSwitchToSlotBtn": "切為單項聚焦",
+"hoverBlock.modeSlotHint": "目前為「單項聚焦」，移入膠囊會依單項顯示而非全景",
+"hoverBlock.modeSwitchToPanoramaBtn": "切為全景模式",
+"hoverPreset.desc_speed_detail": "大號速度 + 走勢折線 + 均值和峰值",
+"hoverPreset.desc_token_summary": "總 Token + 占比條 + 快取明細",
+"hoverPreset.desc_consumption_mini": "今日用量 + Top 3 模型排行",
+"hoverPreset.desc_kv_list": "額度、上下文、速度逐列顯示",
+"hoverBlock.desc_card_header": "圖示、卡片標題和右側小角標",
+"hoverBlock.desc_hero": "醒目主資料，可搭配走勢折線或小標籤",
+"hoverBlock.desc_stat_row": "一排並列顯示 2～4 項關鍵指標",
+"hoverBlock.desc_ratio_bar": "Token 占比條、上下文分佈或 Top 3 模型",
+"hoverBlock.desc_kv_list": "逐列出額度、速度、上下文等常用項",
+"hoverBlock.desc_meta_line": "卡片底端左右兩段補充資訊",
+"hoverBlock.desc_panel_metrics": "可拖曳調大小的即時指標網格",
+"hoverBlock.desc_panel_context": "各通道占比條和詳情圖例",
+"hoverBlock.desc_panel_quotas": "5h / 週額度進度和重置倒數",
+"hoverBlock.desc_panel_live_tasks": "執行中的工作階段和子代理即時狀態",
 });
 return { I18N_MESSAGES_ZH_TW };
 })();
@@ -12535,17 +12581,17 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 "hoverPreset.consTitle": "Usage Summary",
 "hoverPreset.kvTitle": "Live Summary",
 "hoverBlock.addMenuTitle": "Add Hover Content",
-"hoverBlock.groupPresets": "Starter Kits (expand into editable blocks)",
-"hoverBlock.groupPanels": "Full Panels",
-"hoverBlock.presetTag": "Kit",
+"hoverBlock.groupPresets": "Quick Templates",
+"hoverBlock.groupPanels": "Full Modules",
+"hoverBlock.presetTag": "Template",
 "hoverBlock.addedTag": "Added",
 "hoverBlock.cardBreakRemoveHint": "Click to remove split and merge cards",
-"hoverBlock.card_header": "Card Header",
-"hoverBlock.hero": "Hero Metric",
-"hoverBlock.stat_row": "Multi-Column Stats",
+"hoverBlock.card_header": "Title Bar",
+"hoverBlock.hero": "Large Number",
+"hoverBlock.stat_row": "Stat Columns",
 "hoverBlock.ratio_bar": "Ratio Bar / Top Models",
-"hoverBlock.kv_list": "Key-Value List",
-"hoverBlock.meta_line": "Dual Footer Line",
+"hoverBlock.kv_list": "Data List",
+"hoverBlock.meta_line": "Footer Line",
 "hoverBlock.menuAria": "Edit block",
 "hoverBlock.noneOption": "None",
 "hoverBlock.headerIconLabel": "Header Icon",
@@ -12553,7 +12599,7 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 "hoverBlock.titlePlaceholder": "Leave blank for default title",
 "hoverBlock.headerBadgeLabel": "Right Badge Metric",
 "hoverBlock.pickHeroMetric": "Choose Hero Metric",
-"hoverBlock.heroAccessoryLabel": "Right Accessory",
+"hoverBlock.heroAccessoryLabel": "Right Element",
 "hoverBlock.accNone": "None",
 "hoverBlock.accSparkline": "Sparkline",
 "hoverBlock.accBadge": "Badge",
@@ -12571,10 +12617,10 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 "hoverBlock.moveDown": "Move Down",
 "hoverBlock.splitAbove": "Split Above",
 "hoverBlock.splitBelow": "Split Below",
-"hoverBlock.groupAtomic": "New Composable Card",
-"hoverBlock.addRowIntoCard": "Add row to this card",
-"hoverBlock.addRowMenuTitle": "Add Block Row to Card",
-"hoverBlock.addCardBtn": "Add New Card / Kit / Panel",
+"hoverBlock.groupAtomic": "Single Row (New Card)",
+"hoverBlock.addRowIntoCard": "Add content to this card",
+"hoverBlock.addRowMenuTitle": "Add Content Row",
+"hoverBlock.addCardBtn": "Add Content",
 "hoverBlock.dragRowHint": "Drag vertically to reorder or move across cards",
 "hoverBlock.mergeWithAbove": "Merge into card above",
 "hoverBlock.dropNewCardHint": "Drop here to split into new card",
@@ -12648,6 +12694,29 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 'settings.str.consMonthlyBottomTokens': 'Bottom Token Label',
 'settings.str.consSafetyAlert': 'Alert Tag',
 'settings.str.consSafetyBottomRow': 'Breakdown Row',
+"hoverBlock.undoBtn": "Undo",
+"hoverBlock.undoDone": "Undid last change",
+"hoverBlock.canvasGuideHint": "Click any metric in the preview to replace it, or drag the left handle to reorder",
+"hoverBlock.modeOffHint": "Hover popup is currently off, so changes here will not appear yet",
+"hoverBlock.modeEnableBtn": "Enable Hover",
+"hoverBlock.modePanoramaHint": "Capsule hover is set to Full Overview, so hovering shows Panorama instead of this slot",
+"hoverBlock.modeSwitchToSlotBtn": "Switch to Per-Slot",
+"hoverBlock.modeSlotHint": "Capsule hover is set to Per-Slot Focus, so Panorama edits will not show on hover",
+"hoverBlock.modeSwitchToPanoramaBtn": "Switch to Overview",
+"hoverPreset.desc_speed_detail": "Large speed readout + sparkline + avg & peak",
+"hoverPreset.desc_token_summary": "Total tokens + split bar + cache breakdown",
+"hoverPreset.desc_consumption_mini": "Today usage + Top 3 models ranking",
+"hoverPreset.desc_kv_list": "Quotas, context & speed listed row by row",
+"hoverBlock.desc_card_header": "Icon, card title & optional right badge",
+"hoverBlock.desc_hero": "Prominent number with optional sparkline or badge",
+"hoverBlock.desc_stat_row": "2–4 key metrics side by side in one row",
+"hoverBlock.desc_ratio_bar": "Token ratio bar, context split, or Top 3 models",
+"hoverBlock.desc_kv_list": "Stacked label-value rows for quotas, context & speed",
+"hoverBlock.desc_meta_line": "Two compact footnotes aligned left and right",
+"hoverBlock.desc_panel_metrics": "Resizable bento grid of live metric cards",
+"hoverBlock.desc_panel_context": "Channel breakdown bar & detailed legend",
+"hoverBlock.desc_panel_quotas": "5h / weekly quota progress & reset countdown",
+"hoverBlock.desc_panel_live_tasks": "Running conversations & subagent activity",
 });
 return { I18N_MESSAGES_EN_US };
 })();
@@ -14696,7 +14765,7 @@ const I18N_MESSAGES_JA_JP = Object.freeze({
 "hoverBlock.groupAtomic": "新しいブロックカードを作成",
 "hoverBlock.addRowIntoCard": "このカードに行を追加",
 "hoverBlock.addRowMenuTitle": "カードにブロック行を追加",
-"hoverBlock.addCardBtn": "カード / キット / パネルを追加",
+"hoverBlock.addCardBtn": "コンテンツを追加",
 "hoverBlock.dragRowHint": "上下にドラッグして並び替え・カード間移動",
 "hoverBlock.mergeWithAbove": "上のカードと結合",
 "hoverBlock.dropNewCardHint": "ここにドロップして独立カードに分離",
@@ -14770,6 +14839,29 @@ const I18N_MESSAGES_JA_JP = Object.freeze({
 "settings.str.consMonthlyBottomTokens": "下部トークン表示",
 "settings.str.consSafetyAlert": "アラートバッジ",
 "settings.str.consSafetyBottomRow": "内訳詳細行",
+"hoverBlock.undoBtn": "元に戻す",
+"hoverBlock.undoDone": "直前の変更を取り消しました",
+"hoverBlock.canvasGuideHint": "プレビュー内の項目をクリックして変更、左のハンドルで並び替えできます",
+"hoverBlock.modeOffHint": "ホバー表示がオフのため、変更はまだ表示されません",
+"hoverBlock.modeEnableBtn": "ホバーを有効化",
+"hoverBlock.modePanoramaHint": "現在「全体概要」モードのため、この個別スロットは表示されません",
+"hoverBlock.modeSwitchToSlotBtn": "スロット別に切替",
+"hoverBlock.modeSlotHint": "現在「スロット別」モードのため、全体概要は表示されません",
+"hoverBlock.modeSwitchToPanoramaBtn": "全体概要に切替",
+"hoverPreset.desc_speed_detail": "速度の大きな数値 + 推移グラフ + 平均/最大",
+"hoverPreset.desc_token_summary": "合計トークン + 比率バー + キャッシュ内訳",
+"hoverPreset.desc_consumption_mini": "今日の使用量 + 上位3モデル",
+"hoverPreset.desc_kv_list": "クォータ・コンテキスト・速度を行ごとに表示",
+"hoverBlock.desc_card_header": "アイコン・タイトル・右端バッジ",
+"hoverBlock.desc_hero": "目立つ主数値と任意のグラフまたはラベル",
+"hoverBlock.desc_stat_row": "2〜4個の主要指標を横並び表示",
+"hoverBlock.desc_ratio_bar": "トークン比率・コンテキスト内訳・上位3モデル",
+"hoverBlock.desc_kv_list": "クォータや速度を縦リストで一覧表示",
+"hoverBlock.desc_meta_line": "カード下部の左右2項目の補足情報",
+"hoverBlock.desc_panel_metrics": "サイズ変更可能なリアルタイム指標グリッド",
+"hoverBlock.desc_panel_context": "チャンネル別バーと詳細凡例",
+"hoverBlock.desc_panel_quotas": "5時間/週間クォータ進捗とリセット残り時間",
+"hoverBlock.desc_panel_live_tasks": "実行中の会話とサブエージェント状態",
 });
 return { I18N_MESSAGES_JA_JP };
 })();
@@ -16816,9 +16908,9 @@ const I18N_MESSAGES_KO_KR = Object.freeze({
 "hoverBlock.splitAbove": "위에서 나누기",
 "hoverBlock.splitBelow": "아래서 나누기",
 "hoverBlock.groupAtomic": "새 블록 카드 만들기",
-"hoverBlock.addRowIntoCard": "이 카드에 행 추가",
+"hoverBlock.addRowIntoCard": "이 카드에 항목 추가",
 "hoverBlock.addRowMenuTitle": "카드에 블록 행 추가",
-"hoverBlock.addCardBtn": "새 카드 / 조합 / 패널 추가",
+"hoverBlock.addCardBtn": "콘텐츠 추가",
 "hoverBlock.dragRowHint": "위아래로 드래그해 순서 변경 또는 다른 카드로 이동",
 "hoverBlock.mergeWithAbove": "위 카드와 병합",
 "hoverBlock.dropNewCardHint": "여기에 놓아 새 카드로 분리",
@@ -16892,6 +16984,29 @@ const I18N_MESSAGES_KO_KR = Object.freeze({
 "settings.str.consMonthlyBottomTokens": "하단 토큰 표시",
 "settings.str.consSafetyAlert": "경고 배지",
 "settings.str.consSafetyBottomRow": "하단 세부 행",
+"hoverBlock.undoBtn": "실행 취소",
+"hoverBlock.undoDone": "이전 변경을 취소했습니다",
+"hoverBlock.canvasGuideHint": "미리보기의 항목을 클릭해 변경하고 왼쪽 핸들을 끌어 순서를 바꿀 수 있습니다",
+"hoverBlock.modeOffHint": "호버 팝업이 꺼져 있어 변경 사항이 표시되지 않습니다",
+"hoverBlock.modeEnableBtn": "호버 켜기",
+"hoverBlock.modePanoramaHint": "현재 전체 개요 모드라 이 개별 슬롯은 표시되지 않습니다",
+"hoverBlock.modeSwitchToSlotBtn": "슬롯별 모드로 전환",
+"hoverBlock.modeSlotHint": "현재 슬롯별 모드라 전체 개요 편집은 표시되지 않습니다",
+"hoverBlock.modeSwitchToPanoramaBtn": "전체 개요로 전환",
+"hoverPreset.desc_speed_detail": "큰 속도 수치 + 추세선 + 평균/최고",
+"hoverPreset.desc_token_summary": "총 토큰 + 비율 막대 + 캐시 내역",
+"hoverPreset.desc_consumption_mini": "오늘 사용량 + 상위 3개 모델",
+"hoverPreset.desc_kv_list": "할당량·컨텍스트·속도를 한 줄씩 표시",
+"hoverBlock.desc_card_header": "아이콘, 카드 제목 및 우측 배지",
+"hoverBlock.desc_hero": "강조 숫자 + 선택적 추세선 또는 배지",
+"hoverBlock.desc_stat_row": "주요 지표 2~4개를 한 줄에 나란히 배치",
+"hoverBlock.desc_ratio_bar": "토큰 비율, 컨텍스트 분포 또는 상위 3개 모델",
+"hoverBlock.desc_kv_list": "할당량·속도·컨텍스트를 행별로 나열",
+"hoverBlock.desc_meta_line": "카드 하단 좌우 보조 정보",
+"hoverBlock.desc_panel_metrics": "크기 조절 가능한 실시간 지표 카드 그리드",
+"hoverBlock.desc_panel_context": "채널별 비율 막대와 상세 범례",
+"hoverBlock.desc_panel_quotas": "5시간/주간 할당량 및 초기화 카운트다운",
+"hoverBlock.desc_panel_live_tasks": "실행 중인 대화 및 서브에이전트 상태",
 });
 return { I18N_MESSAGES_KO_KR };
 })();
@@ -18938,9 +19053,9 @@ const I18N_MESSAGES_DE_DE = Object.freeze({
 "hoverBlock.splitAbove": "Oben trennen",
 "hoverBlock.splitBelow": "Unten trennen",
 "hoverBlock.groupAtomic": "Neue Baustein-Karte",
-"hoverBlock.addRowIntoCard": "Zeile zu Karte hinzufügen",
+"hoverBlock.addRowIntoCard": "Zu dieser Karte hinzufügen",
 "hoverBlock.addRowMenuTitle": "Baustein-Zeile zur Karte hinzufügen",
-"hoverBlock.addCardBtn": "Neue Karte / Kit / Panel hinzufügen",
+"hoverBlock.addCardBtn": "Inhalt hinzufügen",
 "hoverBlock.dragRowHint": "Vertikal ziehen zum Sortieren oder Verschieben",
 "hoverBlock.mergeWithAbove": "Mit oberer Karte verbinden",
 "hoverBlock.dropNewCardHint": "Hier ablegen für neue Karte",
@@ -19014,6 +19129,29 @@ const I18N_MESSAGES_DE_DE = Object.freeze({
 "settings.str.consMonthlyBottomTokens": "Tokens unten",
 "settings.str.consSafetyAlert": "Warn-Tag",
 "settings.str.consSafetyBottomRow": "Detailzeile unten",
+"hoverBlock.undoBtn": "Rückgängig",
+"hoverBlock.undoDone": "Letzte Änderung rückgängig gemacht",
+"hoverBlock.canvasGuideHint": "Klicke auf einen Wert zum Ersetzen oder ziehe links zum Sortieren",
+"hoverBlock.modeOffHint": "Hover-Vorschau ist aus – Änderungen werden noch nicht angezeigt",
+"hoverBlock.modeEnableBtn": "Hover aktivieren",
+"hoverBlock.modePanoramaHint": "Aktuell ist „Gesamtübersicht“ aktiv; dieser Einzelslot wird nicht gezeigt",
+"hoverBlock.modeSwitchToSlotBtn": "Auf Einzelslot wechseln",
+"hoverBlock.modeSlotHint": "Aktuell ist „Einzelslot“ aktiv; das Panorama wird beim Hover nicht gezeigt",
+"hoverBlock.modeSwitchToPanoramaBtn": "Auf Übersicht wechseln",
+"hoverPreset.desc_speed_detail": "Große Geschwindigkeit + Verlauf + Schnitt & Spitze",
+"hoverPreset.desc_token_summary": "Gesamt-Tokens + Balken + Cache-Details",
+"hoverPreset.desc_consumption_mini": "Heutige Nutzung + Top-3-Modelle",
+"hoverPreset.desc_kv_list": "Kontingente, Kontext & Tempo zeilenweise",
+"hoverBlock.desc_card_header": "Symbol, Kartentitel & optionales Badge rechts",
+"hoverBlock.desc_hero": "Große Kennzahl mit optionaler Kurve oder Badge",
+"hoverBlock.desc_stat_row": "2–4 Kennzahlen nebeneinander in einer Zeile",
+"hoverBlock.desc_ratio_bar": "Token-Anteil, Kontextverteilung oder Top-3-Modelle",
+"hoverBlock.desc_kv_list": "Kompakte Zeilen für Kontingent, Kontext & Tempo",
+"hoverBlock.desc_meta_line": "Zwei Fußnoten links und rechts ausgerichtet",
+"hoverBlock.desc_panel_metrics": "Größenveränderliches Live-Metrik-Raster",
+"hoverBlock.desc_panel_context": "Kanal-Balken & detaillierte Legende",
+"hoverBlock.desc_panel_quotas": "5h-/Wochen-Kontingent & Reset-Countdown",
+"hoverBlock.desc_panel_live_tasks": "Laufende Sitzungen & Subagenten-Status",
 });
 return { I18N_MESSAGES_DE_DE };
 })();
@@ -21060,9 +21198,9 @@ const I18N_MESSAGES_FR_FR = Object.freeze({
 "hoverBlock.splitAbove": "Scinder au-dessus",
 "hoverBlock.splitBelow": "Scinder en dessous",
 "hoverBlock.groupAtomic": "Nouvelle carte modulable",
-"hoverBlock.addRowIntoCard": "Ajouter une ligne ici",
+"hoverBlock.addRowIntoCard": "Ajouter à cette carte",
 "hoverBlock.addRowMenuTitle": "Ajouter un bloc à cette carte",
-"hoverBlock.addCardBtn": "Ajouter carte / kit / panneau",
+"hoverBlock.addCardBtn": "Ajouter du contenu",
 "hoverBlock.dragRowHint": "Glisser verticalement pour réordonner ou déplacer",
 "hoverBlock.mergeWithAbove": "Fusionner avec la carte du dessus",
 "hoverBlock.dropNewCardHint": "Déposer ici pour créer une carte",
@@ -21136,6 +21274,29 @@ const I18N_MESSAGES_FR_FR = Object.freeze({
 "settings.str.consMonthlyBottomTokens": "Tokens en bas",
 "settings.str.consSafetyAlert": "Badge d’alerte",
 "settings.str.consSafetyBottomRow": "Ligne de détail",
+"hoverBlock.undoBtn": "Annuler",
+"hoverBlock.undoDone": "Dernière modification annulée",
+"hoverBlock.canvasGuideHint": "Cliquez sur une donnée pour la remplacer ou glissez la poignée gauche",
+"hoverBlock.modeOffHint": "L’infobulle de survol est désactivée, vos modifications ne s’afficheront pas",
+"hoverBlock.modeEnableBtn": "Activer le survol",
+"hoverBlock.modePanoramaHint": "Mode « Vue globale » actif : cet emplacement individuel ne s’affichera pas",
+"hoverBlock.modeSwitchToSlotBtn": "Passer par élément",
+"hoverBlock.modeSlotHint": "Mode « Par élément » actif : la vue globale ne s’affichera pas au survol",
+"hoverBlock.modeSwitchToPanoramaBtn": "Passer en vue globale",
+"hoverPreset.desc_speed_detail": "Grand chiffre de vitesse + courbe + moyenne/pic",
+"hoverPreset.desc_token_summary": "Tokens totaux + barre + détail du cache",
+"hoverPreset.desc_consumption_mini": "Usage du jour + Top 3 modèles",
+"hoverPreset.desc_kv_list": "Quotas, contexte et vitesse ligne par ligne",
+"hoverBlock.desc_card_header": "Icône, titre et badge optionnel à droite",
+"hoverBlock.desc_hero": "Chiffre principal avec courbe ou badge en option",
+"hoverBlock.desc_stat_row": "2 à 4 indicateurs côte à côte sur une ligne",
+"hoverBlock.desc_ratio_bar": "Barre de tokens, contexte ou Top 3 modèles",
+"hoverBlock.desc_kv_list": "Liste compacte de quotas, contexte et vitesse",
+"hoverBlock.desc_meta_line": "Deux notes compactes alignées gauche/droite",
+"hoverBlock.desc_panel_metrics": "Grille redimensionnable de cartes de métriques",
+"hoverBlock.desc_panel_context": "Barre par canal et légende détaillée",
+"hoverBlock.desc_panel_quotas": "Progression 5h/hebdo et compte à rebours",
+"hoverBlock.desc_panel_live_tasks": "Sessions en cours et état des sous-agents",
 });
 return { I18N_MESSAGES_FR_FR };
 })();
@@ -23207,9 +23368,9 @@ const I18N_MESSAGES_VI_VN = Object.freeze({
 "hoverBlock.splitAbove": "Tách ở trên",
 "hoverBlock.splitBelow": "Tách ở dưới",
 "hoverBlock.groupAtomic": "Tạo thẻ ghép mới",
-"hoverBlock.addRowIntoCard": "Thêm dòng vào thẻ này",
+"hoverBlock.addRowIntoCard": "Thêm vào thẻ này",
 "hoverBlock.addRowMenuTitle": "Thêm khối vào thẻ này",
-"hoverBlock.addCardBtn": "Thêm thẻ / bộ / bảng mới",
+"hoverBlock.addCardBtn": "Thêm nội dung",
 "hoverBlock.dragRowHint": "Kéo dọc để sắp xếp hoặc chuyển sang thẻ khác",
 "hoverBlock.mergeWithAbove": "Gộp vào thẻ phía trên",
 "hoverBlock.dropNewCardHint": "Thả vào đây để tách thành thẻ mới",
@@ -23283,6 +23444,29 @@ const I18N_MESSAGES_VI_VN = Object.freeze({
 'settings.str.consMonthlyBottomTokens': 'Token chân cột',
 'settings.str.consSafetyAlert': 'Nhãn cảnh báo',
 'settings.str.consSafetyBottomRow': 'Hàng chi tiết dưới',
+"hoverBlock.undoBtn": "Hoàn tác",
+"hoverBlock.undoDone": "Đã hoàn tác bước vừa rồi",
+"hoverBlock.canvasGuideHint": "Nhấn vào bất kỳ số liệu nào để đổi, kéo tay nắm bên trái để sắp xếp",
+"hoverBlock.modeOffHint": "Cửa sổ nổi đang tắt nên thay đổi ở đây chưa hiển thị",
+"hoverBlock.modeEnableBtn": "Bật cửa sổ nổi",
+"hoverBlock.modePanoramaHint": "Đang ở chế độ Toàn cảnh nên mục riêng lẻ này sẽ chưa hiển thị",
+"hoverBlock.modeSwitchToSlotBtn": "Chuyển theo từng mục",
+"hoverBlock.modeSlotHint": "Đang ở chế độ Theo từng mục nên Toàn cảnh sẽ chưa hiển thị khi di chuột",
+"hoverBlock.modeSwitchToPanoramaBtn": "Chuyển sang Toàn cảnh",
+"hoverPreset.desc_speed_detail": "Số tốc độ lớn + biểu đồ + trung bình/đỉnh",
+"hoverPreset.desc_token_summary": "Tổng token + thanh tỷ lệ + chi tiết cache",
+"hoverPreset.desc_consumption_mini": "Dùng hôm nay + Top 3 mô hình",
+"hoverPreset.desc_kv_list": "Hạn mức, ngữ cảnh và tốc độ theo từng dòng",
+"hoverBlock.desc_card_header": "Biểu tượng, tiêu đề thẻ và nhãn góc phải",
+"hoverBlock.desc_hero": "Số liệu nổi bật kèm biểu đồ hoặc nhãn phụ",
+"hoverBlock.desc_stat_row": "2–4 chỉ số chính đặt ngang trên một hàng",
+"hoverBlock.desc_ratio_bar": "Tỷ lệ token, phân bổ ngữ cảnh hoặc Top 3 mô hình",
+"hoverBlock.desc_kv_list": "Danh sách dòng cho hạn mức, tốc độ, ngữ cảnh",
+"hoverBlock.desc_meta_line": "Hai ghi chú gọn ở đáy trái và phải",
+"hoverBlock.desc_panel_metrics": "Lưới thẻ chỉ số thời gian thực tùy chỉnh kích thước",
+"hoverBlock.desc_panel_context": "Thanh phân bổ kênh và chú thích chi tiết",
+"hoverBlock.desc_panel_quotas": "Tiến độ hạn mức 5h/tuần và đếm ngược đặt lại",
+"hoverBlock.desc_panel_live_tasks": "Phiên đang chạy và trạng thái tác tử phụ",
 });
 return { I18N_MESSAGES_VI_VN };
 })();
@@ -25354,9 +25538,9 @@ const I18N_MESSAGES_RU_RU = Object.freeze({
 "hoverBlock.splitAbove": "Разделить сверху",
 "hoverBlock.splitBelow": "Разделить снизу",
 "hoverBlock.groupAtomic": "Новая составная карточка",
-"hoverBlock.addRowIntoCard": "Добавить строку в карту",
+"hoverBlock.addRowIntoCard": "Добавить в эту карточку",
 "hoverBlock.addRowMenuTitle": "Добавить блок в эту карту",
-"hoverBlock.addCardBtn": "Добавить карту / набор / панель",
+"hoverBlock.addCardBtn": "Добавить содержимое",
 "hoverBlock.dragRowHint": "Перетащите вверх или вниз между картами",
 "hoverBlock.mergeWithAbove": "Объединить с верхней картой",
 "hoverBlock.dropNewCardHint": "Перетащите сюда для новой карты",
@@ -25430,6 +25614,29 @@ const I18N_MESSAGES_RU_RU = Object.freeze({
 'settings.str.consMonthlyBottomTokens': 'Токены снизу',
 'settings.str.consSafetyAlert': 'Метка тревоги',
 'settings.str.consSafetyBottomRow': 'Нижняя строка разбивки',
+"hoverBlock.undoBtn": "Отменить",
+"hoverBlock.undoDone": "Последнее изменение отменено",
+"hoverBlock.canvasGuideHint": "Нажмите на любой показатель для замены или потяните слева для сортировки",
+"hoverBlock.modeOffHint": "Всплывающее окно выключено, изменения пока не отображаются",
+"hoverBlock.modeEnableBtn": "Включить окно",
+"hoverBlock.modePanoramaHint": "Сейчас включён «Общий обзор», этот отдельный слот не показывается",
+"hoverBlock.modeSwitchToSlotBtn": "Переключить на слоты",
+"hoverBlock.modeSlotHint": "Сейчас режим «По слотам», общий обзор при наведении не показывается",
+"hoverBlock.modeSwitchToPanoramaBtn": "Переключить на обзор",
+"hoverPreset.desc_speed_detail": "Крупная скорость + график + средняя и пик",
+"hoverPreset.desc_token_summary": "Всего токенов + полоса + детали кэша",
+"hoverPreset.desc_consumption_mini": "Расход за сегодня + Топ-3 модели",
+"hoverPreset.desc_kv_list": "Квоты, контекст и скорость построчно",
+"hoverBlock.desc_card_header": "Иконка, заголовок и значок справа",
+"hoverBlock.desc_hero": "Крупное число с графиком или бейджем",
+"hoverBlock.desc_stat_row": "2–4 ключевых показателя в один ряд",
+"hoverBlock.desc_ratio_bar": "Доли токенов, контекст или Топ-3 модели",
+"hoverBlock.desc_kv_list": "Список квот, скорости и контекста по строкам",
+"hoverBlock.desc_meta_line": "Две компактные подписи слева и справа",
+"hoverBlock.desc_panel_metrics": "Сетка карточек метрик с изменением размера",
+"hoverBlock.desc_panel_context": "Полоса каналов и подробная легенда",
+"hoverBlock.desc_panel_quotas": "Прогресс 5ч/недельной квоты и таймер сброса",
+"hoverBlock.desc_panel_live_tasks": "Активные сессии и статус субагентов",
 });
 return { I18N_MESSAGES_RU_RU };
 })();
@@ -27501,9 +27708,9 @@ const I18N_MESSAGES_IT_IT = Object.freeze({
 "hoverBlock.splitAbove": "Separa sopra",
 "hoverBlock.splitBelow": "Separa sotto",
 "hoverBlock.groupAtomic": "Nuova scheda componibile",
-"hoverBlock.addRowIntoCard": "Aggiungi riga qui",
+"hoverBlock.addRowIntoCard": "Aggiungi a questa scheda",
 "hoverBlock.addRowMenuTitle": "Aggiungi blocco alla scheda",
-"hoverBlock.addCardBtn": "Aggiungi scheda / kit / pannello",
+"hoverBlock.addCardBtn": "Aggiungi contenuto",
 "hoverBlock.dragRowHint": "Trascina in verticale per riordinare o spostare",
 "hoverBlock.mergeWithAbove": "Unisci alla scheda sopra",
 "hoverBlock.dropNewCardHint": "Rilascia qui per una nuova scheda",
@@ -27577,6 +27784,29 @@ const I18N_MESSAGES_IT_IT = Object.freeze({
 'settings.str.consMonthlyBottomTokens': 'Token in basso',
 'settings.str.consSafetyAlert': 'Tag avviso',
 'settings.str.consSafetyBottomRow': 'Riga dettagli',
+"hoverBlock.undoBtn": "Annulla",
+"hoverBlock.undoDone": "Ultima modifica annullata",
+"hoverBlock.canvasGuideHint": "Fai clic su un valore per cambiarlo o trascina a sinistra per riordinare",
+"hoverBlock.modeOffHint": "Il popup al passaggio è disattivato: le modifiche non appariranno ancora",
+"hoverBlock.modeEnableBtn": "Attiva popup",
+"hoverBlock.modePanoramaHint": "Modalità «Panoramica» attiva: questo singolo slot non verrà mostrato",
+"hoverBlock.modeSwitchToSlotBtn": "Passa a per slot",
+"hoverBlock.modeSlotHint": "Modalità «Per slot» attiva: la panoramica non apparirà al passaggio",
+"hoverBlock.modeSwitchToPanoramaBtn": "Passa a panoramica",
+"hoverPreset.desc_speed_detail": "Velocità grande + grafico + media e picco",
+"hoverPreset.desc_token_summary": "Token totali + barra + dettaglio cache",
+"hoverPreset.desc_consumption_mini": "Uso di oggi + Top 3 modelli",
+"hoverPreset.desc_kv_list": "Quote, contesto e velocità riga per riga",
+"hoverBlock.desc_card_header": "Icona, titolo e badge opzionale a destra",
+"hoverBlock.desc_hero": "Valore principale con grafico o etichetta",
+"hoverBlock.desc_stat_row": "2–4 metriche chiave affiancate su una riga",
+"hoverBlock.desc_ratio_bar": "Barra token, distribuzione contesto o Top 3 modelli",
+"hoverBlock.desc_kv_list": "Elenco compatto di quote, velocità e contesto",
+"hoverBlock.desc_meta_line": "Due note compatte a sinistra e destra",
+"hoverBlock.desc_panel_metrics": "Griglia ridimensionabile di metriche in tempo reale",
+"hoverBlock.desc_panel_context": "Barra per canale e legenda dettagliata",
+"hoverBlock.desc_panel_quotas": "Avanzamento 5h/settimana e conto alla rovescia",
+"hoverBlock.desc_panel_live_tasks": "Sessioni attive e stato dei sotto-agenti",
 });
 return { I18N_MESSAGES_IT_IT };
 })();
@@ -75646,6 +75876,11 @@ onClick:(event)=>{event.stopPropagation();props.onReset();},
 const resetBtn = resetButton?.el || null;
 onCleanup(()=> resetButton?.destroy());
 const rightChildren =[statusTextEl,badgeEl];
+if(Array.isArray(props.headerActions)){
+for(const actionEl of props.headerActions){
+if(actionEl)rightChildren.push(actionEl);
+}
+}
 if(resetBtn)rightChildren.push(resetBtn);
 const headerRow = h('div',{className: 'collapsible-header-row'},[
 triggerBtn,
@@ -84880,63 +85115,59 @@ blk.items = blk.items.slice(0,colCap);
 }
 return blk;
 }
+function createAddMenuOptionBtn({icon,label,desc = '',meta = '',disabled = false,onClick}){
+const bodyChildren =[h('span',{className: 'select-option-text',text: label})];
+if(desc){
+bodyChildren.push(h('span',{className: 'hover-add-menu-desc',text: desc}));
+}
+return h(
+'button',
+{
+type: 'button',
+className: `select-option hover-add-menu-item${disabled ? ' is-disabled' : ''}`,
+disabled,
+onClick:(e)=>{
+e.stopPropagation();
+if(disabled)return;
+canvasMenu.close?.();
+onClick();
+},
+},
+[
+createSvgIcon(icon,{size: 13,className: 'hover-add-menu-icon'}),
+h('span',{className: 'select-option-body hover-add-menu-body'},bodyChildren),
+...(meta
+?[h('span',{className: 'text-muted select-option-meta is-dim',text: meta})]
+:[]),
+]
+);
+}
 function openAddBlockIntoCardMenu(afterBlockId,anchorEl){
 const blocks = getBlocks()||[];
 if(blocks.length >= MAX_HOVER_BLOCKS || !anchorEl)return;
 const existingPanels = new Set(blocks.map((b)=> b.type));
 const preferredOrder =['stat_row','ratio_bar','kv_list','meta_line','hero','card_header'];
 const atomicItems = preferredOrder.map((blkType)=>
-h(
-'button',
-{
-type: 'button',
-className: 'select-option hover-add-menu-item',
-onClick:(e)=>{
-e.stopPropagation();
-canvasMenu.close?.();
+createAddMenuOptionBtn({
+icon: HOVER_ATOMIC_ICON_MAP[blkType]|| 'layers',
+label: t(`hoverBlock.${blkType}`),
+desc: t(`hoverBlock.desc_${blkType}`),
+onClick:()=>{
 const blk = createWidthAwareHoverBlock(blkType);
 if(blk)insertBlockAfter(afterBlockId,blk);
 },
-},
-[
-createSvgIcon(HOVER_ATOMIC_ICON_MAP[blkType]|| 'layers',{
-size: 13,
-className: 'hover-add-menu-icon',
-}),
-h('span',{className: 'select-option-body'},[
-h('span',{className: 'select-option-text',text: t(`hoverBlock.${blkType}`)}),
-]),
-]
-)
+})
 );
 const panelItems = HOVER_PANEL_BLOCK_TYPES.map((panelKey)=>{
 const added = existingPanels.has(panelKey);
-return h(
-'button',
-{
-type: 'button',
-className: `select-option hover-add-menu-item${added ? ' is-disabled' : ''}`,
+return createAddMenuOptionBtn({
+icon: HOVER_PANEL_ICON_MAP[panelKey]|| 'layers',
+label: t(`module.${panelKey}`),
+desc: t(`hoverBlock.desc_panel_${panelKey}`),
+meta: added ? t('hoverBlock.addedTag'): '',
 disabled: added,
-onClick:(e)=>{
-e.stopPropagation();
-if(added)return;
-canvasMenu.close?.();
-insertBlockAfter(afterBlockId,{id: panelKey,type: panelKey});
-},
-},
-[
-createSvgIcon(HOVER_PANEL_ICON_MAP[panelKey]|| 'layers',{
-size: 13,
-className: 'hover-add-menu-icon',
-}),
-h('span',{className: 'select-option-body'},[
-h('span',{className: 'select-option-text',text: t(`module.${panelKey}`)}),
-]),
-...(added
-?[h('span',{className: 'text-muted select-option-meta is-dim',text: t('hoverBlock.addedTag')})]
-:[]),
-]
-);
+onClick:()=> insertBlockAfter(afterBlockId,{id: panelKey,type: panelKey}),
+});
 });
 canvasMenu.open({
 anchorEl,
@@ -84957,37 +85188,13 @@ function openAddBlockMenu(anchorEl){
 const blocks = getBlocks()||[];
 if(blocks.length >= MAX_HOVER_BLOCKS)return;
 const existingPanels = new Set(blocks.map((b)=> b.type));
-function createGroupItemBtn({icon,label,meta = '',disabled = false,onClick}){
-return h(
-'button',
-{
-type: 'button',
-className: `select-option hover-add-menu-item${disabled ? ' is-disabled' : ''}`,
-disabled,
-onClick:(e)=>{
-e.stopPropagation();
-if(disabled)return;
-canvasMenu.close?.();
-onClick();
-},
-},
-[
-createSvgIcon(icon,{size: 13,className: 'hover-add-menu-icon'}),
-h('span',{className: 'select-option-body'},[
-h('span',{className: 'select-option-text',text: label}),
-]),
-...(meta
-?[h('span',{className: 'text-muted select-option-meta is-dim',text: meta})]
-:[]),
-]
-);
-}
 const presetGroup = h('div',{className: 'hover-add-menu-group'},[
 h('span',{className: 'canvas-menu-section-label',text: t('hoverBlock.groupPresets')}),
 ...HOVER_BLOCK_PRESET_KEYS.map((presetKey)=>
-createGroupItemBtn({
+createAddMenuOptionBtn({
 icon: HOVER_PRESET_ICON_MAP[presetKey]|| 'layers',
 label: t(`hoverPreset.${presetKey}`),
+desc: t(`hoverPreset.desc_${presetKey}`),
 meta: t('hoverBlock.presetTag'),
 onClick:()=>{
 const prefix = hoverBlkNextId(presetKey.slice(0,3));
@@ -84997,32 +85204,34 @@ appendBlocks(presetBlocks,{startNewCard: true});
 })
 ),
 ]);
+const panelGroup = h('div',{className: 'hover-add-menu-group'},[
+h('span',{className: 'canvas-menu-section-label',text: t('hoverBlock.groupPanels')}),
+...HOVER_PANEL_BLOCK_TYPES.map((panelKey)=>{
+const added = existingPanels.has(panelKey);
+return createAddMenuOptionBtn({
+icon: HOVER_PANEL_ICON_MAP[panelKey]|| 'layers',
+label: t(`module.${panelKey}`),
+desc: t(`hoverBlock.desc_panel_${panelKey}`),
+meta: added ? t('hoverBlock.addedTag'): '',
+disabled: added,
+onClick:()=> appendBlocks([{id: panelKey,type: panelKey}],{startNewCard: true}),
+});
+}),
+]);
 const atomicItems = HOVER_ATOMIC_BLOCK_TYPES.map((blkType)=>
-createGroupItemBtn({
+createAddMenuOptionBtn({
 icon: HOVER_ATOMIC_ICON_MAP[blkType]|| 'layers',
 label: t(`hoverBlock.${blkType}`),
+desc: t(`hoverBlock.desc_${blkType}`),
 onClick:()=>{
 const blk = createWidthAwareHoverBlock(blkType);
 if(blk)appendBlocks([blk],{startNewCard: true});
 },
 })
 );
-const atomicGroup = h('div',{className: 'hover-add-menu-group'},[
+const atomicGroup = h('div',{className: 'hover-add-menu-group is-last'},[
 h('span',{className: 'canvas-menu-section-label',text: t('hoverBlock.groupAtomic')}),
 ...atomicItems,
-]);
-const panelGroup = h('div',{className: 'hover-add-menu-group is-last'},[
-h('span',{className: 'canvas-menu-section-label',text: t('hoverBlock.groupPanels')}),
-...HOVER_PANEL_BLOCK_TYPES.map((panelKey)=>{
-const added = existingPanels.has(panelKey);
-return createGroupItemBtn({
-icon: HOVER_PANEL_ICON_MAP[panelKey]|| 'layers',
-label: t(`module.${panelKey}`),
-meta: added ? t('hoverBlock.addedTag'): '',
-disabled: added,
-onClick:()=> appendBlocks([{id: panelKey,type: panelKey}],{startNewCard: true}),
-});
-}),
 ]);
 canvasMenu.open({
 anchorEl,
@@ -85030,7 +85239,7 @@ mode: 'inspect',
 align: 'center',
 wide: true,
 title: t('hoverBlock.addMenuTitle'),
-beforeContent:[presetGroup,atomicGroup,panelGroup],
+beforeContent:[presetGroup,panelGroup,atomicGroup],
 });
 }
 function openBlockPartMenu(blockId,partKey,anchorEl,extra ={}){
@@ -88199,6 +88408,10 @@ const normalizeClientHoverModules = normalizeHoverModules;
 const normalizeClientHoverSyncOverviewMetrics = normalizeHoverSyncOverviewMetrics;
 const packClientMetricBentoLayout = packMetricBentoLayout;
 const PANORAMA_TARGET_KEY = 'panorama';
+const MAX_HOVER_UNDO_STEPS = 20;
+function cloneHoverDraft(val){
+return val == null ? val : JSON.parse(JSON.stringify(val));
+}
 function getHoverWidthModeOptions(){
 return[
 {value: 'auto',label: t('settings.str.hoverWidthAuto')},
@@ -88216,6 +88429,8 @@ persistStructurePatch,
 onLayoutChange,
 overviewSettings,
 getContextAgentMode,
+getCapsuleHoverMode =()=> 'overview',
+setCapsuleHoverMode = null,
 getMountedCapsuleSlots =()=>[],
 getQuotas =()=> null,
 getPromptCacheAlertEnabled =()=> false,
@@ -88242,6 +88457,125 @@ let lastRenderedTarget = '';
 let lastRenderedWidthMode = '';
 let pendingResetMotion = false;
 let pendingWidthSwapMotion = false;
+
+const undoStacks = new Map();
+function captureUndoSnapshot(targetKey = selectedTarget){
+if(targetKey === PANORAMA_TARGET_KEY){
+return{
+isPanorama: true,
+hoverBlocks: cloneHoverDraft(draftHoverBlocks),
+hoverModules:[...draftHoverModules],
+hoverWidthMode: draftHoverWidthMode,
+hoverSyncOverviewMetrics: draftHoverSyncOverview,
+hoverMetricRows: draftHoverMetricRows,
+hoverMetricSizes:{...draftHoverMetricSizes},
+hoverMetricTextMode: draftHoverMetricTextMode,
+hoverMetrics:[...draftHoverMetrics],
+hoverModuleConfigs: cloneHoverDraft(draftHoverModuleConfigs),
+overviewSnapshot: draftHoverSyncOverview
+?{
+...cloneHoverDraft(overviewSettings.getMetricDraft()),
+overviewModuleConfigs: cloneHoverDraft(overviewSettings.getModuleConfigsDraft()),
+}
+: null,
+};
+}
+const prevEntry = draftHoverSlotLayouts[targetKey];
+return{
+isPanorama: false,
+slotKey: targetKey,
+slotEntry: prevEntry ? cloneHoverDraft(prevEntry): null,
+};
+}
+function pushUndoSnapshot(targetKey = selectedTarget){
+let stack = undoStacks.get(targetKey);
+if(!stack){
+stack =[];
+undoStacks.set(targetKey,stack);
+}
+stack.push(captureUndoSnapshot(targetKey));
+while(stack.length > MAX_HOVER_UNDO_STEPS){
+stack.shift();
+}
+}
+function hasUndoForTarget(targetKey = selectedTarget){
+const stack = undoStacks.get(targetKey);
+return Array.isArray(stack)&& stack.length > 0;
+}
+function performUndo(){
+const stack = undoStacks.get(selectedTarget);
+if(!Array.isArray(stack)|| stack.length === 0)return;
+closeCanvasMenu();
+const snap = stack.pop();
+if(!snap)return;
+if(!snap.isPanorama){
+const nextLayouts ={...draftHoverSlotLayouts};
+if(snap.slotEntry){
+nextLayouts[snap.slotKey]= cloneHoverDraft(snap.slotEntry);
+} else{
+delete nextLayouts[snap.slotKey];
+}
+draftHoverSlotLayouts = nextLayouts;
+syncHoverSectionMeta();
+onLayoutChange?.();
+void persistStructurePatch(
+hoverSection,
+{hoverSlotLayouts:{...draftHoverSlotLayouts}},
+'hoverBlock.undoDone'
+);
+return;
+}
+draftHoverBlocks = cloneHoverDraft(snap.hoverBlocks);
+draftHoverModules =[...snap.hoverModules];
+draftHoverWidthMode = snap.hoverWidthMode;
+draftHoverSyncOverview = snap.hoverSyncOverviewMetrics;
+draftHoverMetricRows = snap.hoverMetricRows;
+draftHoverMetricSizes ={...snap.hoverMetricSizes};
+draftHoverMetricTextMode = snap.hoverMetricTextMode;
+draftHoverMetrics =[...snap.hoverMetrics];
+draftHoverModuleConfigs = cloneHoverDraft(snap.hoverModuleConfigs);
+const patch ={
+hoverBlocks: draftHoverBlocks,
+hoverModules: draftHoverModules,
+hoverWidthMode: draftHoverWidthMode,
+hoverSyncOverviewMetrics: draftHoverSyncOverview,
+hoverMetricRows: draftHoverMetricRows,
+hoverMetricSizes:{...draftHoverMetricSizes},
+hoverMetricTextMode: draftHoverMetricTextMode,
+hoverMetricStyle: deriveClientMetricCardStyle(
+draftHoverMetricRows,
+draftHoverMetrics,
+draftHoverMetricSizes
+),
+hoverMetrics: draftHoverMetrics,
+hoverModuleConfigs: draftHoverModuleConfigs,
+};
+if(snap.hoverSyncOverviewMetrics && snap.overviewSnapshot){
+const ov = snap.overviewSnapshot;
+overviewSettings.applyMetricDraftPatch({
+metrics: ov.overviewMetrics,
+rows: ov.overviewMetricRows,
+sizes: ov.overviewMetricSizes,
+textMode: ov.overviewMetricTextMode,
+});
+if(ov.overviewModuleConfigs){
+overviewSettings.applyModuleConfigsDraft(ov.overviewModuleConfigs);
+}
+patch.overviewMetrics =[...ov.overviewMetrics];
+patch.overviewMetricRows = ov.overviewMetricRows;
+patch.overviewMetricSizes ={...ov.overviewMetricSizes};
+patch.overviewMetricTextMode = ov.overviewMetricTextMode;
+patch.overviewMetricStyle = deriveClientMetricCardStyle(
+ov.overviewMetricRows,
+ov.overviewMetrics,
+ov.overviewMetricSizes
+);
+patch.overviewModuleConfigs = cloneHoverDraft(ov.overviewModuleConfigs);
+}
+syncHoverSectionMeta();
+onLayoutChange?.();
+void persistStructurePatch(hoverSection,patch,'hoverBlock.undoDone');
+}
 function isEditingPanorama(){
 return selectedTarget === PANORAMA_TARGET_KEY;
 }
@@ -88318,6 +88652,9 @@ moduleConfigs: normalizeModuleConfigs(current.moduleConfigs),
 const rawNext = typeof updater === 'function' ? updater(baseEntry):{...baseEntry,...updater};
 const normalized = normalizeSingleSlotHoverLayout(slotKey,rawNext);
 if(!normalized)return;
+if(!previewOnly){
+pushUndoSnapshot(slotKey);
+}
 draftHoverSlotLayouts ={
 ...draftHoverSlotLayouts,
 [slotKey]: normalized,
@@ -88338,6 +88675,7 @@ if(!isEditingPanorama()){
 mutateActiveSlotLayout((entry)=>({...entry,blocks: normalized}));
 return;
 }
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 draftHoverBlocks = normalized;
 draftHoverModules = extractPanelModulesFromHoverBlocks(normalized);
 sharedStyleBus?.markCustomMutated?.();
@@ -88354,6 +88692,7 @@ if(!isEditingPanorama()){
 mutateActiveSlotLayout((entry)=>({...entry,metricSizes: normalized}));
 return;
 }
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 if(draftHoverSyncOverview){
 overviewSettings.applyMetricDraftPatch({sizes: normalized});
 syncHoverSectionMeta();
@@ -88393,6 +88732,7 @@ metricSizes: normalizeClientHoverMetricSizes(entry.metricSizes,normalized),
 }));
 return;
 }
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 if(draftHoverSyncOverview){
 overviewSettings.applyMetricDraftPatch({metrics: normalized});
 syncHoverSectionMeta();
@@ -88430,6 +88770,7 @@ if(!isEditingPanorama()){
 mutateActiveSlotLayout((entry)=>({...entry,moduleConfigs: normalized}));
 return;
 }
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 sharedStyleBus?.markCustomMutated?.();
 if(draftHoverSyncOverview){
 overviewSettings.applyModuleConfigsDraft(normalized);
@@ -88765,6 +89106,7 @@ closeCanvasMenu();
 const nextWidth = normalizeHoverWidthMode(val);
 if(isEditingPanorama()){
 if(nextWidth === draftHoverWidthMode)return;
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 draftHoverWidthMode = nextWidth;
 pendingWidthSwapMotion = true;
 sharedStyleBus?.markCustomMutated?.();
@@ -88784,6 +89126,33 @@ hoverWidthSwitch.el,
 const hoverTargetToolbarEl = h('div',{className: 'hover-target-toolbar'},[
 h('div',{className: 'hover-target-select-wrap'},[hoverTargetSelect.el]),
 ]);
+let pendingRecommendedHoverMode = 'overview';
+const hoverModeNoticeTextEl = h('span',{className: 'hover-mode-mismatch-text',text: ''});
+const hoverModeSwitchBtnEl = h('button',{
+type: 'button',
+className: 'hover-mode-mismatch-btn',
+text: '',
+onClick:(e)=>{
+e.stopPropagation();
+if(typeof setCapsuleHoverMode !== 'function')return;
+setCapsuleHoverMode(pendingRecommendedHoverMode);
+syncHoverSectionMeta();
+onLayoutChange?.();
+},
+});
+const hoverModeNoticeBarEl = h(
+'div',
+{className: 'hover-mode-mismatch-bar',hidden: true},
+[
+createSvgIcon('help-circle',{size: 12,className: 'hover-mode-mismatch-icon'}),
+hoverModeNoticeTextEl,
+hoverModeSwitchBtnEl,
+]
+);
+const hoverGuideHintEl = h('div',{
+className: 'hover-canvas-guide-hint',
+text: t('hoverBlock.canvasGuideHint'),
+});
 const hoverPreviewCanvas = h('div',{className: 'structure-preview-canvas is-hover-preview-stage'},[
 hoverPreviewTipEl,
 hoverMetricOverflowStrip.el,
@@ -88818,6 +89187,7 @@ if(!isEditingPanorama()){
 mutateActiveSlotLayout((entry)=>({...entry,metricRows: nextRows}));
 return;
 }
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 if(draftHoverSyncOverview){
 overviewSettings.applyMetricDraftPatch({rows: nextRows});
 syncHoverSectionMeta();
@@ -88860,6 +89230,7 @@ if(!isEditingPanorama()){
 mutateActiveSlotLayout((entry)=>({...entry,metricTextMode: nextMode}));
 return;
 }
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 if(draftHoverSyncOverview){
 overviewSettings.applyMetricDraftPatch({textMode: nextMode});
 syncHoverSectionMeta();
@@ -88885,6 +89256,7 @@ onUpdateModelValue:(val)=>{
 closeCanvasMenu();
 const nextSync = val !== 'off';
 if(nextSync === draftHoverSyncOverview)return;
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 if(!nextSync){
 const ov = overviewSettings.getMetricDraft();
 draftHoverMetricRows = ov.overviewMetricRows;
@@ -88939,16 +89311,29 @@ hoverMetricsInactiveHintEl,
 const hoverBottomCardEl = h('section',{className: 'panel structure-options-panel'},[
 hoverBottomFormEl,
 ]);
+const hoverUndoBtnTextEl = h('span',{text: t('hoverBlock.undoBtn')});
+const hoverUndoButton = Button({
+variant: 'ghost',
+className: 'hover-undo-btn',
+content:[hoverUndoBtnTextEl],
+onClick:(event)=>{
+event.stopPropagation();
+performUndo();
+},
+});
+patchAttr(hoverUndoButton.el,'hidden',true);
 const hoverSection = CollapsibleSection({
 collapsible: false,
 surface: 'canvas',
 headerLeft: hoverWidthWrapEl,
+headerActions:[hoverUndoButton.el],
 badgeText: t('settings.str.hoverBadgeCount',{count: draftHoverModules.length}),
 resetLabel: t('settings.str.hoverResetTargetBtn'),
 onReset:()=>{
 closeCanvasMenu();
 if(!isEditingPanorama()){
 if(!draftHoverSlotLayouts[selectedTarget])return;
+pushUndoSnapshot(selectedTarget);
 const nextLayouts ={...draftHoverSlotLayouts};
 delete nextLayouts[selectedTarget];
 draftHoverSlotLayouts = nextLayouts;
@@ -88962,6 +89347,7 @@ hoverSection,
 );
 return;
 }
+pushUndoSnapshot(PANORAMA_TARGET_KEY);
 draftHoverModules =[...DEFAULT_CLIENT_HOVER_MODULES];
 draftHoverBlocks = DEFAULT_HOVER_BLOCKS;
 draftHoverWidthMode = DEFAULT_HOVER_WIDTH_MODE;
@@ -88997,6 +89383,8 @@ hoverModuleConfigs: cloneDefaultHoverModuleConfigs(),
 },
 children:[
 hoverTargetToolbarEl,
+hoverModeNoticeBarEl,
+hoverGuideHintEl,
 hoverPreviewCanvas,
 hoverBottomCardEl,
 ],
@@ -89130,6 +89518,32 @@ isSameList(draftHoverMetrics,DEFAULT_CLIENT_HOVER_METRICS)&&
 JSON.stringify(draftHoverModuleConfigs)===
 JSON.stringify(DEFAULT_CLIENT_HOVER_MODULE_CONFIGS)
 : !draftHoverSlotLayouts[selectedTarget];
+const liveHoverMode = String(getCapsuleHoverMode?.()|| 'overview');
+let mismatchText = '';
+let mismatchBtnText = '';
+if(liveHoverMode === 'off'){
+mismatchText = t('hoverBlock.modeOffHint');
+mismatchBtnText = t('hoverBlock.modeEnableBtn');
+pendingRecommendedHoverMode = isPanorama ? 'overview' : 'slot';
+} else if(!isPanorama && liveHoverMode === 'overview'){
+mismatchText = t('hoverBlock.modePanoramaHint');
+mismatchBtnText = t('hoverBlock.modeSwitchToSlotBtn');
+pendingRecommendedHoverMode = 'slot';
+} else if(isPanorama && liveHoverMode === 'slot'){
+mismatchText = t('hoverBlock.modeSlotHint');
+mismatchBtnText = t('hoverBlock.modeSwitchToPanoramaBtn');
+pendingRecommendedHoverMode = 'overview';
+}
+const showMismatch = Boolean(mismatchText);
+patchAttr(hoverModeNoticeBarEl,'hidden',!showMismatch);
+if(showMismatch){
+patchText(hoverModeNoticeTextEl,mismatchText);
+patchText(hoverModeSwitchBtnEl,mismatchBtnText);
+patchAttr(hoverModeSwitchBtnEl,'hidden',typeof setCapsuleHoverMode !== 'function');
+}
+patchAttr(hoverGuideHintEl,'hidden',showMismatch || isEmptyHover);
+patchText(hoverGuideHintEl,t('hoverBlock.canvasGuideHint'));
+patchAttr(hoverUndoButton.el,'hidden',!hasUndoForTarget(selectedTarget));
 hoverSection.refs.setResetDisabled(isDefault);
 refreshHoverPreview();
 }
@@ -89177,6 +89591,8 @@ draftHoverModuleConfigs = normalizeHoverModuleConfigs(settings.hoverModuleConfig
 }
 function refreshLabels(){
 hoverSection.refs.setResetLabel(t('settings.str.hoverResetTargetBtn'));
+patchText(hoverUndoBtnTextEl,t('hoverBlock.undoBtn'));
+patchText(hoverGuideHintEl,t('hoverBlock.canvasGuideHint'));
 patchText(hoverMetricRowsLabelEl,t('settings.str.metricHeightLabel'));
 patchText(hoverMetricTextModeLabelEl,t('settings.str.metricTextModeLabel'));
 patchText(hoverSyncOverviewLabelEl,t('settings.str.hoverSyncOverviewLabel'));
@@ -89197,6 +89613,7 @@ selectedTarget = clean;
 syncHoverSectionMeta();
 }
 function destroy(){
+undoStacks.clear();
 stageMotion.clear();
 hoverPreviewHost.destroy();
 hoverTargetSelect.destroy();
@@ -89204,6 +89621,7 @@ hoverWidthSwitch.destroy();
 hoverMetricRowsSwitch.destroy();
 hoverMetricTextModeSwitch.destroy();
 hoverSyncOverviewToggle.destroy();
+hoverUndoButton.destroy();
 hoverSection.destroy();
 }
 return{
@@ -89225,6 +89643,9 @@ refs:{
 hoverPreviewHost,
 hoverTargetSelect,
 hoverWidthSwitch,
+hoverUndoButton,
+hoverModeNoticeBarEl,
+hoverModeSwitchBtnEl,
 hoverMetricOverflowStrip,
 hoverModuleAddSlot,
 hoverMetricRowsSwitch,
@@ -91256,10 +91677,19 @@ popoverWidthModeToggle.destroy();
 contextAgentModeToggle.destroy();
 mountSection.destroy();
 }
+function setCapsuleHoverMode(nextMode){
+const clean = normalizeCapsuleHoverMode(nextMode);
+if(clean === draftCapsuleHoverMode)return clean;
+draftCapsuleHoverMode = clean;
+if(draftCapsuleHoverMode === 'off')hideMountLiveHover();
+syncMountSectionMeta();
+return clean;
+}
 return{
 el: mountSection.el,
 section: mountSection,
 getDraftSettings,
+setCapsuleHoverMode,
 renderSettings,
 refreshLabels,
 setVisible,
@@ -91508,6 +91938,13 @@ const hoverSettings = HoverSettingsSection({
 canvasMenu,closeCanvasMenu,buildDraftTelemetry,isStructureVisible,persistStructurePatch,
 onLayoutChange: props.onLayoutChange,overviewSettings,
 getContextAgentMode:()=> mountSettings.getDraftSettings().contextAgentMode,
+getCapsuleHoverMode:()=> mountSettings.getDraftSettings().capsuleHoverMode,
+setCapsuleHoverMode:(nextMode)=>{
+const applied = mountSettings.setCapsuleHoverMode(nextMode);
+sharedStyleBus?.markCustomMutated?.();
+void persistStructurePatch(hoverSection,{capsuleHoverMode: applied});
+return applied;
+},
 getMountedCapsuleSlots:()=> mountSettings.getDraftSettings().topbarCapsuleSlots,
 getQuotas:()=> latestQuotas,
 getPromptCacheAlertEnabled:()=> latestSettings?.promptCacheAlertEnabled === true,

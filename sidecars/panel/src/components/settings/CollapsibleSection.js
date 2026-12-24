@@ -76,6 +76,11 @@ export const CollapsibleSection = defineComponent({
     onCleanup(() => resetButton?.destroy());
 
     const rightChildren = [statusTextEl, badgeEl];
+    if (Array.isArray(props.headerActions)) {
+      for (const actionEl of props.headerActions) {
+        if (actionEl) rightChildren.push(actionEl);
+      }
+    }
     if (resetBtn) rightChildren.push(resetBtn);
 
     const headerRow = h('div', { className: 'collapsible-header-row' }, [

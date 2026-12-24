@@ -62,13 +62,20 @@ import { resolveOverlayCtxInspectorAgentId } from '../../domain/telemetrySelecto
 import { applyCanvasSlotSelection } from '../../components/settings/CanvasSlotMenu.js';
 import { CollapsibleSection } from '../../components/settings/CollapsibleSection.js';
 import { StageRuleEditor } from '../../components/settings/StageRuleEditor.js';
+import { Button } from '../../components/ui/Button.js';
 import { CustomSelect } from '../../components/ui/CustomSelect.js';
 import { SegmentedControl } from '../../components/ui/SegmentedControl.js';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch.js';
+import { createSvgIcon } from '../../icons/SvgIcon.js';
 import { createHoverBlockEditor } from './hoverBlockEditor.js';
 import { createModuleSubEditor } from './moduleSubEditor.js';
 
 const PANORAMA_TARGET_KEY = 'panorama';
+const MAX_HOVER_UNDO_STEPS = 20;
+
+function cloneHoverDraft(val) {
+  return val == null ? val : JSON.parse(JSON.stringify(val));
+}
 
 function getHoverWidthModeOptions() {
   return [
@@ -88,6 +95,8 @@ export function HoverSettingsSection({
   onLayoutChange,
   overviewSettings,
   getContextAgentMode,
+  getCapsuleHoverMode = () => 'overview',
+  setCapsuleHoverMode = null,
   getMountedCapsuleSlots = () => [],
   getQuotas = () => null,
   getPromptCacheAlertEnabled = () => false,
@@ -115,6 +124,134 @@ export function HoverSettingsSection({
   let lastRenderedWidthMode = '';
   let pendingResetMotion = false;
   let pendingWidthSwapMotion = false;
+  /** @type {Map<string, Array<any>>} */
+  const undoStacks = new Map();
+
+  function captureUndoSnapshot(targetKey = selectedTarget) {
+    if (targetKey === PANORAMA_TARGET_KEY) {
+      return {
+        isPanorama: true,
+        hoverBlocks: cloneHoverDraft(draftHoverBlocks),
+        hoverModules: [...draftHoverModules],
+        hoverWidthMode: draftHoverWidthMode,
+        hoverSyncOverviewMetrics: draftHoverSyncOverview,
+        hoverMetricRows: draftHoverMetricRows,
+        hoverMetricSizes: { ...draftHoverMetricSizes },
+        hoverMetricTextMode: draftHoverMetricTextMode,
+        hoverMetrics: [...draftHoverMetrics],
+        hoverModuleConfigs: cloneHoverDraft(draftHoverModuleConfigs),
+        overviewSnapshot: draftHoverSyncOverview
+          ? {
+              ...cloneHoverDraft(overviewSettings.getMetricDraft()),
+              overviewModuleConfigs: cloneHoverDraft(overviewSettings.getModuleConfigsDraft()),
+            }
+          : null,
+      };
+    }
+    const prevEntry = draftHoverSlotLayouts[targetKey];
+    return {
+      isPanorama: false,
+      slotKey: targetKey,
+      slotEntry: prevEntry ? cloneHoverDraft(prevEntry) : null,
+    };
+  }
+
+  function pushUndoSnapshot(targetKey = selectedTarget) {
+    let stack = undoStacks.get(targetKey);
+    if (!stack) {
+      stack = [];
+      undoStacks.set(targetKey, stack);
+    }
+    stack.push(captureUndoSnapshot(targetKey));
+    while (stack.length > MAX_HOVER_UNDO_STEPS) {
+      stack.shift();
+    }
+  }
+
+  function hasUndoForTarget(targetKey = selectedTarget) {
+    const stack = undoStacks.get(targetKey);
+    return Array.isArray(stack) && stack.length > 0;
+  }
+
+  function performUndo() {
+    const stack = undoStacks.get(selectedTarget);
+    if (!Array.isArray(stack) || stack.length === 0) return;
+    closeCanvasMenu();
+    const snap = stack.pop();
+    if (!snap) return;
+
+    if (!snap.isPanorama) {
+      const nextLayouts = { ...draftHoverSlotLayouts };
+      if (snap.slotEntry) {
+        nextLayouts[snap.slotKey] = cloneHoverDraft(snap.slotEntry);
+      } else {
+        delete nextLayouts[snap.slotKey];
+      }
+      draftHoverSlotLayouts = nextLayouts;
+      syncHoverSectionMeta();
+      onLayoutChange?.();
+      void persistStructurePatch(
+        hoverSection,
+        { hoverSlotLayouts: { ...draftHoverSlotLayouts } },
+        'hoverBlock.undoDone'
+      );
+      return;
+    }
+
+    draftHoverBlocks = cloneHoverDraft(snap.hoverBlocks);
+    draftHoverModules = [...snap.hoverModules];
+    draftHoverWidthMode = snap.hoverWidthMode;
+    draftHoverSyncOverview = snap.hoverSyncOverviewMetrics;
+    draftHoverMetricRows = snap.hoverMetricRows;
+    draftHoverMetricSizes = { ...snap.hoverMetricSizes };
+    draftHoverMetricTextMode = snap.hoverMetricTextMode;
+    draftHoverMetrics = [...snap.hoverMetrics];
+    draftHoverModuleConfigs = cloneHoverDraft(snap.hoverModuleConfigs);
+
+    const patch = {
+      hoverBlocks: draftHoverBlocks,
+      hoverModules: draftHoverModules,
+      hoverWidthMode: draftHoverWidthMode,
+      hoverSyncOverviewMetrics: draftHoverSyncOverview,
+      hoverMetricRows: draftHoverMetricRows,
+      hoverMetricSizes: { ...draftHoverMetricSizes },
+      hoverMetricTextMode: draftHoverMetricTextMode,
+      hoverMetricStyle: deriveClientMetricCardStyle(
+        draftHoverMetricRows,
+        draftHoverMetrics,
+        draftHoverMetricSizes
+      ),
+      hoverMetrics: draftHoverMetrics,
+      hoverModuleConfigs: draftHoverModuleConfigs,
+    };
+
+    if (snap.hoverSyncOverviewMetrics && snap.overviewSnapshot) {
+      const ov = snap.overviewSnapshot;
+      overviewSettings.applyMetricDraftPatch({
+        metrics: ov.overviewMetrics,
+        rows: ov.overviewMetricRows,
+        sizes: ov.overviewMetricSizes,
+        textMode: ov.overviewMetricTextMode,
+      });
+      if (ov.overviewModuleConfigs) {
+        overviewSettings.applyModuleConfigsDraft(ov.overviewModuleConfigs);
+      }
+      patch.overviewMetrics = [...ov.overviewMetrics];
+      patch.overviewMetricRows = ov.overviewMetricRows;
+      patch.overviewMetricSizes = { ...ov.overviewMetricSizes };
+      patch.overviewMetricTextMode = ov.overviewMetricTextMode;
+      patch.overviewMetricStyle = deriveClientMetricCardStyle(
+        ov.overviewMetricRows,
+        ov.overviewMetrics,
+        ov.overviewMetricSizes
+      );
+      patch.overviewModuleConfigs = cloneHoverDraft(ov.overviewModuleConfigs);
+    }
+
+    syncHoverSectionMeta();
+    onLayoutChange?.();
+    void persistStructurePatch(hoverSection, patch, 'hoverBlock.undoDone');
+  }
 
   function isEditingPanorama() {
     return selectedTarget === PANORAMA_TARGET_KEY;
@@ -200,6 +337,9 @@ export function HoverSettingsSection({
     const rawNext = typeof updater === 'function' ? updater(baseEntry) : { ...baseEntry, ...updater };
     const normalized = normalizeSingleSlotHoverLayout(slotKey, rawNext);
     if (!normalized) return;
+    if (!previewOnly) {
+      pushUndoSnapshot(slotKey);
+    }
     draftHoverSlotLayouts = {
       ...draftHoverSlotLayouts,
       [slotKey]: normalized,
@@ -221,6 +361,7 @@ export function HoverSettingsSection({
       mutateActiveSlotLayout((entry) => ({ ...entry, blocks: normalized }));
       return;
     }
+    pushUndoSnapshot(PANORAMA_TARGET_KEY);
     draftHoverBlocks = normalized;
     draftHoverModules = extractPanelModulesFromHoverBlocks(normalized);
     sharedStyleBus?.markCustomMutated?.();
@@ -238,6 +379,7 @@ export function HoverSettingsSection({
       mutateActiveSlotLayout((entry) => ({ ...entry, metricSizes: normalized }));
       return;
     }
+    pushUndoSnapshot(PANORAMA_TARGET_KEY);
     if (draftHoverSyncOverview) {
       overviewSettings.applyMetricDraftPatch({ sizes: normalized });
       syncHoverSectionMeta();
@@ -278,6 +420,7 @@ export function HoverSettingsSection({
       }));
       return;
     }
+    pushUndoSnapshot(PANORAMA_TARGET_KEY);
     if (draftHoverSyncOverview) {
       overviewSettings.applyMetricDraftPatch({ metrics: normalized });
       syncHoverSectionMeta();
@@ -316,6 +459,7 @@ export function HoverSettingsSection({
       mutateActiveSlotLayout((entry) => ({ ...entry, moduleConfigs: normalized }));
       return;
     }
+    pushUndoSnapshot(PANORAMA_TARGET_KEY);
     sharedStyleBus?.markCustomMutated?.();
     if (draftHoverSyncOverview) {
       overviewSettings.applyModuleConfigsDraft(normalized);
@@ -675,6 +819,7 @@ export function HoverSettingsSection({
       const nextWidth = normalizeHoverWidthMode(val);
       if (isEditingPanorama()) {
         if (nextWidth === draftHoverWidthMode) return;
+        pushUndoSnapshot(PANORAMA_TARGET_KEY);
         draftHoverWidthMode = nextWidth;
         pendingWidthSwapMotion = true;
         sharedStyleBus?.markCustomMutated?.();
@@ -695,6 +840,34 @@ export function HoverSettingsSection({
   const hoverTargetToolbarEl = h('div', { className: 'hover-target-toolbar' }, [
     h('div', { className: 'hover-target-select-wrap' }, [hoverTargetSelect.el]),
   ]);
+
+  let pendingRecommendedHoverMode = 'overview';
+  const hoverModeNoticeTextEl = h('span', { className: 'hover-mode-mismatch-text', text: '' });
+  const hoverModeSwitchBtnEl = h('button', {
+    type: 'button',
+    className: 'hover-mode-mismatch-btn',
+    text: '',
+    onClick: (e) => {
+      e.stopPropagation();
+      if (typeof setCapsuleHoverMode !== 'function') return;
+      setCapsuleHoverMode(pendingRecommendedHoverMode);
+      syncHoverSectionMeta();
+      onLayoutChange?.();
+    },
+  });
+  const hoverModeNoticeBarEl = h(
+    'div',
+    { className: 'hover-mode-mismatch-bar', hidden: true },
+    [
+      createSvgIcon('help-circle', { size: 12, className: 'hover-mode-mismatch-icon' }),
+      hoverModeNoticeTextEl,
+      hoverModeSwitchBtnEl,
+    ]
+  );
+  const hoverGuideHintEl = h('div', {
+    className: 'hover-canvas-guide-hint',
+    text: t('hoverBlock.canvasGuideHint'),
+  });
 
   const hoverPreviewCanvas = h('div', { className: 'structure-preview-canvas is-hover-preview-stage' }, [
     hoverPreviewTipEl,
@@ -732,6 +905,7 @@ export function HoverSettingsSection({
         mutateActiveSlotLayout((entry) => ({ ...entry, metricRows: nextRows }));
         return;
       }
+      pushUndoSnapshot(PANORAMA_TARGET_KEY);
       if (draftHoverSyncOverview) {
         overviewSettings.applyMetricDraftPatch({ rows: nextRows });
         syncHoverSectionMeta();
@@ -775,6 +949,7 @@ export function HoverSettingsSection({
         mutateActiveSlotLayout((entry) => ({ ...entry, metricTextMode: nextMode }));
         return;
       }
+      pushUndoSnapshot(PANORAMA_TARGET_KEY);
       if (draftHoverSyncOverview) {
         overviewSettings.applyMetricDraftPatch({ textMode: nextMode });
         syncHoverSectionMeta();
@@ -801,6 +976,7 @@ export function HoverSettingsSection({
       closeCanvasMenu();
       const nextSync = val !== 'off';
       if (nextSync === draftHoverSyncOverview) return;
+      pushUndoSnapshot(PANORAMA_TARGET_KEY);
       if (!nextSync) {
         const ov = overviewSettings.getMetricDraft();
         draftHoverMetricRows = ov.overviewMetricRows;
@@ -857,16 +1033,30 @@ export function HoverSettingsSection({
     hoverBottomFormEl,
   ]);
 
+  const hoverUndoBtnTextEl = h('span', { text: t('hoverBlock.undoBtn') });
+  const hoverUndoButton = Button({
+    variant: 'ghost',
+    className: 'hover-undo-btn',
+    content: [hoverUndoBtnTextEl],
+    onClick: (event) => {
+      event.stopPropagation();
+      performUndo();
+    },
+  });
+  patchAttr(hoverUndoButton.el, 'hidden', true);
+
   const hoverSection = CollapsibleSection({
     collapsible: false,
     surface: 'canvas',
     headerLeft: hoverWidthWrapEl,
+    headerActions: [hoverUndoButton.el],
     badgeText: t('settings.str.hoverBadgeCount', { count: draftHoverModules.length }),
     resetLabel: t('settings.str.hoverResetTargetBtn'),
     onReset: () => {
       closeCanvasMenu();
       if (!isEditingPanorama()) {
         if (!draftHoverSlotLayouts[selectedTarget]) return;
+        pushUndoSnapshot(selectedTarget);
         const nextLayouts = { ...draftHoverSlotLayouts };
         delete nextLayouts[selectedTarget];
         draftHoverSlotLayouts = nextLayouts;
@@ -880,6 +1070,7 @@ export function HoverSettingsSection({
         );
         return;
       }
+      pushUndoSnapshot(PANORAMA_TARGET_KEY);
       draftHoverModules = [...DEFAULT_CLIENT_HOVER_MODULES];
       draftHoverBlocks = DEFAULT_HOVER_BLOCKS;
       draftHoverWidthMode = DEFAULT_HOVER_WIDTH_MODE;
@@ -915,6 +1106,8 @@ export function HoverSettingsSection({
     },
     children: [
       hoverTargetToolbarEl,
+      hoverModeNoticeBarEl,
+      hoverGuideHintEl,
       hoverPreviewCanvas,
       hoverBottomCardEl,
     ],
@@ -1062,6 +1255,33 @@ export function HoverSettingsSection({
           JSON.stringify(DEFAULT_CLIENT_HOVER_MODULE_CONFIGS)
       : !draftHoverSlotLayouts[selectedTarget];
 
+    const liveHoverMode = String(getCapsuleHoverMode?.() || 'overview');
+    let mismatchText = '';
+    let mismatchBtnText = '';
+    if (liveHoverMode === 'off') {
+      mismatchText = t('hoverBlock.modeOffHint');
+      mismatchBtnText = t('hoverBlock.modeEnableBtn');
+      pendingRecommendedHoverMode = isPanorama ? 'overview' : 'slot';
+    } else if (!isPanorama && liveHoverMode === 'overview') {
+      mismatchText = t('hoverBlock.modePanoramaHint');
+      mismatchBtnText = t('hoverBlock.modeSwitchToSlotBtn');
+      pendingRecommendedHoverMode = 'slot';
+    } else if (isPanorama && liveHoverMode === 'slot') {
+      mismatchText = t('hoverBlock.modeSlotHint');
+      mismatchBtnText = t('hoverBlock.modeSwitchToPanoramaBtn');
+      pendingRecommendedHoverMode = 'overview';
+    }
+    const showMismatch = Boolean(mismatchText);
+    patchAttr(hoverModeNoticeBarEl, 'hidden', !showMismatch);
+    if (showMismatch) {
+      patchText(hoverModeNoticeTextEl, mismatchText);
+      patchText(hoverModeSwitchBtnEl, mismatchBtnText);
+      patchAttr(hoverModeSwitchBtnEl, 'hidden', typeof setCapsuleHoverMode !== 'function');
+    }
+    patchAttr(hoverGuideHintEl, 'hidden', showMismatch || isEmptyHover);
+    patchText(hoverGuideHintEl, t('hoverBlock.canvasGuideHint'));
+    patchAttr(hoverUndoButton.el, 'hidden', !hasUndoForTarget(selectedTarget));
+
     hoverSection.refs.setResetDisabled(isDefault);
     refreshHoverPreview();
   }
@@ -1112,6 +1332,8 @@ export function HoverSettingsSection({
 
   function refreshLabels() {
     hoverSection.refs.setResetLabel(t('settings.str.hoverResetTargetBtn'));
+    patchText(hoverUndoBtnTextEl, t('hoverBlock.undoBtn'));
+    patchText(hoverGuideHintEl, t('hoverBlock.canvasGuideHint'));
     patchText(hoverMetricRowsLabelEl, t('settings.str.metricHeightLabel'));
     patchText(hoverMetricTextModeLabelEl, t('settings.str.metricTextModeLabel'));
     patchText(hoverSyncOverviewLabelEl, t('settings.str.hoverSyncOverviewLabel'));
@@ -1136,6 +1358,7 @@ export function HoverSettingsSection({
   }
 
   function destroy() {
+    undoStacks.clear();
     stageMotion.clear();
     hoverPreviewHost.destroy();
     hoverTargetSelect.destroy();
@@ -1143,6 +1366,7 @@ export function HoverSettingsSection({
     hoverMetricRowsSwitch.destroy();
     hoverMetricTextModeSwitch.destroy();
     hoverSyncOverviewToggle.destroy();
+    hoverUndoButton.destroy();
     hoverSection.destroy();
   }
 
@@ -1165,6 +1389,9 @@ export function HoverSettingsSection({
       hoverPreviewHost,
       hoverTargetSelect,
       hoverWidthSwitch,
+      hoverUndoButton,
+      hoverModeNoticeBarEl,
+      hoverModeSwitchBtnEl,
       hoverMetricOverflowStrip,
       hoverModuleAddSlot,
       hoverMetricRowsSwitch,

@@ -272,6 +272,13 @@ export const SettingsStructureTab = defineComponent({
       canvasMenu, closeCanvasMenu, buildDraftTelemetry, isStructureVisible, persistStructurePatch,
       onLayoutChange: props.onLayoutChange, overviewSettings,
       getContextAgentMode: () => mountSettings.getDraftSettings().contextAgentMode,
+      getCapsuleHoverMode: () => mountSettings.getDraftSettings().capsuleHoverMode,
+      setCapsuleHoverMode: (nextMode) => {
+        const applied = mountSettings.setCapsuleHoverMode(nextMode);
+        sharedStyleBus?.markCustomMutated?.();
+        void persistStructurePatch(hoverSection, { capsuleHoverMode: applied });
+        return applied;
+      },
       getMountedCapsuleSlots: () => mountSettings.getDraftSettings().topbarCapsuleSlots,
       getQuotas: () => latestQuotas,
       getPromptCacheAlertEnabled: () => latestSettings?.promptCacheAlertEnabled === true,

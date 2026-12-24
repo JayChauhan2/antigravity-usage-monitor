@@ -415,63 +415,60 @@ export function createHoverBlockEditor({
     return blk;
   }
 
+  function createAddMenuOptionBtn({ icon, label, desc = '', meta = '', disabled = false, onClick }) {
+    const bodyChildren = [h('span', { className: 'select-option-text', text: label })];
+    if (desc) {
+      bodyChildren.push(h('span', { className: 'hover-add-menu-desc', text: desc }));
+    }
+    return h(
+      'button',
+      {
+        type: 'button',
+        className: `select-option hover-add-menu-item${disabled ? ' is-disabled' : ''}`,
+        disabled,
+        onClick: (e) => {
+          e.stopPropagation();
+          if (disabled) return;
+          canvasMenu.close?.();
+          onClick();
+        },
+      },
+      [
+        createSvgIcon(icon, { size: 13, className: 'hover-add-menu-icon' }),
+        h('span', { className: 'select-option-body hover-add-menu-body' }, bodyChildren),
+        ...(meta
+          ? [h('span', { className: 'text-muted select-option-meta is-dim', text: meta })]
+          : []),
+      ]
+    );
+  }
+
   function openAddBlockIntoCardMenu(afterBlockId, anchorEl) {
     const blocks = getBlocks() || [];
     if (blocks.length >= MAX_HOVER_BLOCKS || !anchorEl) return;
     const existingPanels = new Set(blocks.map((b) => b.type));
     const preferredOrder = ['stat_row', 'ratio_bar', 'kv_list', 'meta_line', 'hero', 'card_header'];
     const atomicItems = preferredOrder.map((blkType) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'select-option hover-add-menu-item',
-          onClick: (e) => {
-            e.stopPropagation();
-            canvasMenu.close?.();
-            const blk = createWidthAwareHoverBlock(blkType);
-            if (blk) insertBlockAfter(afterBlockId, blk);
-          },
+      createAddMenuOptionBtn({
+        icon: HOVER_ATOMIC_ICON_MAP[blkType] || 'layers',
+        label: t(`hoverBlock.${blkType}`),
+        desc: t(`hoverBlock.desc_${blkType}`),
+        onClick: () => {
+          const blk = createWidthAwareHoverBlock(blkType);
+          if (blk) insertBlockAfter(afterBlockId, blk);
         },
-        [
-          createSvgIcon(HOVER_ATOMIC_ICON_MAP[blkType] || 'layers', {
-            size: 13,
-            className: 'hover-add-menu-icon',
-          }),
-          h('span', { className: 'select-option-body' }, [
-            h('span', { className: 'select-option-text', text: t(`hoverBlock.${blkType}`) }),
-          ]),
-        ]
-      )
+      })
     );
     const panelItems = HOVER_PANEL_BLOCK_TYPES.map((panelKey) => {
       const added = existingPanels.has(panelKey);
-      return h(
-        'button',
-        {
-          type: 'button',
-          className: `select-option hover-add-menu-item${added ? ' is-disabled' : ''}`,
-          disabled: added,
-          onClick: (e) => {
-            e.stopPropagation();
-            if (added) return;
-            canvasMenu.close?.();
-            insertBlockAfter(afterBlockId, { id: panelKey, type: panelKey });
-          },
-        },
-        [
-          createSvgIcon(HOVER_PANEL_ICON_MAP[panelKey] || 'layers', {
-            size: 13,
-            className: 'hover-add-menu-icon',
-          }),
-          h('span', { className: 'select-option-body' }, [
-            h('span', { className: 'select-option-text', text: t(`module.${panelKey}`) }),
-          ]),
-          ...(added
-            ? [h('span', { className: 'text-muted select-option-meta is-dim', text: t('hoverBlock.addedTag') })]
-            : []),
-        ]
-      );
+      return createAddMenuOptionBtn({
+        icon: HOVER_PANEL_ICON_MAP[panelKey] || 'layers',
+        label: t(`module.${panelKey}`),
+        desc: t(`hoverBlock.desc_panel_${panelKey}`),
+        meta: added ? t('hoverBlock.addedTag') : '',
+        disabled: added,
+        onClick: () => insertBlockAfter(afterBlockId, { id: panelKey, type: panelKey }),
+      });
     });
     canvasMenu.open({
       anchorEl,
@@ -495,38 +492,13 @@ export function createHoverBlockEditor({
 
     const existingPanels = new Set(blocks.map((b) => b.type));
 
-    function createGroupItemBtn({ icon, label, meta = '', disabled = false, onClick }) {
-      return h(
-        'button',
-        {
-          type: 'button',
-          className: `select-option hover-add-menu-item${disabled ? ' is-disabled' : ''}`,
-          disabled,
-          onClick: (e) => {
-            e.stopPropagation();
-            if (disabled) return;
-            canvasMenu.close?.();
-            onClick();
-          },
-        },
-        [
-          createSvgIcon(icon, { size: 13, className: 'hover-add-menu-icon' }),
-          h('span', { className: 'select-option-body' }, [
-            h('span', { className: 'select-option-text', text: label }),
-          ]),
-          ...(meta
-            ? [h('span', { className: 'text-muted select-option-meta is-dim', text: meta })]
-            : []),
-        ]
-      );
-    }
-
     const presetGroup = h('div', { className: 'hover-add-menu-group' }, [
       h('span', { className: 'canvas-menu-section-label', text: t('hoverBlock.groupPresets') }),
       ...HOVER_BLOCK_PRESET_KEYS.map((presetKey) =>
-        createGroupItemBtn({
+        createAddMenuOptionBtn({
           icon: HOVER_PRESET_ICON_MAP[presetKey] || 'layers',
           label: t(`hoverPreset.${presetKey}`),
+          desc: t(`hoverPreset.desc_${presetKey}`),
           meta: t('hoverBlock.presetTag'),
           onClick: () => {
             const prefix = hoverBlkNextId(presetKey.slice(0, 3));
@@ -537,33 +509,35 @@ export function createHoverBlockEditor({
       ),
     ]);
 
+    const panelGroup = h('div', { className: 'hover-add-menu-group' }, [
+      h('span', { className: 'canvas-menu-section-label', text: t('hoverBlock.groupPanels') }),
+      ...HOVER_PANEL_BLOCK_TYPES.map((panelKey) => {
+        const added = existingPanels.has(panelKey);
+        return createAddMenuOptionBtn({
+          icon: HOVER_PANEL_ICON_MAP[panelKey] || 'layers',
+          label: t(`module.${panelKey}`),
+          desc: t(`hoverBlock.desc_panel_${panelKey}`),
+          meta: added ? t('hoverBlock.addedTag') : '',
+          disabled: added,
+          onClick: () => appendBlocks([{ id: panelKey, type: panelKey }], { startNewCard: true }),
+        });
+      }),
+    ]);
+
     const atomicItems = HOVER_ATOMIC_BLOCK_TYPES.map((blkType) =>
-      createGroupItemBtn({
+      createAddMenuOptionBtn({
         icon: HOVER_ATOMIC_ICON_MAP[blkType] || 'layers',
         label: t(`hoverBlock.${blkType}`),
+        desc: t(`hoverBlock.desc_${blkType}`),
         onClick: () => {
           const blk = createWidthAwareHoverBlock(blkType);
           if (blk) appendBlocks([blk], { startNewCard: true });
         },
       })
     );
-    const atomicGroup = h('div', { className: 'hover-add-menu-group' }, [
+    const atomicGroup = h('div', { className: 'hover-add-menu-group is-last' }, [
       h('span', { className: 'canvas-menu-section-label', text: t('hoverBlock.groupAtomic') }),
       ...atomicItems,
-    ]);
-
-    const panelGroup = h('div', { className: 'hover-add-menu-group is-last' }, [
-      h('span', { className: 'canvas-menu-section-label', text: t('hoverBlock.groupPanels') }),
-      ...HOVER_PANEL_BLOCK_TYPES.map((panelKey) => {
-        const added = existingPanels.has(panelKey);
-        return createGroupItemBtn({
-          icon: HOVER_PANEL_ICON_MAP[panelKey] || 'layers',
-          label: t(`module.${panelKey}`),
-          meta: added ? t('hoverBlock.addedTag') : '',
-          disabled: added,
-          onClick: () => appendBlocks([{ id: panelKey, type: panelKey }], { startNewCard: true }),
-        });
-      }),
     ]);
 
     canvasMenu.open({
@@ -572,7 +546,7 @@ export function createHoverBlockEditor({
       align: 'center',
       wide: true,
       title: t('hoverBlock.addMenuTitle'),
-      beforeContent: [presetGroup, atomicGroup, panelGroup],
+      beforeContent: [presetGroup, panelGroup, atomicGroup],
     });
   }
 

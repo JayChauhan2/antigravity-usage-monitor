@@ -675,12 +675,16 @@ test('4. SettingsStructureTab Hover editor: target ordering, categorized + Add m
     assert.equal(hoverPreviewHost.getActiveBlocks().length, 5);
     assert.equal(hoverPreviewHost.getActiveBlocks()[4].type, 'quotas');
 
-    // Open bottom `+ 添加新卡片 / 组合 / 专业组件` menu and click 2nd starter kit ("Token 缓存组合")
+    // Open bottom `+ 添加内容` menu and click 2nd starter kit ("Token 缓存组合")
     const addBtn = hoverModuleAddSlot.el.querySelector('button') || hoverModuleAddSlot.el;
-    assert.match(addBtn.textContent, /添加新卡片/);
+    assert.match(addBtn.textContent, /添加内容/);
     addBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
     const addMenuItems = tab.el.querySelectorAll('.hover-add-menu-item');
-    assert.ok(addMenuItems.length >= 10, 'add menu should show presets, atomic blocks, and full panels');
+    assert.ok(addMenuItems.length >= 10, 'add menu should show templates, full modules, and single rows');
+    assert.ok(
+      tab.el.querySelectorAll('.hover-add-menu-desc').length >= 10,
+      'add menu items include plain 1-line descriptions for beginners'
+    );
     // 2nd item is token_summary preset -> auto-prepends card_break because previous block is atomic!
     addMenuItems[1].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
@@ -1736,6 +1740,90 @@ test('9. Hover editor add/edit/delete/width/target motion triggers cleanly and s
     globalThis.requestAnimationFrame = prevRaf;
     globalThis.cancelAnimationFrame = prevCancelRaf;
     env.window.matchMedia = prevMatchMedia;
+    env.cleanup();
+  }
+});
+
+test('10. Beginner-friendly UX: mode-mismatch 1-click switch, per-target Undo (including after Reset), and plain add-menu descriptions', async () => {
+  const savedPatches = [];
+  const env = setupDomEnv(async (url, opts) => {
+    if (String(url).includes('/api/settings') && opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      savedPatches.push(body);
+      return { ok: true, status: 200, json: async () => ({ ok: true, settings: body }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+  });
+  try {
+    setI18nLanguage('zh-CN');
+    uiStore.setState({
+      activeView: 'settings',
+      settingsSubTab: 'structure',
+      settingsStructureTab: 'hover',
+      monitorVisible: true,
+    });
+    const tab = SettingsStructureTab({});
+    env.document.body.appendChild(tab.el);
+    const initialSettings = normalizeFullSettings({
+      capsuleHoverMode: 'overview',
+      topbarCapsuleSlots: ['context', 'tps'],
+    });
+    telemetryStore.setState({ telemetry: { settings: initialSettings } });
+    tab.refs.renderSettings(initialSettings);
+
+    const { hoverSection, hoverTargetSelect, hoverPreviewHost } = tab.refs;
+    const mismatchBar = hoverSection.el.querySelector('.hover-mode-mismatch-bar');
+    const mismatchBtn = hoverSection.el.querySelector('.hover-mode-mismatch-btn');
+    const guideHint = hoverSection.el.querySelector('.hover-canvas-guide-hint');
+    const undoBtn = hoverSection.el.querySelector('.hover-undo-btn');
+
+    // Editing Panorama while capsuleHoverMode='overview' -> mismatch bar hidden, calm guide visible, undo hidden
+    assert.equal(mismatchBar.hasAttribute('hidden'), true, 'matched mode hides mismatch bar');
+    assert.equal(guideHint.hasAttribute('hidden'), false, 'matched mode shows calm 1-line guide hint');
+    assert.equal(undoBtn.hasAttribute('hidden'), true, 'undo button stays hidden before edits');
+
+    // Switch target to 'tps' while capsuleHoverMode='overview' -> mismatch bar surfaces with 1-click switch
+    hoverTargetSelect.el.querySelector('.select-trigger').dispatchEvent({ type: 'click', stopPropagation() {} });
+    const tpsOpt = Array.from(hoverTargetSelect.el.querySelectorAll('.select-option')).find((b) =>
+      /速度|TPS/i.test(b.textContent || '')
+    );
+    assert.ok(tpsOpt);
+    tpsOpt.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(mismatchBar.hasAttribute('hidden'), false, 'editing slot in overview mode surfaces mismatch hint');
+    assert.equal(guideHint.hasAttribute('hidden'), true, 'guide hint yields to mismatch bar so banners never stack');
+    mismatchBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(mismatchBar.hasAttribute('hidden'), true, '1-click switch aligns mode and clears notice');
+    assert.equal(
+      savedPatches.some((p) => p.capsuleHoverMode === 'slot'),
+      true,
+      '1-click switch persists capsuleHoverMode=slot'
+    );
+
+    // Add a row to 'tps' -> Undo button appears; clicking Undo restores exact previous block list
+    const beforeCount = hoverPreviewHost.getActiveBlocks().length;
+    const inCardAdd = hoverSection.el.querySelector('.hover-card-inline-add-btn');
+    inCardAdd.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.ok(
+      tab.el.querySelectorAll('.hover-add-menu-desc').length >= 10,
+      'in-card add menu displays plain 1-line descriptions'
+    );
+    tab.el.querySelectorAll('.hover-add-menu-item')[0].dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(hoverPreviewHost.getActiveBlocks().length, beforeCount + 1);
+    assert.equal(undoBtn.hasAttribute('hidden'), false, 'undo button appears after edit');
+
+    // Accidental Reset can also be undone cleanly!
+    hoverSection.refs.resetBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(hoverPreviewHost.getActiveBlocks().length, beforeCount, 'reset restores slot default');
+    assert.equal(undoBtn.hasAttribute('hidden'), false, 'undo remains available right after accidental reset');
+    undoBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(hoverPreviewHost.getActiveBlocks().length, beforeCount + 1, 'undo restores pre-reset custom layout');
+    undoBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(hoverPreviewHost.getActiveBlocks().length, beforeCount, 'second undo returns to initial state');
+    assert.equal(undoBtn.hasAttribute('hidden'), true, 'undo button hides again once history stack is empty');
+
+    tab.destroy();
+  } finally {
     env.cleanup();
   }
 });

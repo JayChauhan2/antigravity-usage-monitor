@@ -1352,10 +1352,20 @@ export function MountSettingsSection({
     mountSection.destroy();
   }
 
+  function setCapsuleHoverMode(nextMode) {
+    const clean = normalizeCapsuleHoverMode(nextMode);
+    if (clean === draftCapsuleHoverMode) return clean;
+    draftCapsuleHoverMode = clean;
+    if (draftCapsuleHoverMode === 'off') hideMountLiveHover();
+    syncMountSectionMeta();
+    return clean;
+  }
+
   return {
     el: mountSection.el,
     section: mountSection,
     getDraftSettings,
+    setCapsuleHoverMode,
     renderSettings,
     refreshLabels,
     setVisible,
