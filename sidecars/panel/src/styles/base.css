@@ -109,11 +109,13 @@ html[data-standalone="true"] .app-shell {
   }
 }
 
-/* 宽屏独立网页版：整屏铺开，顶栏合成一行（会话 · 导航 · 状态） */
+/* 宽屏独立网页版：居中限制最大宽度避免超宽屏拉散，顶栏合成一行（会话 · 导航 · 状态） */
 @media (min-width: 1200px) {
   html[data-standalone="true"] .app-shell {
-    max-width: none;
-    padding: var(--space-4);
+    max-width: 1440px;
+    width: 100%;
+    margin: 0 auto;
+    padding: var(--space-4) var(--space-5);
   }
 
   html[data-standalone="true"] .top-deck {
@@ -126,7 +128,7 @@ html[data-standalone="true"] .app-shell {
   html[data-standalone="true"] .top-deck > .long-pill-nav {
     grid-column: 2;
     grid-row: 1;
-    width: min(520px, 40vw);
+    width: min(520px, 44vw);
   }
 }
 

@@ -453,8 +453,10 @@ html[data-standalone="true"] .app-shell {
 
 @media (min-width: 1200px) {
   html[data-standalone="true"] .app-shell {
-    max-width: none;
-    padding: var(--space-4);
+    max-width: 1440px;
+    width: 100%;
+    margin: 0 auto;
+    padding: var(--space-4) var(--space-5);
   }
 
   html[data-standalone="true"] .top-deck {
@@ -467,7 +469,7 @@ html[data-standalone="true"] .app-shell {
   html[data-standalone="true"] .top-deck > .long-pill-nav {
     grid-column: 2;
     grid-row: 1;
-    width: min(520px, 40vw);
+    width: min(520px, 44vw);
   }
 }
 
@@ -3199,21 +3201,73 @@ html[data-standalone="true"] .app-shell {
 }
 
 @media (min-width: 1200px) {
-  html[data-standalone="true"] .overview-modules-host:not(.is-preview) {
-    flex-flow: row wrap;
-    align-content: flex-start;
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview),
+  html[data-standalone="true"] .overview-skeleton {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: stretch;
+    gap: var(--space-3);
   }
 
-  
-  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > * {
-    flex: 1 1 360px;
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > *,
+  html[data-standalone="true"] .overview-skeleton > * {
     min-width: 0;
   }
 
   html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix,
-  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .usage-summary-panel {
-    flex-basis: 100%;
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .live-activity-list,
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .usage-summary-panel,
+  html[data-standalone="true"] .overview-skeleton > .overview-skeleton-metrics {
+    grid-column: 1 / -1;
+  }
+
+  
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview):not(:has(> section.panel:not(.usage-summary-panel):not([hidden]) ~ section.panel:not(.usage-summary-panel):not([hidden]))) > section.panel:not(.usage-summary-panel) {
+    grid-column: 1 / -1;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix {
+    --matrix-gap: var(--space-3);
+    --metric-row-h: calc(28px + 60px * var(--ui-font-scale, 1));
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) {
+    padding: 14px 18px;
+    gap: 6px;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) .cell-label {
+    font-size: var(--fs-base-sm);
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) .cell-value {
+    font-size: var(--fs-2xl);
+    letter-spacing: -0.02em;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) .cell-value-unit {
+    font-size: var(--fs-sm);
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) .ctx-legend-grid:not(.is-vertical-list) {
+    column-gap: 28px;
+    row-gap: 9px;
+    padding-top: 4px;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) .quota-pool-row {
+    gap: 10px;
+  }
+
+  
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .live-activity-list .live-activity-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+    gap: var(--space-3);
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .live-activity-list .live-task-card {
+    padding: 12px 16px;
   }
 }
 
@@ -8322,8 +8376,16 @@ html[data-standalone="true"] .app-shell {
 @media (min-width: 1200px) {
   html[data-standalone="true"] .cons-content-stack > .cons-modules-host {
     display: grid;
-    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     align-items: start;
+  }
+
+  html[data-standalone="true"] .cons-content-stack > .cons-modules-host:not(:has(> .cons-stack-col.is-side > :not([hidden]))) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html[data-standalone="true"] .cons-content-stack > .cons-modules-host:not(:has(> .cons-stack-col.is-main > :not([hidden]))) {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   html[data-standalone="true"] .cons-content-stack > .cons-modules-host > .cons-stack-col {
@@ -8333,14 +8395,26 @@ html[data-standalone="true"] .app-shell {
     min-width: 0;
   }
 
+  html[data-standalone="true"] .cons-content-stack > .cons-modules-host > .cons-stack-col:not(:has(> :not([hidden]))) {
+    display: none;
+  }
+
+  html[data-standalone="true"] .cons-summary-panel .cons-overview-grid {
+    gap: 14px 20px;
+  }
+
   html[data-standalone="true"] .cons-summary-panel .cons-hero-num,
   html[data-standalone="true"] .cons-summary-panel .cons-hero-cost,
   html[data-standalone="true"] .cons-summary-panel .cons-hero-cache {
-    font-size: var(--fs-2xl);
+    font-size: var(--fs-xl);
   }
 
   html[data-standalone="true"] .cons-summary-panel .cons-matrix-bottom .cons-hero-num {
     font-size: var(--fs-hero);
+  }
+
+  html[data-standalone="true"] .cons-trend-panel .trend-svg {
+    height: 224px;
   }
 }
 
@@ -10604,8 +10678,8 @@ html[data-standalone="true"] .app-shell {
 @media (min-width: 1200px) {
   html[data-standalone="true"] .models-analytics-pane {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 452px;
-    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr) 440px;
+    align-items: start;
     gap: 0;
   }
 
@@ -10630,27 +10704,8 @@ html[data-standalone="true"] .app-shell {
     height: 240px;
   }
 
-  html[data-standalone="true"] .models-analytics-pane .sstep-col.is-main > .sstep-fit-card {
-    flex: 1;
-    min-height: 0;
-  }
-
-  html[data-standalone="true"] .models-analytics-pane .sstep-fit-card .sstep-chart-wrap {
-    flex: 1;
-    min-height: 0;
-  }
-
-  html[data-standalone="true"] .models-analytics-pane .sstep-fit-card .sstep-plot-stage {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-height: 0;
-  }
-
   html[data-standalone="true"] .models-analytics-pane .sstep-fit-card .sstep-fit-svg {
-    flex: 1;
-    height: auto;
-    min-height: 136px;
+    height: 260px;
   }
 
   html[data-standalone="true"] .models-analytics-pane .sstep-sums-card {
@@ -10661,7 +10716,8 @@ html[data-standalone="true"] .app-shell {
     box-shadow: 0 1px 0 var(--surface-secondary-fill);
   }
 
-  html[data-standalone="true"] .models-analytics-pane .smodel-section > .steps-anomaly-strip {
+  
+  html[data-standalone="true"] .models-analytics-pane .smodel-section > .steps-anomaly-strip:not(:has(.is-cache-miss)) {
     display: none;
   }
 
@@ -15239,20 +15295,132 @@ html[data-standalone="true"] .app-shell {
   min-width: 0;
 }
 
+.settings-side-rail {
+  display: none;
+}
+
 @media (min-width: 1200px) {
-  html[data-standalone="true"] .settings-subnav-bar .segmented {
-    width: auto;
-    grid-auto-columns: auto;
+  html[data-standalone="true"] .settings-view-root {
+    display: grid;
+    grid-template-columns: 204px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    column-gap: var(--space-5);
+    row-gap: 0;
+    align-items: stretch;
   }
 
-  html[data-standalone="true"] .settings-subnav-bar .seg-btn {
-    padding-left: 16px;
-    padding-right: 16px;
+  html[data-standalone="true"] .settings-view-root > .settings-subnav-bar,
+  html[data-standalone="true"] .settings-view-root > .settings-thirdnav-bar {
+    display: none;
   }
 
-  html[data-standalone="true"] .settings-thirdnav-bar {
-    align-self: flex-start;
-    width: calc(var(--thirdnav-count, 4) * 112px + 6px);
+  html[data-standalone="true"] .settings-view-root > .settings-side-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    grid-column: 1;
+    grid-row: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 2px var(--space-3) var(--space-3) 0;
+    border-right: 1px solid var(--surface-secondary-fill);
+  }
+
+  html[data-standalone="true"] .settings-view-root > .view-pane {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+  }
+
+  html[data-standalone="true"] .settings-rail-group:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  html[data-standalone="true"] .settings-rail-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: calc(32px * var(--ui-font-scale, 1));
+    padding: 5px 10px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--fs-base);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-instant) var(--ease-fast),
+      color var(--dur-instant) var(--ease-fast);
+  }
+
+  html[data-standalone="true"] .settings-rail-item:hover {
+    background: var(--modern-surface-hover);
+    color: var(--text-primary);
+  }
+
+  html[data-standalone="true"] .settings-rail-item.is-active {
+    background: var(--accent-primary-soft);
+    color: var(--accent-primary);
+    font-weight: 600;
+  }
+
+  html[data-standalone="true"] .settings-rail-item:focus-visible,
+  html[data-standalone="true"] .settings-rail-subitem:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  html[data-standalone="true"] .settings-rail-label,
+  html[data-standalone="true"] .settings-rail-sub-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  html[data-standalone="true"] .settings-rail-sublist:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 2px 0 6px 16px;
+    padding-left: 10px;
+    border-left: 1px solid var(--surface-secondary-fill);
+  }
+
+  html[data-standalone="true"] .settings-rail-subitem:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    min-height: calc(28px * var(--ui-font-scale, 1));
+    padding: 4px 9px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--fs-base-sm);
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-instant) var(--ease-fast),
+      color var(--dur-instant) var(--ease-fast);
+  }
+
+  html[data-standalone="true"] .settings-rail-subitem:hover {
+    background: var(--modern-surface-hover);
+    color: var(--text-primary);
+  }
+
+  html[data-standalone="true"] .settings-rail-subitem.is-active {
+    background: var(--modern-surface-subtle);
+    color: var(--text-primary);
+    font-weight: 600;
   }
 
   html[data-standalone="true"] .settings-tab-stack.has-wide-cols {
@@ -15261,20 +15429,20 @@ html[data-standalone="true"] .app-shell {
     gap: var(--space-3);
   }
 
-  html[data-standalone="true"] .settings-tab-stack.is-general-cols {
-    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  }
-
+  html[data-standalone="true"] .settings-tab-stack.is-general-cols,
   html[data-standalone="true"] .settings-tab-stack.is-other-cols {
-    grid-template-columns: 430px minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  html[data-standalone="true"] .settings-tab-stack.is-structure-cols {
-    grid-template-columns: minmax(0, 1fr) 440px;
+  
+  html[data-standalone="true"] .settings-structure-stack {
+    max-width: 800px;
   }
 
-  html[data-standalone="true"] .settings-thirdnav-bar:not(.sessions-thirdnav-bar) {
-    display: none;
+  html[data-standalone="true"] .settings-structure-stack .wm-hover-tip.is-preview {
+    align-self: center;
+    width: 100%;
+    max-width: 460px;
   }
 }
 
@@ -15304,7 +15472,7 @@ html[data-standalone="true"] .app-shell {
 @media (min-width: 1200px) {
   html[data-standalone="true"] .settings-account-root {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 512px;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     align-items: start;
     gap: var(--space-3);

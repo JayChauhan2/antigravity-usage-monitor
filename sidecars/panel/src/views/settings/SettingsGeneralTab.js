@@ -799,10 +799,10 @@ export const SettingsGeneralTab = defineComponent({
       hostI18nCard.el,
       cloudPanel,
     ]);
-    // 宽屏两栏（V4）：左栏界面与外观、版本更新，右栏 Antigravity 界面语言
+    // 宽屏两栏：左栏外观与偏好，右栏版本更新与宿主界面语言，两栏高度均衡
     const wideColumns = createSettingsWideColumns(rootEl, {
-      main: [appearancePanel, cloudPanel],
-      side: [hostI18nCard.el],
+      main: [appearancePanel],
+      side: [cloudPanel, hostI18nCard.el],
       layoutClass: 'is-general-cols',
       onLayoutChange: () => props.onLayoutChange?.(),
     });

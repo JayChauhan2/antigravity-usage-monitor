@@ -5,7 +5,8 @@
  */
 
 import { defineComponent } from '../core/component.js';
-import { h, patchAttr, patchClasses } from '../core/domPatch.js';
+import { h, patchAttr, patchClasses, patchText } from '../core/domPatch.js';
+import { createSvgIcon } from '../icons/SvgIcon.js';
 import { i18nStore, t } from '../i18n/index.js';
 import { isRiskyAccountEntryOpen } from '../../shared/settings-normalization.mjs';
 import { telemetryStore } from '../store/telemetryState.js';
@@ -61,6 +62,34 @@ function isDeveloperTabVisible(settings, uiState = uiStore.getState()) {
   );
 }
 
+const SIDE_RAIL_PRIMARY_DEFS = Object.freeze([
+  { key: 'general', icon: 'palette', labelKey: 'settings.subTab.general' },
+  { key: 'structure', icon: 'layers', labelKey: 'settings.subTab.structure' },
+  { key: 'sessions', icon: 'database', labelKey: 'settings.subTab.sessions' },
+  { key: 'account', icon: 'shield', labelKey: 'settings.subTab.account' },
+  { key: 'developer', icon: 'terminal', labelKey: 'settings.subTab.developer' },
+  { key: 'other', icon: 'sliders', labelKey: 'settings.subTab.other' },
+]);
+
+const SIDE_RAIL_SUB_DEFS = Object.freeze({
+  structure: Object.freeze([
+    { key: 'mount', icon: 'dock', labelKey: 'settings.str.tabMount' },
+    { key: 'hover', icon: 'layers', labelKey: 'settings.str.tabHover' },
+    { key: 'overview', icon: 'pulse', labelKey: 'settings.str.tabOverview' },
+    { key: 'consumption', icon: 'chart-bar', labelKey: 'settings.str.tabConsumption' },
+    { key: 'steps', icon: 'table', labelKey: 'settings.str.tabSteps' },
+  ]),
+  sessions: Object.freeze([
+    { key: 'manage', icon: 'layers', labelKey: 'settings.sessions.modeManage' },
+    { key: 'migrate', icon: 'copy', labelKey: 'settings.sessions.modeMigrate' },
+  ]),
+  developer: Object.freeze([
+    { key: 'changes', icon: 'clock', labelKey: 'settings.dev.tabChanges' },
+    { key: 'internals', icon: 'terminal', labelKey: 'settings.dev.tabInternals' },
+    { key: 'experiments', icon: 'sliders', labelKey: 'settings.dev.tabExperiments' },
+  ]),
+});
+
 function getSettingsSubTabOptions(showAccount, showDeveloper) {
   return [
     { value: 'general', label: t('settings.subTab.general') },
@@ -105,13 +134,153 @@ export const SettingsView = defineComponent({
 
     const generalTab = SettingsGeneralTab({ onLayoutChange: refreshScroll });
     const structureTab = SettingsStructureTab({ onLayoutChange: refreshScroll });
-    const sessionsTab = SettingsSessionsTab({ onLayoutChange: refreshScroll });
+    const sessionsTab = SettingsSessionsTab({
+      onLayoutChange: refreshScroll,
+      onModeChange: () => syncSideRail(),
+    });
     const accountTab = SettingsAccountTab({ onLayoutChange: refreshScroll });
-    const developerTab = SettingsDeveloperTab({ onLayoutChange: refreshScroll });
+    const developerTab = SettingsDeveloperTab({
+      onLayoutChange: refreshScroll,
+      onModeChange: () => syncSideRail(),
+    });
     if (initTelemetry?.settings) {
       developerTab.refs.renderSettings(initTelemetry.settings);
     }
     const otherTab = SettingsOtherTab({ onLayoutChange: refreshScroll });
+
+    // --- 桌面宽屏左侧纵向目录（仅在独立窗口/MCP App ≥1200px 展示，取代三层横向标签叠罗汉） ---
+    let currentPrimaryTab = initialSubTab;
+    const sideRailPrimaryMap = new Map();
+    const sideRailSubMap = new Map();
+
+    function handleSideRailSubClick(groupKey, subKey) {
+      if (uiStore.getState().settingsSubTab !== groupKey) {
+        uiStore.setState({ settingsSubTab: groupKey }, { sync: true });
+      }
+      if (groupKey === 'structure') {
+        if (uiStore.getState().settingsStructureTab !== subKey) {
+          uiStore.setState({ settingsStructureTab: subKey }, { sync: true });
+        }
+      } else if (groupKey === 'sessions') {
+        sessionsTab.refs.setActiveMode?.(subKey);
+      } else if (groupKey === 'developer') {
+        developerTab.refs.setActiveMode?.(subKey);
+      }
+      syncSideRail();
+    }
+
+    const sideRailGroupEls = SIDE_RAIL_PRIMARY_DEFS.map((item) => {
+      const labelEl = h('span', { className: 'settings-rail-label', text: t(item.labelKey) });
+      const btn = h(
+        'button',
+        {
+          type: 'button',
+          className: 'settings-rail-item',
+          'data-rail-tab': item.key,
+          onClick: () => {
+            if (uiStore.getState().settingsSubTab !== item.key) {
+              uiStore.setState({ settingsSubTab: item.key }, { sync: true });
+            }
+          },
+        },
+        [createSvgIcon(item.icon, { size: 14 }), labelEl]
+      );
+
+      const subDefs = SIDE_RAIL_SUB_DEFS[item.key] || null;
+      let subListEl = null;
+      const subBtnEntries = new Map();
+      if (subDefs) {
+        const subBtns = subDefs.map((sub) => {
+          const subLabelEl = h('span', {
+            className: 'settings-rail-sub-label',
+            text: t(sub.labelKey),
+          });
+          const subBtn = h(
+            'button',
+            {
+              type: 'button',
+              className: 'settings-rail-subitem',
+              'data-rail-group': item.key,
+              'data-rail-sub': sub.key,
+              onClick: () => handleSideRailSubClick(item.key, sub.key),
+            },
+            [createSvgIcon(sub.icon, { size: 12 }), subLabelEl]
+          );
+          subBtnEntries.set(sub.key, { btn: subBtn, labelEl: subLabelEl, labelKey: sub.labelKey });
+          return subBtn;
+        });
+        subListEl = h('div', { className: 'settings-rail-sublist', hidden: true }, subBtns);
+        sideRailSubMap.set(item.key, { subListEl, entries: subBtnEntries });
+      }
+
+      const groupEl = h(
+        'div',
+        { className: 'settings-rail-group' },
+        subListEl ? [btn, subListEl] : [btn]
+      );
+      sideRailPrimaryMap.set(item.key, { groupEl, btn, labelEl, labelKey: item.labelKey });
+      return groupEl;
+    });
+
+    const sideRailNav = h(
+      'nav',
+      {
+        className: 'settings-side-rail',
+        'aria-label': t('settings.subTab.aria'),
+      },
+      sideRailGroupEls
+    );
+
+    function syncSideRail() {
+      const ui = uiStore.getState();
+      const activePrimary = currentPrimaryTab;
+      const activeStructureSub = ui.settingsStructureTab || 'mount';
+      const activeSessionsSub = sessionsTab.refs.getActiveMode?.() || 'manage';
+      const activeDevSub = developerTab.refs.getActiveMode?.() || 'changes';
+      const visibleDevSubs = new Set(
+        (developerTab.refs.getVisibleThirdTabs?.() || []).map((it) => it.key)
+      );
+
+      for (const [key, entry] of sideRailPrimaryMap.entries()) {
+        const hidden =
+          (key === 'account' && !accountTabVisible) ||
+          (key === 'developer' && !developerTabVisible);
+        patchAttr(entry.groupEl, 'hidden', hidden);
+        const isActive = !hidden && key === activePrimary;
+        patchClasses(entry.btn, { 'is-active': isActive });
+        patchAttr(entry.btn, 'aria-current', isActive ? 'page' : null);
+
+        const subGroup = sideRailSubMap.get(key);
+        if (subGroup) {
+          patchAttr(subGroup.subListEl, 'hidden', !isActive);
+          for (const [subKey, subEntry] of subGroup.entries.entries()) {
+            const subHidden =
+              key === 'developer' && visibleDevSubs.size > 0 && !visibleDevSubs.has(subKey);
+            patchAttr(subEntry.btn, 'hidden', subHidden);
+            const subActive =
+              isActive &&
+              !subHidden &&
+              ((key === 'structure' && subKey === activeStructureSub) ||
+                (key === 'sessions' && subKey === activeSessionsSub) ||
+                (key === 'developer' && subKey === activeDevSub));
+            patchClasses(subEntry.btn, { 'is-active': subActive });
+            patchAttr(subEntry.btn, 'aria-current', subActive ? 'page' : null);
+          }
+        }
+      }
+    }
+
+    function refreshSideRailLabels() {
+      patchAttr(sideRailNav, 'aria-label', t('settings.subTab.aria'));
+      for (const entry of sideRailPrimaryMap.values()) {
+        patchText(entry.labelEl, t(entry.labelKey));
+      }
+      for (const subGroup of sideRailSubMap.values()) {
+        for (const subEntry of subGroup.entries.values()) {
+          patchText(subEntry.labelEl, t(subEntry.labelKey));
+        }
+      }
+    }
 
     let showingGeneral = false;
     let showingAccount = false;
@@ -128,6 +297,7 @@ export const SettingsView = defineComponent({
       const nextShowingGeneral = target === 'general' && activeView === 'settings';
       if (nextShowingGeneral && !showingGeneral) void generalTab.refs.beginHostI18nVisit();
       showingGeneral = nextShowingGeneral;
+      currentPrimaryTab = target;
       subNavSwitch.setValue(target);
       patchAttr(generalTab.el, 'hidden', target !== 'general');
       patchAttr(structureTab.el, 'hidden', target !== 'structure');
@@ -158,6 +328,7 @@ export const SettingsView = defineComponent({
         if (nextShowingAccount && !showingAccount) void accountTab.refs.load();
         showingAccount = nextShowingAccount;
       }
+      syncSideRail();
       refreshScroll();
     }
 
@@ -242,6 +413,7 @@ export const SettingsView = defineComponent({
       structureTab.refs.thirdNavBar,
       sessionsTab.refs.thirdNavBar,
       developerTab.refs.thirdNavBar,
+      sideRailNav,
       viewScrollbar.el,
     ]);
 
@@ -315,6 +487,7 @@ export const SettingsView = defineComponent({
         if (telemetry?.fxStatus) generalTab.refs.renderFxStatus?.(telemetry.fxStatus);
         if (telemetry?.cloudStatus) generalTab.refs.renderCloudStatus(telemetry.cloudStatus);
       }
+      syncSideRail();
       refreshScroll();
     }
 
@@ -415,12 +588,14 @@ export const SettingsView = defineComponent({
       (st) => ({
         activeView: getVisibleMonitorView(st),
         settingsSubTab: st.settingsSubTab,
+        settingsStructureTab: st.settingsStructureTab,
         deepDeveloperUnlocked: st.deepDeveloperUnlocked,
         settingsFocusTarget: st.settingsFocusTarget,
       }),
       (slice) => {
         syncAccountTabVisibility(telemetryStore.getState().telemetry?.settings);
         applyActiveSubTab(slice.settingsSubTab, slice.activeView);
+        syncSideRail();
         syncActiveTab();
         focusRequestedSettingsSection();
       }
@@ -432,6 +607,8 @@ export const SettingsView = defineComponent({
         syncAccountTabVisibility(telemetryStore.getState().telemetry?.settings, {
           forceNavRefresh: true,
         });
+        refreshSideRailLabels();
+        syncSideRail();
         generalTab.refs.refreshLabels();
         structureTab.refs.refreshLabels();
         sessionsTab.refs.refreshLabels();
@@ -462,6 +639,7 @@ export const SettingsView = defineComponent({
       el: rootEl,
       refs: {
         subNavSwitch,
+        sideRailNav,
         generalTab,
         structureTab,
         sessionsTab,

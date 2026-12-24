@@ -82,8 +82,8 @@ test('ConsumptionView: two stack columns keep the single-column order, and the p
         (cls) => el.classList.contains(cls)
       )
     );
-  assert.deepEqual(panelKinds(cols[0]), ['cons-summary-panel', 'cons-trend-panel', 'cons-sources-panel']);
-  assert.deepEqual(panelKinds(cols[1]), ['cons-ranking-panel', 'model-congestion-panel', 'cons-monthly-panel', 'safety-monitor-panel']);
+  assert.deepEqual(panelKinds(cols[0]), ['cons-summary-panel', 'cons-trend-panel', 'cons-sources-panel', 'cons-monthly-panel']);
+  assert.deepEqual(panelKinds(cols[1]), ['cons-ranking-panel', 'model-congestion-panel', 'safety-monitor-panel']);
 
   // 下拉框和分段控件是同一组选项、同一个当前值
   const select = view.refs.timeRangeSelect;

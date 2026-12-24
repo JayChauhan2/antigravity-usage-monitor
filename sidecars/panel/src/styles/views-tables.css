@@ -2279,8 +2279,8 @@
 @media (min-width: 1200px) {
   html[data-standalone="true"] .models-analytics-pane {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 452px;
-    align-items: stretch;
+    grid-template-columns: minmax(0, 1fr) 440px;
+    align-items: start;
     gap: 0;
   }
 
@@ -2305,27 +2305,8 @@
     height: 240px;
   }
 
-  html[data-standalone="true"] .models-analytics-pane .sstep-col.is-main > .sstep-fit-card {
-    flex: 1;
-    min-height: 0;
-  }
-
-  html[data-standalone="true"] .models-analytics-pane .sstep-fit-card .sstep-chart-wrap {
-    flex: 1;
-    min-height: 0;
-  }
-
-  html[data-standalone="true"] .models-analytics-pane .sstep-fit-card .sstep-plot-stage {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-height: 0;
-  }
-
   html[data-standalone="true"] .models-analytics-pane .sstep-fit-card .sstep-fit-svg {
-    flex: 1;
-    height: auto;
-    min-height: 136px;
+    height: 260px;
   }
 
   html[data-standalone="true"] .models-analytics-pane .sstep-sums-card {
@@ -2336,7 +2317,8 @@
     box-shadow: 0 1px 0 var(--surface-secondary-fill);
   }
 
-  html[data-standalone="true"] .models-analytics-pane .smodel-section > .steps-anomaly-strip {
+  /* 右栏已有专门异常卡时隐藏旧条带，但含缓存失效归因标签时保留展示 */
+  html[data-standalone="true"] .models-analytics-pane .smodel-section > .steps-anomaly-strip:not(:has(.is-cache-miss)) {
     display: none;
   }
 

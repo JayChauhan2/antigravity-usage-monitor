@@ -244,6 +244,7 @@ export const SettingsSessionsTab = defineComponent({
       syncModeVisibility();
       // 复用同一份扫描数据，切换模式时不再重复触发全量扫描；仅在尚未加载过时懒加载一次
       void ensureSharedLoaded();
+      getProps()?.onModeChange?.(activeMode);
       getProps()?.onLayoutChange?.();
     }
 
@@ -276,6 +277,7 @@ export const SettingsSessionsTab = defineComponent({
       el: rootEl,
       refs: {
         thirdNavBar,
+        getActiveMode: () => activeMode,
         setActiveMode,
         sessionManagerCard,
         sessionMigrationCard,

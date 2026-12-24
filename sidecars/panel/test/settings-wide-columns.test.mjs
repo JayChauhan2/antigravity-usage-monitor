@@ -4,6 +4,7 @@ import { createMockDom } from './mock-dom.mjs';
 import { h } from '../src/core/domPatch.js';
 import { uiStore } from '../src/store/uiStore.js';
 import { SettingsStructureTab } from '../src/views/settings/SettingsStructureTab.js';
+import { SettingsView } from '../src/views/SettingsView.js';
 import { createSettingsWideColumns } from '../src/views/settings/settingsWideColumns.js';
 
 function setupWideDom(testContext, { width = 1200, standalone = true } = {}) {
@@ -104,8 +105,8 @@ test('settingsWideColumns: keeps the original stack outside standalone mode at 1
   assert.equal(layouts.length, 0);
 });
 
-test('SettingsStructureTab wide: shows both columns and restores the selected preview below 1200px', (testContext) => {
-  const { setWidth } = setupWideDom(testContext);
+test('SettingsStructureTab wide: keeps focused single-section vertical stack without splitting cards', (testContext) => {
+  setupWideDom(testContext);
   const previousUi = uiStore.getState();
   uiStore.setState(
     { activeView: 'settings', settingsSubTab: 'structure', settingsStructureTab: 'hover', monitorVisible: true },
@@ -116,47 +117,51 @@ test('SettingsStructureTab wide: shows both columns and restores the selected pr
     const { mountSection, cliSection, hoverSection, overviewSection, consumptionSection, stepsSection, canvasMenu } = tab.refs;
     const cards = [mountSection.el, cliSection.el, hoverSection.el, overviewSection.el, consumptionSection.el, stepsSection.el];
     const shown = () => cards.filter((card) => !card.hasAttribute('hidden'));
-    const main = tab.el.querySelector('.settings-col.is-main');
-    const side = tab.el.querySelector('.settings-col.is-side');
-    assert.deepEqual(tab.el.children, [main, side, canvasMenu.el]);
-    assert.deepEqual(main.children, [overviewSection.el, consumptionSection.el, stepsSection.el]);
-    assert.deepEqual(side.children, [mountSection.el, cliSection.el, hoverSection.el]);
-    assert.equal(cliSection.el.hasAttribute('hidden'), true);
-    tab.refs.renderSettings({ enableCliStatusLine: true }, null, 'win32', { installed: true });
-    assert.deepEqual(shown(), cards);
-
-    const { capsulePreviewWidget, hoverPreviewHost, overviewPreviewHost, consumptionPreviewHost, stepTablePreview } = tab.refs;
-    const previews = [
-      testContext.mock.method(capsulePreviewWidget.refs, 'update'),
-      testContext.mock.method(hoverPreviewHost, 'update'),
-      testContext.mock.method(overviewPreviewHost, 'update'),
-      testContext.mock.method(consumptionPreviewHost, 'render'),
-      testContext.mock.method(stepTablePreview.refs, 'renderStepTable'),
-    ];
-    const refreshCounts = () => previews.map((preview) => preview.mock.callCount());
-    const pauseOverview = testContext.mock.method(overviewPreviewHost, 'pauseTickers');
-    const resumeOverview = testContext.mock.method(overviewPreviewHost, 'resumeTickers');
-    const hideStepTip = testContext.mock.method(stepTablePreview.refs, 'hideTurnTip');
-    const closeMenu = testContext.mock.method(canvasMenu, 'close');
-
-    setWidth(1199);
-    assert.equal(closeMenu.mock.callCount(), 1);
     assert.deepEqual(tab.el.children, [...cards, canvasMenu.el]);
     assert.deepEqual(shown(), [hoverSection.el]);
-    assert.deepEqual(refreshCounts(), [0, 1, 0, 0, 0]);
-    assert.equal(pauseOverview.mock.callCount(), 1);
-    assert.equal(hideStepTip.mock.callCount(), 1);
-    assert.equal(uiStore.getState().settingsStructureTab, 'hover');
+    assert.equal(hoverSection.refs.bodyEl.classList.contains('has-split-layout'), false);
     assert.equal(tab.refs.thirdNavBar.querySelector('[aria-selected="true"]').getAttribute('data-structure-tab'), 'hover');
 
-    setWidth(1200);
-    assert.equal(closeMenu.mock.callCount(), 2);
-    assert.deepEqual(shown(), cards);
-    assert.deepEqual(refreshCounts(), [1, 2, 1, 1, 1]);
-    assert.equal(resumeOverview.mock.callCount(), 1);
-    assert.equal(hideStepTip.mock.callCount(), 1);
+    uiStore.setState({ settingsStructureTab: 'overview' }, { sync: true });
+    assert.deepEqual(shown(), [overviewSection.el]);
   } finally {
     tab.destroy();
+    uiStore.setState(previousUi, { sync: true });
+  }
+});
+
+test('SettingsView side rail switches primary tabs and nested structure/sessions sub-items cleanly', (testContext) => {
+  setupWideDom(testContext);
+  const previousUi = uiStore.getState();
+  uiStore.setState(
+    { activeView: 'settings', settingsSubTab: 'general', settingsStructureTab: 'mount', monitorVisible: true },
+    { sync: true }
+  );
+  const view = SettingsView();
+  try {
+    const rail = view.refs.sideRailNav;
+    const primaryBtn = (key) => rail.querySelector(`[data-rail-tab="${key}"]`);
+    const subBtn = (group, sub) =>
+      rail.querySelector(`[data-rail-group="${group}"][data-rail-sub="${sub}"]`);
+
+    assert.equal(primaryBtn('general').classList.contains('is-active'), true);
+    assert.equal(subBtn('structure', 'overview').parentNode.hasAttribute('hidden'), true);
+
+    primaryBtn('structure').dispatchEvent({ type: 'click' });
+    assert.equal(uiStore.getState().settingsSubTab, 'structure');
+    assert.equal(subBtn('structure', 'overview').parentNode.hasAttribute('hidden'), false);
+    assert.equal(subBtn('structure', 'mount').classList.contains('is-active'), true);
+
+    subBtn('structure', 'overview').dispatchEvent({ type: 'click' });
+    assert.equal(uiStore.getState().settingsStructureTab, 'overview');
+    assert.equal(subBtn('structure', 'overview').classList.contains('is-active'), true);
+
+    subBtn('sessions', 'migrate').dispatchEvent({ type: 'click' });
+    assert.equal(uiStore.getState().settingsSubTab, 'sessions');
+    assert.equal(view.refs.sessionsTab.refs.getActiveMode(), 'migrate');
+    assert.equal(subBtn('sessions', 'migrate').classList.contains('is-active'), true);
+  } finally {
+    view.destroy();
     uiStore.setState(previousUi, { sync: true });
   }
 });

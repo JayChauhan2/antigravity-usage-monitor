@@ -1551,10 +1551,10 @@ export const SettingsOtherTab = defineComponent({
       baselinePanel,
       maintPanel,
     ]);
-    // 宽屏两栏（V4）：左栏模型标识显示、运行设置、缓存与重置（含开发者选项），右栏应用代理、试验性功能、模型上下文设置
+    // 宽屏两栏：左栏模型标识显示与运行设置，右栏应用代理、缓存与重置（含开发者选项）及条件项，两栏高度均衡
     const wideColumns = createSettingsWideColumns(rootEl, {
-      main: [modelPanel, hostIntegrationPanel, maintPanel],
-      side: [networkProxyCard.el, experimentalPanel, baselinePanel],
+      main: [modelPanel, hostIntegrationPanel],
+      side: [networkProxyCard.el, maintPanel, experimentalPanel, baselinePanel],
       layoutClass: 'is-other-cols',
       onLayoutChange: () => getProps().onLayoutChange?.(),
     });

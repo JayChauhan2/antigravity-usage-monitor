@@ -623,7 +623,7 @@ export function createConsumptionCanvasHost({
     safety: safetyMonitorCard.el,
   });
 
-  const LIVE_MAIN_COL_KEYS = new Set(['overview', 'trend', 'sources']);
+  const LIVE_MAIN_COL_KEYS = new Set(['overview', 'trend', 'monthly', 'sources']);
   const liveMainColEl = !preview ? h('div', { className: 'cons-stack-col is-main' }) : null;
   const liveSideColEl = !preview ? h('div', { className: 'cons-stack-col is-side' }) : null;
 

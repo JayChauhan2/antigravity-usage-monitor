@@ -30,7 +30,6 @@ import { saveSettingsPatch } from '../../store/settingsActions.js';
 import { getVisibleMonitorView, uiStore } from '../../store/uiStore.js';
 import { CanvasSlotMenu } from '../../components/settings/CanvasSlotMenu.js';
 import { buildStructurePreviewTelemetry } from '../../components/settings/structurePreviewMock.js';
-import { createSettingsWideColumns } from './settingsWideColumns.js';
 import {
   normalizeContextChannelColors,
   normalizeMetricStageRules,
@@ -74,7 +73,7 @@ export const SettingsStructureTab = defineComponent({
     }
 
     function isThirdTabShown(key) {
-      return activeThirdTab === key || Boolean(rootEl?.classList.contains('is-structure-cols'));
+      return activeThirdTab === key;
     }
 
     function buildDraftTelemetry(extraOptions = null) {
@@ -364,17 +363,6 @@ export const SettingsStructureTab = defineComponent({
       stepsSection.el,
       canvasMenu.el,
     ]);
-    // 宽屏两栏（V4）：左栏实时监控布局、用量统计布局、调用明细字段，右栏挂载胶囊、CLI 状态胶囊、鼠标悬浮窗；宽屏时全部分区同时显示
-    const wideColumns = createSettingsWideColumns(rootEl, {
-      main: [overviewSection.el, consumptionSection.el, stepsSection.el],
-      side: [mountSection.el, cliSection.el, hoverSection.el],
-      layoutClass: 'is-structure-cols',
-      onLayoutChange: () => {
-        closeCanvasMenu();
-        syncThirdTabVisibility();
-        props.onLayoutChange?.();
-      },
-    });
 
     function renderSettings(
       settings,
@@ -461,7 +449,6 @@ export const SettingsStructureTab = defineComponent({
 
     onCleanup(() => {
       disposed = true;
-      wideColumns.destroy();
       unsubUi();
       canvasMenu.destroy();
       stepColumns.destroy();

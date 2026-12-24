@@ -68,23 +68,75 @@
   padding-bottom: 2px;
 }
 
-/* 宽屏独立网页版：指标矩阵占满一行，其余模块按用户排定的顺序并排；结构页预览保持单列 */
+/* 宽屏独立网页版：与顶栏完全等宽对齐的双栏仪表盘——顶部 KPI 矩阵提级字号、实时任务条与用量概览全宽舒展、上下文与可用额度左右 50/50 齐底并排；结构页预览保持单列 */
 @media (min-width: 1200px) {
-  html[data-standalone="true"] .overview-modules-host:not(.is-preview) {
-    flex-flow: row wrap;
-    align-content: flex-start;
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview),
+  html[data-standalone="true"] .overview-skeleton {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: stretch;
+    gap: var(--space-3);
   }
 
-  /* 剩几个模块就平分一行；隐藏的模块（如没有运行中的任务）不占位 */
-  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > * {
-    flex: 1 1 360px;
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > *,
+  html[data-standalone="true"] .overview-skeleton > * {
     min-width: 0;
   }
 
   html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix,
-  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .usage-summary-panel {
-    flex-basis: 100%;
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .live-activity-list,
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .usage-summary-panel,
+  html[data-standalone="true"] .overview-skeleton > .overview-skeleton-metrics {
+    grid-column: 1 / -1;
+  }
+
+  /* 若上下文窗口或可用额度只剩单个可见卡片，自动占满整行避免右侧留白 */
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview):not(:has(> section.panel:not(.usage-summary-panel):not([hidden]) ~ section.panel:not(.usage-summary-panel):not([hidden]))) > section.panel:not(.usage-summary-panel) {
+    grid-column: 1 / -1;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix {
+    --matrix-gap: var(--space-3);
+    --metric-row-h: calc(28px + 60px * var(--ui-font-scale, 1));
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) {
+    padding: 14px 18px;
+    gap: 6px;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) .cell-label {
+    font-size: var(--fs-base-sm);
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) .cell-value {
+    font-size: var(--fs-2xl);
+    letter-spacing: -0.02em;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .telemetry-matrix > .matrix-cell:not(.is-trend-card) .cell-value-unit {
+    font-size: var(--fs-sm);
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) .ctx-legend-grid:not(.is-vertical-list) {
+    column-gap: 28px;
+    row-gap: 9px;
+    padding-top: 4px;
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) .quota-pool-row {
+    gap: 10px;
+  }
+
+  /* 多个会话同时运行时，实时活动卡自适应双列网格，单会话保持舒展通栏条 */
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .live-activity-list .live-activity-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+    gap: var(--space-3);
+  }
+
+  html[data-standalone="true"] .overview-modules-host:not(.is-preview) > .live-activity-list .live-task-card {
+    padding: 12px 16px;
   }
 }
 
