@@ -403,7 +403,10 @@ test('runtime entrypoints execute reliably when launched through a directory jun
 
   assert.equal(stdoutMessages.length, 2, 'mcp-entry via junction/symlink must answer initialize and tools/list');
   assert.equal(stdoutMessages[0].result?.serverInfo?.name, 'usage-monitor-host');
-  assert.deepEqual(stdoutMessages[1].result, { tools: [] });
+  assert.deepEqual(
+    stdoutMessages[1].result?.tools?.map((tool) => tool.name),
+    ['open_usage_monitor', 'panel_api']
+  );
   assert.equal(exitCode, 0);
 
   // 2. cli-statusline.mjs via junction/symlink produces JSON telemetry instead of blank silent exit

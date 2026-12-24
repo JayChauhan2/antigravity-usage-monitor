@@ -573,6 +573,10 @@
       "wave": 0,
       "loader": "native"
     },
+    "backend/runtime/mcp-app-bridge.mjs": {
+      "wave": 0,
+      "loader": "native"
+    },
     "backend/runtime/session-page-worker.mjs": {
       "wave": 0,
       "loader": "native"
@@ -960,6 +964,7 @@
     "backend/metrics/model-steps.mjs",
     "backend/metrics/tool-summary.mjs",
     "backend/runtime/account-switch-posix-worker.mjs",
+    "backend/runtime/mcp-app-bridge.mjs",
     "backend/runtime/session-page-worker.mjs",
     "backend/runtime/sidecar-worker.mjs",
     "backend/sidecar-worker.mjs",

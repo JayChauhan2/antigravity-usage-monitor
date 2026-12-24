@@ -12775,7 +12775,7 @@ return { buildConsumptionExportBaseName, buildConsumptionCsv, buildConsumptionXl
 })();
 
 // --- src/core/httpClient.js ---
-const { abortSidecarApiKey, getWindowBridgeConfig, isWindowOverlayMode, canSafelyReloadSidecarWindow, fetchSidecarAssetText, deliverCdpBridgeResponses, isUnregisteredRouteError, preservePreviousRequestError, assertRequestContext, callSidecarApi, callSidecarApiWithCompatibility } = (() => {
+const { abortSidecarApiKey, getWindowBridgeConfig, isMcpAppMode, isWindowOverlayMode, canSafelyReloadSidecarWindow, fetchSidecarAssetText, deliverCdpBridgeResponses, isUnregisteredRouteError, preservePreviousRequestError, assertRequestContext, callSidecarApi, callSidecarApiWithCompatibility } = (() => {
 const inFlightGets = new Map();
 const activeControllers = new Map();
 const scopedInFlightGets = new WeakMap();
@@ -12797,14 +12797,19 @@ return br;
 return null;
 }
 
+function isMcpAppMode(){
+if(typeof window === 'undefined')return false;
+return typeof window.__AG_MCP_APP_BRIDGE__?.request === 'function';
+}
+
 function isWindowOverlayMode(){
 if(typeof window === 'undefined')return false;
-if(window.sidecar?.fetch)return false;
+if(window.sidecar?.fetch || isMcpAppMode())return false;
 return Boolean(getWindowBridgeConfig());
 }
 
 function canSafelyReloadSidecarWindow(){
-if(isWindowOverlayMode()|| typeof window === 'undefined')return false;
+if(isWindowOverlayMode()|| isMcpAppMode()|| typeof window === 'undefined')return false;
 if(typeof window.location?.reload !== 'function')return false;
 const proto = String(window.location?.protocol || '').trim().toLowerCase();
 if(proto && proto !== 'http:' && proto !== 'https:')return false;
@@ -13092,6 +13097,17 @@ throw httpError;
 }
 };
 const runRequest = async()=>{
+if(isMcpAppMode()){
+ensureActive();
+const data = await window.__AG_MCP_APP_BRIDGE__.request(path,{
+method: upperMethod,
+body,
+signal,
+endpointId: activeEndpointId,
+});
+ensureActive();
+return data;
+}
 const sidecar = typeof window !== 'undefined' ? window.sidecar : null;
 const bridge = !sidecar?.fetch ? getWindowBridgeConfig(): null;
 const mustUseCdp = Boolean(
@@ -13163,7 +13179,7 @@ throw compatibilityError;
 }
 }
 }
-return { abortSidecarApiKey, getWindowBridgeConfig, isWindowOverlayMode, canSafelyReloadSidecarWindow, fetchSidecarAssetText, deliverCdpBridgeResponses, isUnregisteredRouteError, preservePreviousRequestError, assertRequestContext, callSidecarApi, callSidecarApiWithCompatibility };
+return { abortSidecarApiKey, getWindowBridgeConfig, isMcpAppMode, isWindowOverlayMode, canSafelyReloadSidecarWindow, fetchSidecarAssetText, deliverCdpBridgeResponses, isUnregisteredRouteError, preservePreviousRequestError, assertRequestContext, callSidecarApi, callSidecarApiWithCompatibility };
 })();
 
 // --- src/core/sidebarHotReload.js ---
@@ -13408,7 +13424,12 @@ async function reloadSidecarBundleInPlace(
 targetBundleVersion,
 {timeoutMs = ASSET_LOAD_TIMEOUT_MS,nowMs = Date.now()} ={}
 ){
-if(isWindowOverlayMode()|| typeof window === 'undefined' || typeof document === 'undefined'){
+if(
+isWindowOverlayMode()||
+isMcpAppMode()||
+typeof window === 'undefined' ||
+typeof document === 'undefined'
+){
 return false;
 }
 const versionStr = String(targetBundleVersion || '').trim()|| String(nowMs);
@@ -13449,7 +13470,7 @@ return inFlightReloadPromise;
 }
 
 function triggerSidecarBundleReload(targetBundleVersion){
-if(isWindowOverlayMode()|| typeof window === 'undefined'){
+if(isWindowOverlayMode()|| isMcpAppMode()|| typeof window === 'undefined'){
 return{mode: 'skip'};
 }
 if(canSafelyReloadSidecarWindow()){
@@ -13928,7 +13949,7 @@ return { getViewTabs, DEEP_DEVELOPER_UNLOCK_TAPS, uiStore, showUiToast, dismissU
 const { revealExportedFile, exportTextFileWithFeedback, exportBinaryFileWithFeedback, copyTextWithFeedback } = (() => {
 function isHostEmbeddedWebview(){
 if(typeof window === 'undefined')return false;
-return Boolean(window.sidecar?.fetch)|| isWindowOverlayMode();
+return Boolean(window.sidecar?.fetch)|| isWindowOverlayMode()|| isMcpAppMode();
 }
 function getPickerTypesForFilename(filename,mimeType){
 const lower = String(filename || '').toLowerCase();
@@ -88666,18 +88687,20 @@ setTokenUnitMode(settings?.tokenUnitMode);
 syncDocumentLocale(typeof document !== 'undefined' ? document : null);
 if(typeof document !== 'undefined' && document.documentElement){
 const isStandalone = document.documentElement.getAttribute?.('data-standalone')=== 'true';
+const isMcpApp =
+isMcpAppMode()|| document.documentElement.getAttribute?.('data-mcp-app')=== 'true';
 const telemetryLoaded = Boolean(telemetryStore.getState().telemetry);
 const fallbackRes = syncHostThemeFallback(hostTheme,{
 doc: document,
 win: typeof window !== 'undefined' ? window : null,
-isStandalone,
+isStandalone: isStandalone && !isMcpApp,
 telemetryLoaded,
 });
 applyAppearanceToRoot(document.documentElement,settings,{
 includeFontScale: true,
 fallbackHostTheme: hostTheme || null,
 });
-if(fallbackRes.mode === 'native' && fallbackRes.snapshot && !isStandalone){
+if(fallbackRes.mode === 'native' && fallbackRes.snapshot && !isStandalone && !isMcpApp){
 scheduleNativeHostThemeCache(fallbackRes.snapshot);
 }
 }

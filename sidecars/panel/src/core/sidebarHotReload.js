@@ -10,6 +10,7 @@
 import {
   canSafelyReloadSidecarWindow,
   fetchSidecarAssetText,
+  isMcpAppMode,
   isWindowOverlayMode,
 } from './httpClient.js';
 
@@ -288,7 +289,12 @@ export async function reloadSidecarBundleInPlace(
   targetBundleVersion,
   { timeoutMs = ASSET_LOAD_TIMEOUT_MS, nowMs = Date.now() } = {}
 ) {
-  if (isWindowOverlayMode() || typeof window === 'undefined' || typeof document === 'undefined') {
+  if (
+    isWindowOverlayMode() ||
+    isMcpAppMode() ||
+    typeof window === 'undefined' ||
+    typeof document === 'undefined'
+  ) {
     return false;
   }
   const versionStr = String(targetBundleVersion || '').trim() || String(nowMs);
@@ -338,7 +344,7 @@ export async function reloadSidecarBundleInPlace(
  * @returns {{ mode: 'skip' | 'location' | 'in-place', promise?: Promise<boolean> }}
  */
 export function triggerSidecarBundleReload(targetBundleVersion) {
-  if (isWindowOverlayMode() || typeof window === 'undefined') {
+  if (isWindowOverlayMode() || isMcpAppMode() || typeof window === 'undefined') {
     return { mode: 'skip' };
   }
   if (canSafelyReloadSidecarWindow()) {

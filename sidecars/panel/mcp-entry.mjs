@@ -21,6 +21,16 @@ import {
   resolveBridgeLeaseFilePath,
   resolveSharedSidecarDataDir,
 } from './backend/core/paths.mjs';
+import {
+  MCP_APP_API_TOOL_NAME,
+  MCP_APP_OPEN_TOOL_NAME,
+  MCP_APP_RESOURCE_MIME,
+  MCP_APP_RESOURCE_URI,
+  buildMcpAppHtml,
+  forwardMcpPanelApiCall,
+  getMcpAppResources,
+  getMcpAppTools,
+} from './backend/runtime/mcp-app-bridge.mjs';
 
 const PANEL_DIR = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_MANIFEST_PATH = join(dirname(dirname(PANEL_DIR)), 'plugin.json');
@@ -196,14 +206,70 @@ export function readMcpServerVersion() {
   return '1.4.4';
 }
 
+function readLiveBridgeLease({
+  env = process.env,
+  dataDir = '',
+  leaseFilePath = '',
+  existsSyncFn = existsSync,
+  readFileSyncFn = readFileSync,
+} = {}) {
+  const explicitDataDir = String(dataDir || '').trim();
+  const explicitLeasePath = String(leaseFilePath || '').trim();
+  const resolvedDir =
+    explicitDataDir || resolveLightweightDataDir(env, { existsSyncFn, readFileSyncFn });
+  const leaseCandidates = explicitLeasePath
+    ? [explicitLeasePath]
+    : explicitDataDir
+      ? [join(explicitDataDir, 'window-bridge-lease.json')]
+      : [
+          resolveBridgeLeaseFilePath({ env, dataDir: resolvedDir }),
+          ...(resolvedDir ? [join(resolvedDir, 'window-bridge-lease.json')] : []),
+        ];
+  for (const candidate of leaseCandidates) {
+    const parsed = readBridgeLeaseSync(candidate, { existsSyncFn, readFileSyncFn });
+    if (parsed && typeof parsed === 'object') {
+      return { lease: parsed, resolvedDir };
+    }
+  }
+  return { lease: null, resolvedDir };
+}
+
+export function resolveActiveBridgeLeaseEndpoint({
+  env = process.env,
+  dataDir = '',
+  leaseFilePath = '',
+  nowMs = Date.now(),
+  existsSyncFn = existsSync,
+  readFileSyncFn = readFileSync,
+  isPidAliveFn = isLivePid,
+} = {}) {
+  const { lease } = readLiveBridgeLease({
+    env,
+    dataDir,
+    leaseFilePath,
+    existsSyncFn,
+    readFileSyncFn,
+  });
+  if (!lease) return null;
+  const port = Number(lease.bridgePort || 0);
+  const token = String(lease.bridgeToken || '').trim();
+  const leasePid = Number(lease.pid || 0);
+  if (!Number.isInteger(port) || port <= 0 || !token) return null;
+  if (leasePid > 0 && !isPidAliveFn(leasePid)) return null;
+  const ageMs = nowMs - Number(lease.updatedAtMs || 0);
+  if (Number(lease.updatedAtMs || 0) > 0 && ageMs > 60_000) return null;
+  return { port, token, pid: leasePid };
+}
+
 /**
- * 纯函数处理单条 MCP JSON-RPC 2.0 消息；通知类消息（无 `id`）返回 `null`。
+ * 纯函数处理单条同步 MCP JSON-RPC 2.0 消息；通知类消息（无 `id`）返回 `null`。
  *
  * @param {object} msg
  * @param {string} [serverVersion='1.4.4']
+ * @param {object} [options]
  * @returns {object|null}
  */
-export function handleMcpJsonRpcMessage(msg, serverVersion = '1.4.4') {
+export function handleMcpJsonRpcMessage(msg, serverVersion = '1.4.4', options = {}) {
   if (!msg || typeof msg !== 'object') return null;
   const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
   if (!hasId) {
@@ -224,6 +290,7 @@ export function handleMcpJsonRpcMessage(msg, serverVersion = '1.4.4') {
         protocolVersion,
         capabilities: {
           tools: {},
+          resources: {},
         },
         serverInfo: {
           name: 'usage-monitor-host',
@@ -238,11 +305,87 @@ export function handleMcpJsonRpcMessage(msg, serverVersion = '1.4.4') {
   }
 
   if (method === 'tools/list') {
-    return { jsonrpc: '2.0', id, result: { tools: [] } };
+    return { jsonrpc: '2.0', id, result: { tools: getMcpAppTools() } };
   }
 
   if (method === 'resources/list') {
-    return { jsonrpc: '2.0', id, result: { resources: [] } };
+    return { jsonrpc: '2.0', id, result: { resources: getMcpAppResources() } };
+  }
+
+  if (method === 'resources/read') {
+    const uri = String(msg.params?.uri || '').trim();
+    if (uri !== MCP_APP_RESOURCE_URI) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32002,
+          message: `Resource not found: ${uri}`,
+        },
+      };
+    }
+    try {
+      const panelDir = options.panelDir || PANEL_DIR;
+      const dataDir =
+        options.dataDir !== undefined
+          ? options.dataDir
+          : resolveLightweightDataDir(options.env || process.env);
+      const html = buildMcpAppHtml({
+        panelDir,
+        dataDir,
+        version: serverVersion,
+        env: options.env || process.env,
+      });
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          contents: [
+            {
+              uri: MCP_APP_RESOURCE_URI,
+              mimeType: MCP_APP_RESOURCE_MIME,
+              text: html,
+              _meta: {
+                ui: {
+                  prefersBorder: false,
+                },
+              },
+            },
+          ],
+        },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32603,
+          message: err?.message || 'Failed to read Usage Monitor UI resource',
+        },
+      };
+    }
+  }
+
+  if (method === 'tools/call') {
+    const toolName = String(msg.params?.name || '').trim();
+    if (toolName === MCP_APP_OPEN_TOOL_NAME) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: 'Usage Monitor ready.' }],
+          structuredContent: { ok: true },
+        },
+      };
+    }
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: {
+        code: -32601,
+        message: toolName ? `Unknown tool: ${toolName}` : 'Method not found: tools/call',
+      },
+    };
   }
 
   if (method === 'resources/templates/list') {
@@ -261,6 +404,45 @@ export function handleMcpJsonRpcMessage(msg, serverVersion = '1.4.4') {
       message: `Method not found: ${method}`,
     },
   };
+}
+
+/**
+ * 异步处理单条 MCP JSON-RPC 2.0 消息（支持 `panel_api` 回环代理转发），其余请求复用同步分支。
+ *
+ * @param {object} msg
+ * @param {string} [serverVersion='1.4.4']
+ * @param {object} [options]
+ * @returns {Promise<object|null>}
+ */
+export async function handleMcpJsonRpcMessageAsync(msg, serverVersion = '1.4.4', options = {}) {
+  if (!msg || typeof msg !== 'object') return null;
+  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined;
+  if (!hasId) return null;
+  const method = String(msg.method || '');
+  if (method === 'tools/call' && String(msg.params?.name || '').trim() === MCP_APP_API_TOOL_NAME) {
+    const result = await forwardMcpPanelApiCall(msg.params?.arguments, {
+      resolveLeaseEndpoint:
+        options.resolveLeaseEndpoint ||
+        (() =>
+          resolveActiveBridgeLeaseEndpoint({
+            env: options.env || process.env,
+            dataDir: options.dataDir || '',
+            leaseFilePath: options.leaseFilePath || '',
+          })),
+      ensureBackendReady: options.ensureBackendReady || null,
+      callBridgeFn: options.callBridgeFn,
+      sleepFn: options.sleepFn,
+      waitBudgetMs: options.waitBudgetMs,
+      pollIntervalMs: options.pollIntervalMs,
+      timeoutMs: options.timeoutMs,
+    });
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      result,
+    };
+  }
+  return handleMcpJsonRpcMessage(msg, serverVersion, options);
 }
 
 /**
@@ -626,24 +808,41 @@ function startMcpHostSupervisor() {
     }
   }
 
+  const rpcOptions = {
+    panelDir: PANEL_DIR,
+    ensureBackendReady: () => {
+      if (shuttingDown || daemonChild) return;
+      if (shouldDeferDaemonToActiveSidecar()) return;
+      daemonParkedForSidecar = false;
+      spawnDaemon();
+    },
+  };
+
   function dispatchParsedPayload(parsed, mode) {
     if (Array.isArray(parsed)) {
-      const batchOut = parsed
-        .map((item) => handleMcpJsonRpcMessage(item, serverVersion))
-        .filter(Boolean);
-      if (batchOut.length > 0) {
-        writeJsonRpcResponse(batchOut, mode);
-      }
+      void Promise.all(
+        parsed.map((item) => handleMcpJsonRpcMessageAsync(item, serverVersion, rpcOptions))
+      )
+        .then((responses) => {
+          const batchOut = responses.filter(Boolean);
+          if (batchOut.length > 0 && !shuttingDown) {
+            writeJsonRpcResponse(batchOut, mode);
+          }
+        })
+        .catch(() => {});
       return;
     }
-    const response = handleMcpJsonRpcMessage(parsed, serverVersion);
-    if (response) {
-      writeJsonRpcResponse(response, mode);
-    }
+    void handleMcpJsonRpcMessageAsync(parsed, serverVersion, rpcOptions)
+      .then((response) => {
+        if (response && !shuttingDown) {
+          writeJsonRpcResponse(response, mode);
+        }
+      })
+      .catch(() => {});
   }
 
   const MAX_MCP_HEADER_BYTES = 8 * 1024;
-  const MAX_MCP_BODY_BYTES = 1024 * 1024;
+  const MAX_MCP_BODY_BYTES = 16 * 1024 * 1024;
 
   function drainInputBuffer() {
     while (rawBuffer.length > 0) {

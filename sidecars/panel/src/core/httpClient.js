@@ -39,13 +39,23 @@ export function getWindowBridgeConfig() {
 }
 
 /**
+ * 判断当前脚本是否运行在 Antigravity MCP App 隔离 iframe 内（通过 `postMessage` 代理本机 API）。
+ *
+ * @returns {boolean}
+ */
+export function isMcpAppMode() {
+  if (typeof window === 'undefined') return false;
+  return typeof window.__AG_MCP_APP_BRIDGE__?.request === 'function';
+}
+
+/**
  * 判断当前脚本是否以双栖悬浮模式运行在宿主主聊天窗口内（而非右侧辅助栏 Webview）。
  *
  * @returns {boolean}
  */
 export function isWindowOverlayMode() {
   if (typeof window === 'undefined') return false;
-  if (window.sidecar?.fetch) return false;
+  if (window.sidecar?.fetch || isMcpAppMode()) return false;
   return Boolean(getWindowBridgeConfig());
 }
 
@@ -59,7 +69,7 @@ export function isWindowOverlayMode() {
  * @returns {boolean}
  */
 export function canSafelyReloadSidecarWindow() {
-  if (isWindowOverlayMode() || typeof window === 'undefined') return false;
+  if (isWindowOverlayMode() || isMcpAppMode() || typeof window === 'undefined') return false;
   if (typeof window.location?.reload !== 'function') return false;
   const proto = String(window.location?.protocol || '').trim().toLowerCase();
   if (proto && proto !== 'http:' && proto !== 'https:') return false;
@@ -379,6 +389,17 @@ export async function callSidecarApi(path, {
   };
 
   const runRequest = async () => {
+    if (isMcpAppMode()) {
+      ensureActive();
+      const data = await window.__AG_MCP_APP_BRIDGE__.request(path, {
+        method: upperMethod,
+        body,
+        signal,
+        endpointId: activeEndpointId,
+      });
+      ensureActive();
+      return data;
+    }
     const sidecar = typeof window !== 'undefined' ? window.sidecar : null;
     const bridge = !sidecar?.fetch ? getWindowBridgeConfig() : null;
     const mustUseCdp = Boolean(

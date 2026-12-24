@@ -827,14 +827,7 @@ export function createWindowBridgeController(options) {
     }
 
     if (leaseFilePath && !hasActiveExternalLeaderLease()) {
-      const curSettings = getSettingsFn() || {};
-      const mountMode = normalizeWindowMountMode(
-        curSettings.windowMountMode,
-        curSettings.enableWindowOverlay
-      );
-      if (curSettings.enableWindowOverlay !== false && mountMode !== 'sidebar') {
-        ensureBridgeServer().catch(() => {});
-      }
+      ensureBridgeServer().catch(() => {});
     }
 
     initialTimer = setTimeout(() => {

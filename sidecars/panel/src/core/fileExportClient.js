@@ -7,14 +7,14 @@
 
 import { t } from '../i18n/index.js';
 import { showUiToast } from '../store/uiStore.js';
-import { isWindowOverlayMode } from './httpClient.js';
+import { isMcpAppMode, isWindowOverlayMode } from './httpClient.js';
 import { requestLocalFileExport, requestExportReveal } from '../api/exportApi.js';
 import { triggerBlobDownload, copyPlainTextToClipboard } from './browserIO.js';
 import { uint8ArrayToBase64 } from './xlsxBuilder.js';
 
 function isHostEmbeddedWebview() {
   if (typeof window === 'undefined') return false;
-  return Boolean(window.sidecar?.fetch) || isWindowOverlayMode();
+  return Boolean(window.sidecar?.fetch) || isWindowOverlayMode() || isMcpAppMode();
 }
 
 function getPickerTypesForFilename(filename, mimeType) {

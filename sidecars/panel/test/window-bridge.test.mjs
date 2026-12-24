@@ -4143,7 +4143,22 @@ test('Antigravity IDE iframe route association, LS process discovery, and 0-tool
     id: 2,
     method: 'tools/list',
   });
-  assert.deepEqual(toolsResp.result, { tools: [] });
+  assert.deepEqual(
+    toolsResp.result.tools.map((tool) => tool.name),
+    ['open_usage_monitor', 'panel_api']
+  );
+  assert.equal(
+    toolsResp.result.tools.every((tool) =>
+      Array.isArray(tool._meta?.ui?.visibility) &&
+      tool._meta.ui.visibility.length === 1 &&
+      tool._meta.ui.visibility[0] === 'app'
+    ),
+    true,
+    'MCP App tools remain hidden from model tool lists (app-only visibility)'
+  );
+  assert.deepEqual(toolsResp.result.tools[0]._meta?.['com.google.antigravity/ui']?.entrypoints, [
+    { type: 'global', title: 'Usage Monitor' },
+  ]);
 
   const unknownResp = handleMcpJsonRpcMessage({
     jsonrpc: '2.0',
@@ -4198,7 +4213,10 @@ test('Antigravity IDE iframe route association, LS process discovery, and 0-tool
   assert.equal(stdoutLines[0].id, 10);
   assert.equal(stdoutLines[0].result.protocolVersion, '2025-03-26');
   assert.equal(stdoutLines[1].id, 11);
-  assert.deepEqual(stdoutLines[1].result, { tools: [] });
+  assert.deepEqual(
+    stdoutLines[1].result.tools.map((tool) => tool.name),
+    ['open_usage_monitor', 'panel_api']
+  );
 
   const exitCode = await new Promise((resolve) => {
     child.once('exit', (code) => resolve(code));
@@ -9522,6 +9540,7 @@ test('frontend:F04: production pagehide disposes the sidebar and preserves BFCac
         },
         mountWindowOverlay() { assert.fail('ordinary entry must mount the sidebar'); },
         isWindowOverlayMode: () => false,
+        isMcpAppMode: () => false,
         SIDEBAR_HOT_RELOAD_ATTR: 'data-ag-hot-reload',
         SIDEBAR_HOT_RELOAD_RUNTIME_KEY: '__AGUsageMonitorSidebarRuntime',
         uiStore: { getState: () => ({ activeView: 'overview' }), setState() {} },
