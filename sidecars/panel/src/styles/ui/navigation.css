@@ -69,6 +69,7 @@
 
 .pill-tab-label {
   display: block;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -77,14 +78,21 @@
 }
 
 .pill-tab-badge {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
+  display: block;
+  flex: 0 9999 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-height: 14px;
-  line-height: 1.15;
+  line-height: 1.2;
   margin-left: -2px;
   font-size: var(--fs-base-sm);
   opacity: 0.85;
+}
+
+.pill-tab.is-badge-compact .pill-tab-badge {
+  display: none;
 }
 
 @container (max-width: 30em) {

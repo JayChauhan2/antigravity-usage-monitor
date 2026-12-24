@@ -1006,6 +1006,9 @@ test('post-compaction context preserves static channels + checkpoint summary, ca
   assert.doesNotMatch(stylesCss, /\.data-table\s+tbody\s+tr\.is-compaction[^{]*\{[^}]*--metric-info/);
   assert.match(stylesCss, /\.long-pill-nav\s*\{[^}]*container-type:\s*inline-size;[^}]*minmax\(0,\s*1fr\)[^}]*overflow:\s*hidden;/s);
   assert.match(stylesCss, /\.pill-tab\s*\{[^}]*min-width:\s*0;/s);
+  assert.match(stylesCss, /\.pill-tab-label\s*\{[^}]*flex:\s*0\s+1\s+auto;/s);
+  assert.match(stylesCss, /\.pill-tab-badge\s*\{[^}]*flex:\s*0\s+9999\s+auto;[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;/s);
+  assert.match(stylesCss, /\.pill-tab\.is-badge-compact\s+\.pill-tab-badge\s*\{\s*display:\s*none;/s);
   assert.match(stylesCss, /@container\s*\(max-width:\s*30em\)\s*\{[\s\S]*?\.pill-tab-badge\s*\{\s*display:\s*none\s*!important;/);
   assert.doesNotMatch(stylesCss, /\.structure-preview-canvas[^{]*\{[^}]*zoom:/, 'Structure preview must stay 1:1 without zoom distortion');
   assert.match(stylesCss, /\.preview-capsule-bar\s*\{[^}]*"Google Sans Flex"/s);
@@ -1810,6 +1813,81 @@ const { buildStepsCsv, buildStepsMarkdownReport, buildStepsXlsx } = await import
     assert.equal(pillNav.el.getAttribute('aria-label'), 'Main navigation views');
     assert.equal(formatQuotaPoolLabel('未知'), 'Unknown');
     pillNav.destroy();
+
+    // TopLongPillNav drops count badge before truncating label when squeezed, and restores once width or badge shrinks
+    let roCallback = null;
+    let roDisconnected = false;
+    const prevRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb) { roCallback = cb; }
+      observe() {}
+      disconnect() { roDisconnected = true; }
+    };
+    try {
+      setI18nLanguage('zh-CN');
+      const fitNav = TopLongPillNav({
+        modelValue: 'steps',
+        items: [
+          { value: 'overview', label: '实时监控' },
+          { value: 'steps', label: '调用明细', badge: 8376 },
+        ],
+      });
+      const stepsEntry = fitNav.refs.tabButtons.get('steps');
+      const { btn, labelEl, badgeEl } = stepsEntry;
+      btn.offsetHeight = 28;
+      // 1. Wide enough: badge fits cleanly
+      btn.clientWidth = 140;
+      btn.scrollWidth = 140;
+      labelEl.scrollWidth = 52;
+      labelEl.clientWidth = 52;
+      badgeEl.scrollWidth = 44;
+      badgeEl.clientWidth = 44;
+      roCallback?.();
+      assert.equal(btn.classList.contains('is-badge-compact'), false, 'Badge remains visible when full label + count fits');
+
+      // 2. Squeezed (width 108px, 16px deficit on badge): hides badge instead of truncating label
+      btn.clientWidth = 108;
+      btn.scrollWidth = 108;
+      badgeEl.clientWidth = 28;
+      roCallback?.();
+      assert.equal(btn.classList.contains('is-badge-compact'), true, 'Badge hides cleanly before label truncates');
+      assert.equal(btn.getAttribute('title'), '调用明细 (8376)', 'Tooltip preserves full label + count');
+
+      // 3. Intermediate width below hysteresis threshold (108 + 16 + 2 = 126): stays compact without flicker
+      btn.clientWidth = 120;
+      btn.scrollWidth = 120;
+      roCallback?.();
+      assert.equal(btn.classList.contains('is-badge-compact'), true, 'Hysteresis keeps badge compact until full width returns');
+
+      // 4. Widened past threshold: restores badge cleanly
+      btn.clientWidth = 130;
+      btn.scrollWidth = 130;
+      badgeEl.clientWidth = 44;
+      roCallback?.();
+      assert.equal(btn.classList.contains('is-badge-compact'), false, 'Badge restores once container widens enough');
+
+      // 5. Squeezed again with 4-digit count, then count shrinks to 1-digit (fits at 108px): restores badge
+      btn.clientWidth = 108;
+      btn.scrollWidth = 108;
+      badgeEl.clientWidth = 28;
+      roCallback?.();
+      assert.equal(btn.classList.contains('is-badge-compact'), true);
+      badgeEl.scrollWidth = 18;
+      badgeEl.clientWidth = 18;
+      fitNav.setProps({
+        items: [
+          { value: 'overview', label: '实时监控' },
+          { value: 'steps', label: '调用明细', badge: 9 },
+        ],
+      });
+      assert.equal(btn.classList.contains('is-badge-compact'), false, 'Short count reappears automatically at the same width');
+
+      fitNav.destroy();
+      assert.equal(roDisconnected, true, 'TopLongPillNav disconnects ResizeObserver on destroy');
+    } finally {
+      globalThis.ResizeObserver = prevRO;
+      setI18nLanguage('en-US');
+    }
 
     const enPreview = buildStructurePreviewTelemetry();
     assert.doesNotMatch(JSON.stringify(enPreview), /[\u4e00-\u9fff]/);

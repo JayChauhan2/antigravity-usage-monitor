@@ -11,7 +11,7 @@ import { createSvgIcon } from '../../icons/SvgIcon.js';
 
 export const TopLongPillNav = defineComponent({
   name: 'TopLongPillNav',
-  setup({ getProps, emit }) {
+  setup({ getProps, emit, onCleanup }) {
     const glider = h('div', { className: 'pill-glider', 'aria-hidden': 'true' });
     const navEl = h(
       'nav',
@@ -24,6 +24,56 @@ export const TopLongPillNav = defineComponent({
     );
 
     const tabButtons = new Map();
+
+    function syncBadgeFit() {
+      for (const entry of tabButtons.values()) {
+        const { btn, labelEl, badgeEl } = entry;
+        if (!entry.hasBadge) {
+          entry.minBadgeBtnWidth = 0;
+          entry.fitSig = '';
+          patchClasses(btn, { 'is-badge-compact': false });
+          continue;
+        }
+        const btnW = Number(btn.clientWidth || 0);
+        if (!(btnW > 0)) continue;
+
+        const btnH = Math.round(Number(btn.offsetHeight || 0));
+        const fitSig = `${entry.labelText}\0${entry.badgeText}\0${btnH}`;
+        if (entry.fitSig !== fitSig) {
+          entry.fitSig = fitSig;
+          entry.minBadgeBtnWidth = 0;
+          patchClasses(btn, { 'is-badge-compact': false });
+        }
+
+        if (btn.classList?.contains?.('is-badge-compact')) {
+          if (entry.minBadgeBtnWidth > 0 && btnW < entry.minBadgeBtnWidth) {
+            continue;
+          }
+          patchClasses(btn, { 'is-badge-compact': false });
+        }
+
+        const badgeScrollW = Number(badgeEl.scrollWidth || 0);
+        const badgeClientW = Number(badgeEl.clientWidth || 0);
+        if (!(badgeScrollW > 0 || badgeClientW > 0)) {
+          entry.minBadgeBtnWidth = 0;
+          continue;
+        }
+
+        const labelScrollW = Number(labelEl.scrollWidth || 0);
+        const labelClientW = Number(labelEl.clientWidth || 0);
+        const labelDeficit = Math.max(0, labelScrollW - labelClientW);
+        const badgeDeficit = Math.max(0, badgeScrollW - badgeClientW);
+        const btnDeficit = Math.max(0, Number(btn.scrollWidth || 0) - btnW);
+        const deficit = Math.max(labelDeficit + badgeDeficit, btnDeficit);
+
+        if (deficit > 0.5) {
+          entry.minBadgeBtnWidth = btnW + deficit + 2;
+          patchClasses(btn, { 'is-badge-compact': true });
+        } else {
+          entry.minBadgeBtnWidth = 0;
+        }
+      }
+    }
 
     function selectValue(nextVal) {
       const current = getProps().modelValue;
@@ -86,16 +136,29 @@ export const TopLongPillNav = defineComponent({
             },
             [iconEl, labelEl, badgeEl]
           );
-          entry = { btn, labelEl, badgeEl };
+          entry = {
+            btn,
+            labelEl,
+            badgeEl,
+            hasBadge: false,
+            labelText: '',
+            badgeText: '',
+            fitSig: '',
+            minBadgeBtnWidth: 0,
+          };
           tabButtons.set(item.value, entry);
           navEl.appendChild(btn);
         }
 
         patchText(entry.labelEl, item.label);
         const hasBadge = item.badge !== undefined && item.badge !== null && item.badge !== '';
+        const badgeText = hasBadge ? `(${item.badge})` : '';
+        entry.hasBadge = hasBadge;
+        entry.labelText = String(item.label ?? '');
+        entry.badgeText = badgeText;
         if (hasBadge) {
           patchAttr(entry.badgeEl, 'hidden', false);
-          patchText(entry.badgeEl, `(${item.badge})`);
+          patchText(entry.badgeEl, badgeText);
         } else {
           patchAttr(entry.badgeEl, 'hidden', true);
         }
@@ -113,13 +176,29 @@ export const TopLongPillNav = defineComponent({
         if (current !== target) navEl.insertBefore(target, current);
       });
       patchStyleVar(navEl, '--active-index', activeIdx);
+      syncBadgeFit();
     }
+
+    let resizeObs = null;
+    if (typeof ResizeObserver === 'function') {
+      resizeObs = new ResizeObserver(() => {
+        syncBadgeFit();
+      });
+      resizeObs.observe(navEl);
+    }
+
+    onCleanup(() => {
+      if (resizeObs) {
+        resizeObs.disconnect();
+        resizeObs = null;
+      }
+    });
 
     syncTabs();
 
     return {
       el: navEl,
-      refs: { glider, tabButtons },
+      refs: { glider, tabButtons, syncBadgeFit },
       onPropsChange: syncTabs,
     };
   },
