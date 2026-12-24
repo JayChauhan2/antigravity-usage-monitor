@@ -864,10 +864,6 @@ export function HoverSettingsSection({
       hoverModeSwitchBtnEl,
     ]
   );
-  const hoverGuideHintEl = h('div', {
-    className: 'hover-canvas-guide-hint',
-    text: t('hoverBlock.canvasGuideHint'),
-  });
 
   const hoverPreviewCanvas = h('div', { className: 'structure-preview-canvas is-hover-preview-stage' }, [
     hoverPreviewTipEl,
@@ -1107,7 +1103,6 @@ export function HoverSettingsSection({
     children: [
       hoverTargetToolbarEl,
       hoverModeNoticeBarEl,
-      hoverGuideHintEl,
       hoverPreviewCanvas,
       hoverBottomCardEl,
     ],
@@ -1278,8 +1273,6 @@ export function HoverSettingsSection({
       patchText(hoverModeSwitchBtnEl, mismatchBtnText);
       patchAttr(hoverModeSwitchBtnEl, 'hidden', typeof setCapsuleHoverMode !== 'function');
     }
-    patchAttr(hoverGuideHintEl, 'hidden', showMismatch || isEmptyHover);
-    patchText(hoverGuideHintEl, t('hoverBlock.canvasGuideHint'));
     patchAttr(hoverUndoButton.el, 'hidden', !hasUndoForTarget(selectedTarget));
 
     hoverSection.refs.setResetDisabled(isDefault);
@@ -1333,7 +1326,6 @@ export function HoverSettingsSection({
   function refreshLabels() {
     hoverSection.refs.setResetLabel(t('settings.str.hoverResetTargetBtn'));
     patchText(hoverUndoBtnTextEl, t('hoverBlock.undoBtn'));
-    patchText(hoverGuideHintEl, t('hoverBlock.canvasGuideHint'));
     patchText(hoverMetricRowsLabelEl, t('settings.str.metricHeightLabel'));
     patchText(hoverMetricTextModeLabelEl, t('settings.str.metricTextModeLabel'));
     patchText(hoverSyncOverviewLabelEl, t('settings.str.hoverSyncOverviewLabel'));

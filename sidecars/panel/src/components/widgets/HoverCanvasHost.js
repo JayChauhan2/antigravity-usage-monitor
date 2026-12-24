@@ -17,6 +17,7 @@ import {
   normalizeHoverBlocks,
 } from '../../../shared/settings-normalization.mjs';
 import {
+  applyRubberBand,
   createClickSuppressor,
   createDropSettleAnimator,
   findScrollableAncestor,
@@ -288,19 +289,34 @@ export function createHoverCanvasHost({
         clone.style.transition = '';
         clone.style.transform = '';
       }
+      const ghostWidth = Math.round(srcRect.width + 16);
       const ghostEl = h('div', { className: 'hover-drag-ghost is-row-clone' }, [clone]);
       if (ghostEl.style) {
-        ghostEl.style.width = `${Math.round(srcRect.width + 16)}px`;
+        ghostEl.style.width = `${ghostWidth}px`;
       }
       const grabOffsetX = Math.max(16, Math.min(srcRect.width - 16, cx - srcRect.left)) + 8;
       const grabOffsetY = Math.max(10, Math.min(srcRect.height - 10, cy - srcRect.top)) + 6;
-      return { ghostEl, grabOffsetX, grabOffsetY };
+      return {
+        ghostEl,
+        grabOffsetX,
+        grabOffsetY,
+        originGhostX: srcRect.left - 8,
+        ghostWidth,
+        isRowClone: true,
+      };
     }
     const ghostEl = h('div', { className: 'hover-drag-ghost' }, [
       createSvgIcon(HOVER_DRAG_ICON_MAP[block.type] || 'layers', { size: 12 }),
       h('span', { text: hoverCanvasGetBlockLabel(block) }),
     ]);
-    return { ghostEl, grabOffsetX: -12, grabOffsetY: 16 };
+    return {
+      ghostEl,
+      grabOffsetX: -12,
+      grabOffsetY: 16,
+      originGhostX: cx + 12,
+      ghostWidth: 0,
+      isRowClone: false,
+    };
   }
 
   function ensurePanelInstance(panelKey) {
@@ -366,9 +382,9 @@ export function createHoverCanvasHost({
           getPanelElement: (panelKey) => panelInstances.get(panelKey)?.el || null,
           shouldSuppressClick: () => clickSuppressor.consume(),
           onBlockPointerDown: hasBlockReorder
-            ? (ev, blockId) => {
+            ? (ev, blockId, _rowEl, dragOpts) => {
                 if (currentBlocks.filter((b) => b.type !== 'card_break').length <= 1) return;
-                startBlockDrag(ev, blockId);
+                startBlockDrag(ev, blockId, dragOpts);
               }
             : undefined,
         })
@@ -584,12 +600,19 @@ export function createHoverCanvasHost({
       rowsHostRect && Number.isFinite(rowsHostRect.height) && rowsHostRect.height > 0
     );
     const cardRows = targetCardRefs?.getOrderedRowElements?.() || [];
+    const blockTypeById = new Map(workingBlocks.map((b) => [b.id, b.type]));
     const otherRows = [];
     for (let i = 0; i < cardRows.length; i += 1) {
       if (cardRows[i].id === draggedBlock.id) continue;
       const rowEl = cardRows[i].el;
       let centerY;
-      if (canUseLayoutOffset && Number(rowEl?.offsetHeight || 0) > 0) {
+      const offsetMatchesRowsHost = Boolean(
+        canUseLayoutOffset &&
+          rowEl &&
+          Number(rowEl.offsetHeight || 0) > 0 &&
+          (!rowEl.offsetParent || rowEl.offsetParent === rowsHostEl)
+      );
+      if (offsetMatchesRowsHost) {
         centerY = rowsHostRect.top + Number(rowEl.offsetTop || 0) + Number(rowEl.offsetHeight) * 0.5;
       } else {
         const rr = rowEl?.getBoundingClientRect?.();
@@ -606,7 +629,11 @@ export function createHoverCanvasHost({
           ? (rr.top + rr.bottom) * 0.5
           : targetCardRect.top + ((i + 0.5) / Math.max(1, cardRows.length)) * targetCardRect.height;
       }
-      otherRows.push({ id: cardRows[i].id, centerY });
+      otherRows.push({
+        id: cardRows[i].id,
+        type: blockTypeById.get(cardRows[i].id) || '',
+        centerY,
+      });
     }
 
     if (otherRows.length === 0) {
@@ -615,8 +642,19 @@ export function createHoverCanvasHost({
     }
 
     let slotPos = 0;
-    while (slotPos < otherRows.length && clientY > otherRows[slotPos].centerY) {
-      slotPos += 1;
+    if (draggedBlock.type === 'card_header') {
+      // card_header is restricted to the top of a card and cannot duplicate an existing card_header
+      if (otherRows.some((r) => r.type === 'card_header')) {
+        return null;
+      }
+      slotPos = 0;
+    } else {
+      while (slotPos < otherRows.length && clientY > otherRows[slotPos].centerY) {
+        slotPos += 1;
+      }
+      if (otherRows[0]?.type === 'card_header' && slotPos === 0) {
+        slotPos = 1;
+      }
     }
 
     // 3. Splice draggedBlock into workingBlocks without disturbing card boundaries around other cards
@@ -649,6 +687,10 @@ export function createHoverCanvasHost({
     let ghostEl = null;
     let grabOffsetX = 0;
     let grabOffsetY = 0;
+    let originGhostX = 0;
+    let ghostStartPointerX = 0;
+    let ghostWidth = 0;
+    let ghostIsRowClone = false;
     let lastGhostX = 0;
     let lastGhostY = 0;
     let newCardDropEl = null;
@@ -682,7 +724,15 @@ export function createHoverCanvasHost({
           ghostEl = created.ghostEl;
           grabOffsetX = created.grabOffsetX;
           grabOffsetY = created.grabOffsetY;
-          lastGhostX = cx - grabOffsetX;
+          originGhostX = created.originGhostX;
+          ghostStartPointerX = cx;
+          ghostWidth = created.ghostWidth;
+          ghostIsRowClone = created.isRowClone;
+          lastGhostX = ghostIsRowClone ? originGhostX : cx - grabOffsetX;
+          if (ghostIsRowClone && typeof window !== 'undefined' && window.innerWidth > 0 && ghostWidth > 0) {
+            const maxX = Math.max(4, window.innerWidth - ghostWidth - 4);
+            lastGhostX = Math.max(4, Math.min(maxX, lastGhostX));
+          }
           lastGhostY = cy - grabOffsetY;
           setTranslate3d(ghostEl, lastGhostX, lastGhostY, ' scale(1.015)');
           ghostHost.appendChild(ghostEl);
@@ -711,7 +761,17 @@ export function createHoverCanvasHost({
       },
       onMove: ({ clientX: cx, clientY: cy }) => {
         if (ghostEl) {
-          lastGhostX = cx - grabOffsetX;
+          if (ghostIsRowClone) {
+            const swayX = applyRubberBand(cx - ghostStartPointerX, 0, 0, 10, 0.2);
+            let nextX = originGhostX + swayX;
+            if (typeof window !== 'undefined' && window.innerWidth > 0 && ghostWidth > 0) {
+              const maxX = Math.max(4, window.innerWidth - ghostWidth - 4);
+              nextX = Math.max(4, Math.min(maxX, nextX));
+            }
+            lastGhostX = nextX;
+          } else {
+            lastGhostX = cx - grabOffsetX;
+          }
           lastGhostY = cy - grabOffsetY;
           setTranslate3d(ghostEl, lastGhostX, lastGhostY, ' scale(1.015)');
         }
@@ -931,15 +991,30 @@ export function createHoverCanvasHost({
     hasRenderedOnce = true;
 
     if (blocksChanged) {
+      const nextBreakIds = new Set(
+        resolvedBlocks.filter((b) => b.type === 'card_break').map((b) => b.id)
+      );
       const nextGroups = groupHoverBlocksForRender(resolvedBlocks).filter(
         (g) => g.kind === 'composed'
       );
       const hasAdded = addedBlockIds && addedBlockIds.size > 0;
       const hasRemoved = removedBlockIds && removedBlockIds.size > 0;
       const isPureAdd = Boolean(hasAdded && !hasRemoved);
-      const isPureReorder = Boolean(!hasAdded && !hasRemoved && sequenceChanged);
+      const isPureSplit = Boolean(
+        !hasAdded && !hasRemoved && prevBreakIds && nextBreakIds.size > prevBreakIds.size
+      );
+      const isCardMerge = Boolean(
+        !hasAdded && prevBreakIds && nextBreakIds.size < prevBreakIds.size
+      );
+      const isPureReorder = Boolean(
+        !hasAdded && !hasRemoved && !isPureSplit && !isCardMerge && sequenceChanged
+      );
+      const isInPlaceEdit = Boolean(!hasAdded && !hasRemoved && !sequenceChanged);
       const allowReflowFlip = Boolean(!widthChanged && !isPureAdd);
-      const collapseUpOnly = Boolean(!isPureReorder);
+      const collapseUpOnly = Boolean(
+        !isPureReorder && !isPureSplit && !isCardMerge && !isInPlaceEdit
+      );
+      const flipDurationMs = isPureSplit || isCardMerge ? 250 : 195;
 
       const claimedPrevCards = new Set();
       const cardBeforeMap = new Map();
@@ -948,6 +1023,9 @@ export function createHoverCanvasHost({
       const cardDeltaByNextIdx = new Map();
       const survivingRowEntries = [];
       const enterCardEls = [];
+      const splitOutCards = [];
+      const splitSourceCardEls = [];
+      const mergeTargetCardEls = [];
       const enterRowEls = [];
 
       // Pass 1: Read ALL post-render card & row rects BEFORE writing any transform or animation class.
@@ -968,6 +1046,44 @@ export function createHoverCanvasHost({
             matchedPrev = cand;
             claimedPrevCards.add(cand.cardIdx);
             break;
+          }
+        }
+
+        const isSplitOutCard = Boolean(
+          isPureSplit && !matchedPrev && grp.breakBeforeId && !prevBreakIds.has(grp.breakBeforeId)
+        );
+        if (isSplitOutCard) {
+          let peelDy = -22;
+          const firstBlk = grp.blocks[0];
+          const firstBefore = firstBlk ? beforeRowRects?.get(firstBlk.id) : null;
+          const firstEl = firstBlk ? card.refs?.getBlockElement?.(firstBlk.id) : null;
+          const firstAfter = firstEl?.getBoundingClientRect?.();
+          if (
+            firstBefore &&
+            firstAfter &&
+            Number.isFinite(firstAfter.top) &&
+            firstAfter.height > 0
+          ) {
+            const rawDy = firstBefore.top - firstAfter.top;
+            if (rawDy < -2) {
+              peelDy = Math.max(-64, Math.min(-10, rawDy));
+            }
+          }
+          splitOutCards.push({ el: card.el, peelDy });
+          if (c > 0 && composedCards[c - 1]?.el) {
+            splitSourceCardEls.push(composedCards[c - 1].el);
+          }
+          // Skip child-row FLIP inside the split-out card so the whole card peels cleanly as one unit.
+          continue;
+        }
+
+        if (isCardMerge && matchedPrev) {
+          const absorbedFromOtherCard = grp.blocks.some((blk) => {
+            const prevInfo = prevCardByBlockId.get(blk.id);
+            return prevInfo && prevInfo.cardIdx !== matchedPrev.cardIdx;
+          });
+          if (absorbedFromOtherCard) {
+            mergeTargetCardEls.push(card.el);
           }
         }
 
@@ -1009,7 +1125,18 @@ export function createHoverCanvasHost({
           ? editMotion.captureRects(survivingRowEntries)
           : null;
 
-      // Pass 2: Apply local enter pulses & pre-measured vertical-only FLIPs (zero double-subtraction).
+      // Pass 2: Apply local enter/split/merge pulses & pre-measured vertical-only FLIPs.
+      for (let i = 0; i < splitSourceCardEls.length; i += 1) {
+        editMotion.pulseClass(splitSourceCardEls[i], 'is-hover-card-split-source', 260);
+      }
+      for (let i = 0; i < splitOutCards.length; i += 1) {
+        const { el, peelDy } = splitOutCards[i];
+        el?.style?.setProperty?.('--split-peel-y', `${peelDy.toFixed(1)}px`);
+        editMotion.pulseClass(el, 'is-hover-card-splitting-out', 280);
+      }
+      for (let i = 0; i < mergeTargetCardEls.length; i += 1) {
+        editMotion.pulseClass(mergeTargetCardEls[i], 'is-hover-card-merging', 300);
+      }
       for (let i = 0; i < enterCardEls.length; i += 1) {
         editMotion.pulseClass(enterCardEls[i], 'is-hover-card-entering', 190);
       }
@@ -1019,7 +1146,7 @@ export function createHoverCanvasHost({
       if (allowReflowFlip && cardFlipEntries.length > 0) {
         editMotion.playFlip(cardBeforeMap, cardFlipEntries, {
           afterMap: cardAfterMap,
-          durationMs: 195,
+          durationMs: flipDurationMs,
           flipClass: 'is-hover-flipping',
           lockX: true,
           onlyPositiveY: collapseUpOnly,
@@ -1028,7 +1155,7 @@ export function createHoverCanvasHost({
       if (allowReflowFlip && beforeRowRects && afterRowRects && afterRowRects.size > 0) {
         editMotion.playFlip(beforeRowRects, survivingRowEntries, {
           afterMap: afterRowRects,
-          durationMs: 190,
+          durationMs: flipDurationMs,
           flipClass: 'is-block-flipping',
           lockX: true,
           onlyPositiveY: collapseUpOnly,

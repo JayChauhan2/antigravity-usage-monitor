@@ -412,6 +412,8 @@ export function startLinearDragReorder(
     crossMax = 0,
     crossRatio = 0,
     dragScale = '',
+    shouldEscape = null,
+    onEscape = null,
     onStart = null,
     onLayout = null,
     onPreview = null,
@@ -474,6 +476,15 @@ export function startLinearDragReorder(
       const containerShift = cr && cSize > 0 ? (isX ? cr.left : cr.top) - startContainerPos : 0;
       const rawMain = (isX ? clientX - startX : clientY - startY) - containerShift;
       const rawCross = isX ? clientY - startY : clientX - startX;
+
+      if (
+        typeof shouldEscape === 'function' &&
+        shouldEscape({ clientX, clientY, startX, startY, rawMain, rawCross, metrics, startIdx })
+      ) {
+        session.cancel(true);
+        onEscape?.({ clientX, clientY, startX, startY, rawMain, rawCross });
+        return;
+      }
 
       lastMain = applyRubberBand(
         rawMain,

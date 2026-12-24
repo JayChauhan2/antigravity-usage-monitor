@@ -119,6 +119,60 @@
   }
 }
 
+@keyframes anim-hover-card-split-out {
+  0% {
+    opacity: 0.76;
+    transform: translate3d(0, var(--split-peel-y, -22px), 0) scale(0.986);
+    border-color: color-mix(in srgb, var(--accent-primary) 50%, var(--border-subtle));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  }
+  45% {
+    opacity: 1;
+    border-color: color-mix(in srgb, var(--accent-primary) 34%, var(--border-subtle));
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    border-color: var(--border-subtle);
+  }
+}
+
+@keyframes anim-hover-card-split-source {
+  0% {
+    border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--border-subtle));
+  }
+  100% {
+    border-color: var(--border-subtle);
+  }
+}
+
+@keyframes anim-hover-card-merge-absorb {
+  0% {
+    border-color: color-mix(in srgb, var(--accent-primary) 54%, var(--border-subtle));
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent-primary) 26%, transparent),
+      inset 0 -18px 24px -18px color-mix(in srgb, var(--accent-primary) 20%, transparent);
+  }
+  55% {
+    border-color: color-mix(in srgb, var(--accent-primary) 30%, var(--border-subtle));
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent-primary) 10%, transparent),
+      inset 0 -12px 18px -18px color-mix(in srgb, var(--accent-primary) 8%, transparent);
+  }
+  100% {
+    border-color: var(--border-subtle);
+  }
+}
+
+@keyframes anim-hover-ratio-swap {
+  from {
+    opacity: 0.42;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 @keyframes anim-hover-row-in {
   from {
     opacity: 0;

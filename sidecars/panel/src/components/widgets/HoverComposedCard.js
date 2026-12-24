@@ -426,7 +426,7 @@ function hoverCompCreateHeroBlock(
 
 function hoverCompCreateStatRowBlock(
   blockId,
-  { previewEditable, onEditBlockPart, onReorderBlockItems, editMotion }
+  { previewEditable, onEditBlockPart, onReorderBlockItems, onRequestRowDrag, editMotion }
 ) {
   const cellsEl = h('div', { className: 'hover-stat-cells' });
   const addCellBtn = previewEditable
@@ -519,6 +519,15 @@ function hoverCompCreateStatRowBlock(
       fallbackGap: 8,
       threshold: 4,
       dragScale: ' scale(1.02)',
+      shouldEscape: onRequestRowDrag
+        ? ({ rawMain, rawCross }) =>
+            Math.abs(rawCross) >= 14 && Math.abs(rawCross) > Math.abs(rawMain) * 1.25
+        : null,
+      onEscape: onRequestRowDrag
+        ? ({ clientX, clientY }) => {
+            onRequestRowDrag(e, { immediate: true, clientX, clientY });
+          }
+        : null,
       onStart: () => {
         patchClasses(gridEl, { 'is-dragging-stat': true });
         for (let i = 0; i < itemEls.length; i += 1) {
@@ -576,8 +585,11 @@ function hoverCompCreateStatRowBlock(
       patchAttr(cellEl, 'tabindex', '0');
       patchAttr(cellEl, 'role', 'button');
       cellEl.addEventListener?.('pointerdown', (e) => {
-        if (currentItems.length > 1 && onReorderBlockItems) {
+        if (currentVisibleItems.length > 1 && onReorderBlockItems) {
           startCellDrag(e, state.key);
+        } else if (onRequestRowDrag) {
+          e?.stopPropagation?.();
+          onRequestRowDrag(e);
         } else {
           e?.stopPropagation?.();
         }
@@ -786,7 +798,9 @@ function hoverCompCreateRatioBarBlock(
     );
   }
 
-  function createModelRow() {
+  const modelRowElsByKey = new Map();
+
+  function createModelRow(item) {
     const nameEl = h('span', { className: 'hover-cons-model-name' });
     const valEl = h('span', { className: 'hover-cons-model-val text-mono text-muted' });
     const barFillEl = h('div', { className: 'hover-cons-model-fill' });
@@ -794,10 +808,12 @@ function hoverCompCreateRatioBarBlock(
       h('div', { className: 'hover-cons-model-top' }, [nameEl, valEl]),
       h('div', { className: 'hover-cons-model-track' }, [barFillEl]),
     ]);
-    return { el: rowEl, refs: { nameEl, valEl, barFillEl } };
+    if (item?.key) modelRowElsByKey.set(item.key, rowEl);
+    return { el: rowEl, refs: { nameEl, valEl, barFillEl, rowEl } };
   }
 
   function updateModelRow(refs, item) {
+    if (item?.key) modelRowElsByKey.set(item.key, refs.rowEl);
     patchText(refs.nameEl, item.label);
     patchAttr(refs.nameEl, 'title', item.label);
     patchText(refs.valEl, item.valText);
@@ -807,6 +823,7 @@ function hoverCompCreateRatioBarBlock(
   let initialized = false;
   let prevSource = '';
   let prevRange = '';
+  let prevModelKeys = new Set();
 
   return {
     bodyEl,
@@ -817,6 +834,7 @@ function hoverCompCreateRatioBarBlock(
       const isCtxBar = source === 'context';
       const isTopModels = source === 'top_models';
       const prevWasTokenBar = prevSource === 'token_session' || prevSource === 'token_step';
+      const prevWasCtxBar = prevSource === 'context';
       const sourceChanged = Boolean(initialized && animateEdits && editMotion && prevSource !== source);
       const rangeChanged = Boolean(
         initialized && animateEdits && editMotion && !sourceChanged && isTopModels && prevRange !== range
@@ -830,6 +848,7 @@ function hoverCompCreateRatioBarBlock(
       if (!isTopModels) {
         patchAttr(modelsListEl, 'hidden', true);
         patchAttr(emptyHintEl, 'hidden', true);
+        prevModelKeys.clear();
       }
 
       if (isTokenBar) {
@@ -858,7 +877,9 @@ function hoverCompCreateRatioBarBlock(
         }
         if (sourceChanged) {
           if (prevWasTokenBar) {
-            editMotion.pulseClass(bodyEl, 'is-hover-edited', 210);
+            // Pure incremental morph: CSS .progress-seg width transition handles token_session <-> token_step.
+          } else if (prevWasCtxBar) {
+            editMotion.pulseClass(tokenTrackEl, 'is-hover-ratio-swapping', 165);
           } else {
             editMotion.pulseClass(tokenTrackEl, 'is-hover-ratio-entering', 210);
           }
@@ -880,7 +901,11 @@ function hoverCompCreateRatioBarBlock(
           });
         }
         if (sourceChanged) {
-          editMotion.pulseClass(ctxWrapEl, 'is-hover-ratio-entering', 210);
+          if (prevWasTokenBar) {
+            editMotion.pulseClass(ctxWrapEl, 'is-hover-ratio-swapping', 165);
+          } else {
+            editMotion.pulseClass(ctxWrapEl, 'is-hover-ratio-entering', 210);
+          }
         }
         return;
       }
@@ -934,6 +959,10 @@ function hoverCompCreateRatioBarBlock(
           return { key: label, label, valText: formatTokensPrecise(tok, tokenUnitOpts), pct };
         });
 
+        const nextKeySet = new Set(rows.map((r) => r.key));
+        for (const k of [...modelRowElsByKey.keys()]) {
+          if (!nextKeySet.has(k)) modelRowElsByKey.delete(k);
+        }
         patchAttr(modelsListEl, 'hidden', rows.length === 0);
         patchAttr(emptyHintEl, 'hidden', rows.length > 0);
         if (rows.length === 0) {
@@ -945,22 +974,38 @@ function hoverCompCreateRatioBarBlock(
           createRow: createModelRow,
           updateRow: updateModelRow,
         });
-        if (sourceChanged || rangeChanged) {
+        if (sourceChanged) {
           const targetEl = rows.length > 0 ? modelsListEl : emptyHintEl;
           editMotion.pulseClass(targetEl, 'is-hover-ratio-entering', 280);
+        } else if (rangeChanged) {
+          if (rows.length === 0) {
+            editMotion.pulseClass(emptyHintEl, 'is-hover-ratio-entering', 175);
+          } else {
+            // Incremental range update: existing rows smoothly morph --bar-w & text in place;
+            // only newly appearing model keys get a local item enter reveal.
+            for (const r of rows) {
+              if (!prevModelKeys.has(r.key)) {
+                const rowEl = modelRowElsByKey.get(r.key);
+                if (rowEl) editMotion.pulseClass(rowEl, 'is-hover-item-entering', 175);
+              }
+            }
+          }
         }
+        prevModelKeys = nextKeySet;
       }
     },
     destroy() {
       ctxMeter?.destroy?.();
       ctxMeter = null;
+      modelRowElsByKey.clear();
+      prevModelKeys.clear();
     },
   };
 }
 
 function hoverCompCreateKvListBlock(
   blockId,
-  { previewEditable, onEditBlockPart, onReorderBlockItems, editMotion }
+  { previewEditable, onEditBlockPart, onReorderBlockItems, onRequestRowDrag, editMotion }
 ) {
   const rowsEl = h('div', { className: 'hover-kv-rows' });
   const addTextEl = h('span', { text: t('hoverCard.kvAddRow') });
@@ -1024,6 +1069,22 @@ function hoverCompCreateKvListBlock(
       fallbackGap: 2,
       threshold: 4,
       dragScale: ' scale(1.012)',
+      shouldEscape: onRequestRowDrag
+        ? ({ clientY }) => {
+            const cr = rowsEl?.getBoundingClientRect?.();
+            return Boolean(
+              cr &&
+                Number.isFinite(cr.height) &&
+                cr.height > 0 &&
+                (clientY < cr.top - 22 || clientY > cr.bottom + 22)
+            );
+          }
+        : null,
+      onEscape: onRequestRowDrag
+        ? ({ clientX, clientY }) => {
+            onRequestRowDrag(e, { immediate: true, clientX, clientY });
+          }
+        : null,
       onStart: () => {
         patchClasses(rowsEl, { 'is-dragging-kv': true });
         for (let i = 0; i < itemEls.length; i += 1) {
@@ -1081,6 +1142,9 @@ function hoverCompCreateKvListBlock(
       rowEl.addEventListener?.('pointerdown', (e) => {
         if (currentItems.length > 1 && onReorderBlockItems) {
           startRowDrag(e, state.key);
+        } else if (onRequestRowDrag) {
+          e?.stopPropagation?.();
+          onRequestRowDrag(e);
         } else {
           e?.stopPropagation?.();
         }
@@ -1400,7 +1464,7 @@ export const HoverComposedCard = defineComponent({
       });
     }
 
-    /** @type {Map<string, { id: string, type: string, rowEl: HTMLElement, gripEl: HTMLElement|null, menuBtn: HTMLElement|null, inner: any }>} */
+    /** @type {Map<string, { id: string, type: string, rowEl: HTMLElement, menuBtn: HTMLElement|null, inner: any }>} */
     const records = new Map();
     let orderedIds = [];
 
@@ -1414,10 +1478,15 @@ export const HoverComposedCard = defineComponent({
 
     function createRecord(block) {
       const isPanel = isHoverPanelBlockType(block.type);
+      let rowEl = null;
       const inner = hoverCompCreateBlockInner(block, {
         previewEditable,
         onEditBlockPart,
         onReorderBlockItems,
+        onRequestRowDrag:
+          previewEditable && onBlockPointerDown
+            ? (ev, dragOpts) => onBlockPointerDown(ev, block.id, rowEl, dragOpts)
+            : null,
         getPanelElement,
         shouldSuppressClick,
         editMotion,
@@ -1425,24 +1494,8 @@ export const HoverComposedCard = defineComponent({
       if (!inner) return null;
 
       const bodyWrap = h('div', { className: 'hover-block-body' }, [inner.bodyEl]);
-      let gripEl = null;
       let menuBtn = null;
-      const children = [];
-
-      if (previewEditable && onBlockPointerDown) {
-        gripEl = h(
-          'span',
-          {
-            className: 'hover-block-drag-grip',
-            title: t('hoverBlock.dragRowHint'),
-            'aria-hidden': 'true',
-          },
-          [createSvgIcon('grip', { size: 12 })]
-        );
-        children.push(gripEl);
-      }
-
-      children.push(bodyWrap);
+      const children = [bodyWrap];
 
       if (previewEditable && onClickBlockMenu) {
         menuBtn = h(
@@ -1467,7 +1520,7 @@ export const HoverComposedCard = defineComponent({
         children.push(h('div', { className: 'hover-block-actions' }, [menuBtn]));
       }
 
-      const rowEl = h(
+      rowEl = h(
         'div',
         {
           className: `hover-block-row hover-block-type-${block.type}${isPanel ? ' is-panel-block-row' : ''}${previewEditable ? ' is-editable-block-row' : ''}`,
@@ -1478,13 +1531,6 @@ export const HoverComposedCard = defineComponent({
       );
 
       if (previewEditable && onBlockPointerDown) {
-        if (gripEl) {
-          gripEl.addEventListener?.('pointerdown', (e) => {
-            if (e && e.button != null && e.button !== 0) return;
-            e?.stopPropagation?.();
-            onBlockPointerDown(e, block.id, rowEl);
-          });
-        }
         rowEl.addEventListener?.('pointerdown', (e) => {
           if (e && e.button != null && e.button !== 0) return;
           if (
@@ -1543,7 +1589,7 @@ export const HoverComposedCard = defineComponent({
         });
       }
 
-      return { id: block.id, type: block.type, rowEl, gripEl, menuBtn, inner };
+      return { id: block.id, type: block.type, rowEl, menuBtn, inner };
     }
 
     function update({
@@ -1603,7 +1649,6 @@ export const HoverComposedCard = defineComponent({
 
       const menuAria = t('hoverBlock.menuAria');
       const modMenuAria = t('settings.str.canvasModuleMenuAria');
-      const dragHint = t('hoverBlock.dragRowHint');
       for (let i = 0; i < safeBlocks.length; i += 1) {
         const blk = safeBlocks[i];
         const prevBlk = i > 0 ? safeBlocks[i - 1] : null;
@@ -1615,10 +1660,6 @@ export const HoverComposedCard = defineComponent({
           const aria = isPanel ? modMenuAria : menuAria;
           patchAttr(rec.menuBtn, 'aria-label', aria);
           patchAttr(rec.menuBtn, 'title', aria);
-        }
-        if (rec.gripEl) {
-          patchAttr(rec.gripEl, 'hidden', !canDragRow);
-          patchAttr(rec.gripEl, 'title', dragHint);
         }
         patchClasses(rec.rowEl, {
           'is-row-draggable': previewEditable && canDragRow,

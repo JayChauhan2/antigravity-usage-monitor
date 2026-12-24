@@ -234,11 +234,75 @@ export function createHoverBlockEditor({
     commitBlocks(blocks);
   }
 
+  function getCardBoundsForIndex(blocks, idx) {
+    let start = idx;
+    while (start > 0 && blocks[start - 1]?.type !== 'card_break') {
+      start -= 1;
+    }
+    let end = idx;
+    while (end < blocks.length - 1 && blocks[end + 1]?.type !== 'card_break') {
+      end += 1;
+    }
+    return { start, end };
+  }
+
+  function cardRangeHasHeader(blocks, start, end) {
+    for (let i = start; i <= end; i += 1) {
+      if (blocks[i]?.type === 'card_header') return true;
+    }
+    return false;
+  }
+
   function moveBlock(blockId, delta) {
     const blocks = [...(getBlocks() || [])];
     const idx = blocks.findIndex((b) => b.id === blockId);
+    if (idx < 0 || !delta) return;
+    const block = blocks[idx];
+
+    if (block.type === 'card_header') {
+      const { start, end } = getCardBoundsForIndex(blocks, idx);
+      if (delta < 0) {
+        if (start < 2) return;
+        const prevBounds = getCardBoundsForIndex(blocks, start - 2);
+        if (cardRangeHasHeader(blocks, prevBounds.start, prevBounds.end)) return;
+        const [moved] = blocks.splice(idx, 1);
+        blocks.splice(prevBounds.start, 0, moved);
+        commitBlocks(blocks);
+        return;
+      }
+      if (end + 2 >= blocks.length) return;
+      const nextBounds = getCardBoundsForIndex(blocks, end + 2);
+      if (cardRangeHasHeader(blocks, nextBounds.start, nextBounds.end)) return;
+      const [moved] = blocks.splice(idx, 1);
+      // Removing idx shifts indices after idx left by 1
+      blocks.splice(nextBounds.start - 1, 0, moved);
+      commitBlocks(blocks);
+      return;
+    }
+
     const nextIdx = idx + delta;
-    if (idx < 0 || nextIdx < 0 || nextIdx >= blocks.length) return;
+    if (nextIdx < 0 || nextIdx >= blocks.length) return;
+
+    if (delta < 0 && blocks[nextIdx]?.type === 'card_header') {
+      if (nextIdx < 2 || blocks[nextIdx - 1]?.type !== 'card_break') return;
+      const [moved] = blocks.splice(idx, 1);
+      blocks.splice(nextIdx - 1, 0, moved);
+      commitBlocks(blocks);
+      return;
+    }
+
+    if (
+      delta > 0 &&
+      blocks[nextIdx]?.type === 'card_break' &&
+      blocks[nextIdx + 1]?.type === 'card_header'
+    ) {
+      const [moved] = blocks.splice(idx, 1);
+      // Removing idx shifts indices after idx left by 1, so insert right after card_header
+      blocks.splice(nextIdx + 1, 0, moved);
+      commitBlocks(blocks);
+      return;
+    }
+
     const [moved] = blocks.splice(idx, 1);
     blocks.splice(nextIdx, 0, moved);
     commitBlocks(blocks);
@@ -248,6 +312,8 @@ export function createHoverBlockEditor({
     const blocks = [...(getBlocks() || [])];
     const idx = blocks.findIndex((b) => b.id === blockId);
     if (idx < 0 || blocks.length >= MAX_HOVER_BLOCKS) return;
+    if (position === 'before' && blocks[idx - 1]?.type === 'card_header') return;
+    if (position === 'after' && blocks[idx]?.type === 'card_header') return;
     const insertIdx = position === 'before' ? idx : idx + 1;
     blocks.splice(insertIdx, 0, { id: hoverBlkNextId('brk'), type: 'card_break' });
     commitBlocks(blocks);
@@ -262,6 +328,23 @@ export function createHoverBlockEditor({
     } else {
       blocks.splice(idx + 1, 0, newBlock);
     }
+    commitBlocks(blocks);
+  }
+
+  function insertBlockAtCardTop(targetBlockId, newBlock) {
+    const blocks = [...(getBlocks() || [])];
+    if (!newBlock || blocks.length >= MAX_HOVER_BLOCKS) return;
+    const idx = blocks.findIndex((b) => b.id === targetBlockId);
+    if (idx < 0) {
+      blocks.unshift(newBlock);
+      commitBlocks(blocks);
+      return;
+    }
+    const { start, end } = getCardBoundsForIndex(blocks, idx);
+    if (newBlock.type === 'card_header' && cardRangeHasHeader(blocks, start, end)) {
+      return;
+    }
+    blocks.splice(start, 0, newBlock);
     commitBlocks(blocks);
   }
 
@@ -373,13 +456,21 @@ export function createHoverBlockEditor({
   }
 
   function buildRatioControls(block, disposers) {
-    const rangeRow = hoverBlkBuildSegRow(
-      t('hoverCard.consRangeLabel'),
-      block.range || 'today',
-      hoverBlkGetRangeOptions(),
-      (val) => patchBlock(block.id, { range: val }),
-      disposers
-    );
+    let activeRange = block.range || 'today';
+    const rangeSeg = SegmentedControl({
+      ariaLabel: t('hoverCard.consRangeLabel'),
+      modelValue: activeRange,
+      options: hoverBlkGetRangeOptions(),
+      onUpdateModelValue: (val) => {
+        activeRange = val;
+        patchBlock(block.id, { range: val });
+      },
+    });
+    disposers.push(() => rangeSeg.destroy());
+    const rangeRow = h('div', { className: 'canvas-menu-section-row' }, [
+      h('span', { className: 'canvas-menu-section-label', text: t('hoverCard.consRangeLabel') }),
+      rangeSeg.el,
+    ]);
     patchAttr(rangeRow, 'hidden', block.source !== 'top_models');
 
     return h('div', { className: 'canvas-menu-section' }, [
@@ -388,12 +479,19 @@ export function createHoverBlockEditor({
         block.source || 'token_session',
         hoverBlkGetRatioSourceOptions(),
         (val) => {
-          patchAttr(rangeRow, 'hidden', val !== 'top_models');
+          const showRange = val === 'top_models';
+          patchAttr(rangeRow, 'hidden', !showRange);
+          if (showRange) {
+            rangeSeg.setProps({ modelValue: activeRange });
+          }
           patchBlock(block.id, (prev) => ({
             ...prev,
             source: val,
-            ...(val === 'top_models' ? { range: prev.range || 'today' } : {}),
+            ...(showRange ? { range: activeRange } : {}),
           }));
+          if (showRange) {
+            rangeSeg.refs?.refreshGlider?.();
+          }
           canvasMenu.refreshLayout?.();
         }
       ),
@@ -447,18 +545,32 @@ export function createHoverBlockEditor({
     const blocks = getBlocks() || [];
     if (blocks.length >= MAX_HOVER_BLOCKS || !anchorEl) return;
     const existingPanels = new Set(blocks.map((b) => b.type));
+    const afterIdx = blocks.findIndex((b) => b.id === afterBlockId);
+    const cardBounds = afterIdx >= 0 ? getCardBoundsForIndex(blocks, afterIdx) : null;
+    const cardHasHeader = cardBounds
+      ? cardRangeHasHeader(blocks, cardBounds.start, cardBounds.end)
+      : false;
     const preferredOrder = ['stat_row', 'ratio_bar', 'kv_list', 'meta_line', 'hero', 'card_header'];
-    const atomicItems = preferredOrder.map((blkType) =>
-      createAddMenuOptionBtn({
+    const atomicItems = preferredOrder.map((blkType) => {
+      const isHeader = blkType === 'card_header';
+      const disabled = isHeader && cardHasHeader;
+      return createAddMenuOptionBtn({
         icon: HOVER_ATOMIC_ICON_MAP[blkType] || 'layers',
         label: t(`hoverBlock.${blkType}`),
         desc: t(`hoverBlock.desc_${blkType}`),
+        meta: disabled ? t('hoverBlock.addedTag') : '',
+        disabled,
         onClick: () => {
           const blk = createWidthAwareHoverBlock(blkType);
-          if (blk) insertBlockAfter(afterBlockId, blk);
+          if (!blk) return;
+          if (isHeader) {
+            insertBlockAtCardTop(afterBlockId, blk);
+          } else {
+            insertBlockAfter(afterBlockId, blk);
+          }
         },
-      })
-    );
+      });
+    });
     const panelItems = HOVER_PANEL_BLOCK_TYPES.map((panelKey) => {
       const added = existingPanels.has(panelKey);
       return createAddMenuOptionBtn({
@@ -961,11 +1073,31 @@ export function createHoverBlockEditor({
       );
     }
 
-    // Ordering & card-split actions (any two adjacent blocks can be split into separate cards)
+    // Ordering & card-split actions (card_header stays pinned to the top of its card)
+    const { start: cardStart, end: cardEnd } = getCardBoundsForIndex(blocks, idx);
     const prevIsBlock = idx > 0 && blocks[idx - 1].type !== 'card_break';
     const nextIsBlock = idx < blocks.length - 1 && blocks[idx + 1].type !== 'card_break';
+    let canMoveUp = false;
+    let canMoveDown = false;
+    if (block.type === 'card_header') {
+      if (cardStart >= 2) {
+        const prevBounds = getCardBoundsForIndex(blocks, cardStart - 2);
+        canMoveUp = !cardRangeHasHeader(blocks, prevBounds.start, prevBounds.end);
+      }
+      if (cardEnd + 2 < blocks.length) {
+        const nextBounds = getCardBoundsForIndex(blocks, cardEnd + 2);
+        canMoveDown = !cardRangeHasHeader(blocks, nextBounds.start, nextBounds.end);
+      }
+    } else {
+      canMoveUp = idx > 0 && !(blocks[idx - 1]?.type === 'card_header' && idx - 1 === 0);
+      canMoveDown = idx < blocks.length - 1;
+    }
+    const canSplitAbove =
+      prevIsBlock && blocks[idx - 1]?.type !== 'card_header' && blocks.length < MAX_HOVER_BLOCKS;
+    const canSplitBelow =
+      nextIsBlock && block.type !== 'card_header' && blocks.length < MAX_HOVER_BLOCKS;
     const actionChips = [];
-    if (idx > 0) {
+    if (canMoveUp) {
       actionChips.push(
         h(
           'button',
@@ -982,7 +1114,7 @@ export function createHoverBlockEditor({
         )
       );
     }
-    if (idx < blocks.length - 1) {
+    if (canMoveDown) {
       actionChips.push(
         h(
           'button',
@@ -999,7 +1131,7 @@ export function createHoverBlockEditor({
         )
       );
     }
-    if (prevIsBlock && blocks.length < MAX_HOVER_BLOCKS) {
+    if (canSplitAbove) {
       actionChips.push(
         h(
           'button',
@@ -1016,7 +1148,7 @@ export function createHoverBlockEditor({
         )
       );
     }
-    if (nextIsBlock && blocks.length < MAX_HOVER_BLOCKS) {
+    if (canSplitBelow) {
       actionChips.push(
         h(
           'button',

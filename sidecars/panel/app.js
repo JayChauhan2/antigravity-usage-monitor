@@ -2920,7 +2920,40 @@ continue;
 }
 cleaned.push(blk);
 }
-return cleaned;
+
+const finalized =[];
+let cardStartIdx = 0;
+let cardHasHeader = false;
+for(let i = 0;i < cleaned.length;i += 1){
+const blk = cleaned[i];
+if(blk.type === 'card_break'){
+finalized.push(blk);
+cardStartIdx = finalized.length;
+cardHasHeader = false;
+continue;
+}
+if(blk.type === 'card_header'){
+if(cardHasHeader)continue;
+cardHasHeader = true;
+finalized.splice(cardStartIdx,0,blk);
+continue;
+}
+finalized.push(blk);
+}
+
+const result =[];
+for(let i = 0;i < finalized.length;i += 1){
+const blk = finalized[i];
+if(blk.type === 'card_break'){
+const prev = result[result.length - 1];
+const next = finalized[i + 1];
+if(!prev || prev.type === 'card_break' || !next || next.type === 'card_break'){
+continue;
+}
+}
+result.push(blk);
+}
+return result;
 }
 function convertModulesToHoverBlocks(modules =[],moduleConfigs = null){
 const list = Array.isArray(modules)? modules :[];
@@ -3224,6 +3257,40 @@ return{maxMetricCols: 9,maxStatCols: 3};
 }
 return{maxMetricCols: METRIC_GRID_COLS,maxStatCols: MAX_HOVER_STAT_ROW_ITEMS};
 }
+function resolveHoverCardWidthTier(cardBlocks,safe){
+let tier = 0;
+for(let i = 0;i < cardBlocks.length;i += 1){
+const blk = cardBlocks[i];
+if(!blk || !blk.type)continue;
+if(blk.type === 'metrics'){
+const mList = Array.isArray(safe.metrics)? safe.metrics :['tps'];
+const mRows = normalizeHoverMetricRows(safe.metricRows);
+const mSizes = safe.metricSizes ||{};
+const fitsMedium =
+packMetricBentoLayout({rows: mRows,metrics: mList,sizes: mSizes,maxCols: 9})
+.overflowKeys.length === 0;
+if(!fitsMedium)return 2;
+const fitsNarrow =
+packMetricBentoLayout({rows: mRows,metrics: mList,sizes: mSizes,maxCols: 6})
+.overflowKeys.length === 0;
+if(!fitsNarrow){
+tier = Math.max(tier,1);
+}
+continue;
+}
+if(blk.type === 'stat_row'){
+if(Array.isArray(blk.items)&& blk.items.length >= 4)return 2;
+tier = Math.max(tier,1);
+continue;
+}
+if(blk.type === 'card_header' || blk.type === 'hero' || blk.type === 'kv_list'){
+continue;
+}
+
+tier = Math.max(tier,1);
+}
+return tier;
+}
 function resolveEffectiveHoverWidthMode(layout){
 const safe = layout && typeof layout === 'object' ? layout :{};
 const explicit = normalizeHoverWidthMode(safe.widthMode);
@@ -3234,42 +3301,14 @@ const blocks = Array.isArray(safe.blocks)
 if(blocks.length === 0)return 'medium';
 const groups = groupHoverBlocksForRender(blocks).filter((g)=> g.kind !== 'break');
 if(groups.length === 0)return 'medium';
-if(groups.length === 1){
-const cardBlocks = groups[0].blocks ||[];
-const hasMetrics = cardBlocks.some((b)=> b.type === 'metrics');
-if(hasMetrics){
-const mList = Array.isArray(safe.metrics)? safe.metrics :['tps'];
-const mRows = normalizeHoverMetricRows(safe.metricRows);
-const mSizes = safe.metricSizes ||{};
-const fitsNarrow =
-mRows === 1 &&
-packMetricBentoLayout({rows: 1,metrics: mList,sizes: mSizes,maxCols: 6}).overflowKeys
-.length === 0;
-const fitsMedium =
-mRows === 1 &&
-packMetricBentoLayout({rows: 1,metrics: mList,sizes: mSizes,maxCols: 9}).overflowKeys
-.length === 0;
-if(cardBlocks.length === 1){
-if(fitsNarrow)return 'narrow';
-if(fitsMedium)return 'medium';
-return 'wide';
+
+let maxTier = 0;
+for(let i = 0;i < groups.length;i += 1){
+const tier = resolveHoverCardWidthTier(groups[i].blocks ||[],safe);
+if(tier >= 2)return 'wide';
+if(tier > maxTier)maxTier = tier;
 }
-if(!fitsMedium)return 'wide';
-}
-const has4ColStat = cardBlocks.some(
-(b)=> b.type === 'stat_row' && Array.isArray(b.items)&& b.items.length >= 4
-);
-if(has4ColStat)return 'wide';
-const onlyKvAndHeader = cardBlocks.every(
-(b)=> b.type === 'kv_list' || b.type === 'card_header'
-);
-const onlyHeroAndHeader = cardBlocks.every(
-(b)=> b.type === 'hero' || b.type === 'card_header'
-);
-if(onlyKvAndHeader || onlyHeroAndHeader)return 'narrow';
-return 'medium';
-}
-return 'wide';
+return maxTier === 0 ? 'narrow' : 'medium';
 }
 function buildScopedHoverSettings(baseSettings ={},layout = null,{isSlot = false} ={}){
 const base = baseSettings && typeof baseSettings === 'object' ? baseSettings :{};
@@ -8306,7 +8345,6 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
 "hoverBlock.addRowIntoCard": "在此卡片中新增内容",
 "hoverBlock.addRowMenuTitle": "添加一行内容",
 "hoverBlock.addCardBtn": "添加内容",
-"hoverBlock.dragRowHint": "拖动可调整顺序或移入其他卡片",
 "hoverBlock.mergeWithAbove": "合并到上一张卡片",
 "hoverBlock.dropNewCardHint": "拖到此处拆成独立卡片",
 "hoverCard.defaultTitle": "实时概览",
@@ -8381,7 +8419,6 @@ const I18N_MESSAGES_ZH_CN = Object.freeze({
 'settings.str.consSafetyBottomRow': '下排三分类明细行',
 "hoverBlock.undoBtn": "撤销",
 "hoverBlock.undoDone": "已撤销上一步",
-"hoverBlock.canvasGuideHint": "点击画布中任意数据可直接更换，拖动左侧把手可调顺序",
 "hoverBlock.modeOffHint": "当前已关闭悬浮窗，这里的修改暂不会弹出",
 "hoverBlock.modeEnableBtn": "开启悬浮窗",
 "hoverBlock.modePanoramaHint": "当前为「全景模式」，移入胶囊会显示全景而不是此单项",
@@ -10451,7 +10488,6 @@ const I18N_MESSAGES_ZH_TW = Object.freeze({
 "hoverBlock.addRowIntoCard": "在此卡片中新增內容",
 "hoverBlock.addRowMenuTitle": "新增一列內容",
 "hoverBlock.addCardBtn": "新增內容",
-"hoverBlock.dragRowHint": "拖曳可調整順序或移入其他卡片",
 "hoverBlock.mergeWithAbove": "合併到上一張卡片",
 "hoverBlock.dropNewCardHint": "拖到此處拆成獨立卡片",
 "hoverCard.defaultTitle": "即時概覽",
@@ -10526,7 +10562,6 @@ const I18N_MESSAGES_ZH_TW = Object.freeze({
 "settings.str.consSafetyBottomRow": "下排三分類明細列",
 "hoverBlock.undoBtn": "復原",
 "hoverBlock.undoDone": "已復原上一步",
-"hoverBlock.canvasGuideHint": "點擊畫布中任意資料即可更換，拖曳左側把手可調順序",
 "hoverBlock.modeOffHint": "目前已關閉懸浮窗，這裡的修改暫不會顯示",
 "hoverBlock.modeEnableBtn": "開啟懸浮窗",
 "hoverBlock.modePanoramaHint": "目前為「全景模式」，移入膠囊會顯示全景而非此單項",
@@ -12621,7 +12656,6 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 "hoverBlock.addRowIntoCard": "Add content to this card",
 "hoverBlock.addRowMenuTitle": "Add Content Row",
 "hoverBlock.addCardBtn": "Add Content",
-"hoverBlock.dragRowHint": "Drag vertically to reorder or move across cards",
 "hoverBlock.mergeWithAbove": "Merge into card above",
 "hoverBlock.dropNewCardHint": "Drop here to split into new card",
 "hoverCard.defaultTitle": "Live Overview",
@@ -12696,7 +12730,6 @@ const I18N_MESSAGES_EN_US = Object.freeze({
 'settings.str.consSafetyBottomRow': 'Breakdown Row',
 "hoverBlock.undoBtn": "Undo",
 "hoverBlock.undoDone": "Undid last change",
-"hoverBlock.canvasGuideHint": "Click any metric in the preview to replace it, or drag the left handle to reorder",
 "hoverBlock.modeOffHint": "Hover popup is currently off, so changes here will not appear yet",
 "hoverBlock.modeEnableBtn": "Enable Hover",
 "hoverBlock.modePanoramaHint": "Capsule hover is set to Full Overview, so hovering shows Panorama instead of this slot",
@@ -14766,7 +14799,6 @@ const I18N_MESSAGES_JA_JP = Object.freeze({
 "hoverBlock.addRowIntoCard": "このカードに行を追加",
 "hoverBlock.addRowMenuTitle": "カードにブロック行を追加",
 "hoverBlock.addCardBtn": "コンテンツを追加",
-"hoverBlock.dragRowHint": "上下にドラッグして並び替え・カード間移動",
 "hoverBlock.mergeWithAbove": "上のカードと結合",
 "hoverBlock.dropNewCardHint": "ここにドロップして独立カードに分離",
 "hoverCard.defaultTitle": "ライブ概要",
@@ -14841,7 +14873,6 @@ const I18N_MESSAGES_JA_JP = Object.freeze({
 "settings.str.consSafetyBottomRow": "内訳詳細行",
 "hoverBlock.undoBtn": "元に戻す",
 "hoverBlock.undoDone": "直前の変更を取り消しました",
-"hoverBlock.canvasGuideHint": "プレビュー内の項目をクリックして変更、左のハンドルで並び替えできます",
 "hoverBlock.modeOffHint": "ホバー表示がオフのため、変更はまだ表示されません",
 "hoverBlock.modeEnableBtn": "ホバーを有効化",
 "hoverBlock.modePanoramaHint": "現在「全体概要」モードのため、この個別スロットは表示されません",
@@ -16911,7 +16942,6 @@ const I18N_MESSAGES_KO_KR = Object.freeze({
 "hoverBlock.addRowIntoCard": "이 카드에 항목 추가",
 "hoverBlock.addRowMenuTitle": "카드에 블록 행 추가",
 "hoverBlock.addCardBtn": "콘텐츠 추가",
-"hoverBlock.dragRowHint": "위아래로 드래그해 순서 변경 또는 다른 카드로 이동",
 "hoverBlock.mergeWithAbove": "위 카드와 병합",
 "hoverBlock.dropNewCardHint": "여기에 놓아 새 카드로 분리",
 "hoverCard.defaultTitle": "실시간 개요",
@@ -16986,7 +17016,6 @@ const I18N_MESSAGES_KO_KR = Object.freeze({
 "settings.str.consSafetyBottomRow": "하단 세부 행",
 "hoverBlock.undoBtn": "실행 취소",
 "hoverBlock.undoDone": "이전 변경을 취소했습니다",
-"hoverBlock.canvasGuideHint": "미리보기의 항목을 클릭해 변경하고 왼쪽 핸들을 끌어 순서를 바꿀 수 있습니다",
 "hoverBlock.modeOffHint": "호버 팝업이 꺼져 있어 변경 사항이 표시되지 않습니다",
 "hoverBlock.modeEnableBtn": "호버 켜기",
 "hoverBlock.modePanoramaHint": "현재 전체 개요 모드라 이 개별 슬롯은 표시되지 않습니다",
@@ -19056,7 +19085,6 @@ const I18N_MESSAGES_DE_DE = Object.freeze({
 "hoverBlock.addRowIntoCard": "Zu dieser Karte hinzufügen",
 "hoverBlock.addRowMenuTitle": "Baustein-Zeile zur Karte hinzufügen",
 "hoverBlock.addCardBtn": "Inhalt hinzufügen",
-"hoverBlock.dragRowHint": "Vertikal ziehen zum Sortieren oder Verschieben",
 "hoverBlock.mergeWithAbove": "Mit oberer Karte verbinden",
 "hoverBlock.dropNewCardHint": "Hier ablegen für neue Karte",
 "hoverCard.defaultTitle": "Live-Übersicht",
@@ -19131,7 +19159,6 @@ const I18N_MESSAGES_DE_DE = Object.freeze({
 "settings.str.consSafetyBottomRow": "Detailzeile unten",
 "hoverBlock.undoBtn": "Rückgängig",
 "hoverBlock.undoDone": "Letzte Änderung rückgängig gemacht",
-"hoverBlock.canvasGuideHint": "Klicke auf einen Wert zum Ersetzen oder ziehe links zum Sortieren",
 "hoverBlock.modeOffHint": "Hover-Vorschau ist aus – Änderungen werden noch nicht angezeigt",
 "hoverBlock.modeEnableBtn": "Hover aktivieren",
 "hoverBlock.modePanoramaHint": "Aktuell ist „Gesamtübersicht“ aktiv; dieser Einzelslot wird nicht gezeigt",
@@ -21201,7 +21228,6 @@ const I18N_MESSAGES_FR_FR = Object.freeze({
 "hoverBlock.addRowIntoCard": "Ajouter à cette carte",
 "hoverBlock.addRowMenuTitle": "Ajouter un bloc à cette carte",
 "hoverBlock.addCardBtn": "Ajouter du contenu",
-"hoverBlock.dragRowHint": "Glisser verticalement pour réordonner ou déplacer",
 "hoverBlock.mergeWithAbove": "Fusionner avec la carte du dessus",
 "hoverBlock.dropNewCardHint": "Déposer ici pour créer une carte",
 "hoverCard.defaultTitle": "Aperçu en direct",
@@ -21276,7 +21302,6 @@ const I18N_MESSAGES_FR_FR = Object.freeze({
 "settings.str.consSafetyBottomRow": "Ligne de détail",
 "hoverBlock.undoBtn": "Annuler",
 "hoverBlock.undoDone": "Dernière modification annulée",
-"hoverBlock.canvasGuideHint": "Cliquez sur une donnée pour la remplacer ou glissez la poignée gauche",
 "hoverBlock.modeOffHint": "L’infobulle de survol est désactivée, vos modifications ne s’afficheront pas",
 "hoverBlock.modeEnableBtn": "Activer le survol",
 "hoverBlock.modePanoramaHint": "Mode « Vue globale » actif : cet emplacement individuel ne s’affichera pas",
@@ -23371,7 +23396,6 @@ const I18N_MESSAGES_VI_VN = Object.freeze({
 "hoverBlock.addRowIntoCard": "Thêm vào thẻ này",
 "hoverBlock.addRowMenuTitle": "Thêm khối vào thẻ này",
 "hoverBlock.addCardBtn": "Thêm nội dung",
-"hoverBlock.dragRowHint": "Kéo dọc để sắp xếp hoặc chuyển sang thẻ khác",
 "hoverBlock.mergeWithAbove": "Gộp vào thẻ phía trên",
 "hoverBlock.dropNewCardHint": "Thả vào đây để tách thành thẻ mới",
 "hoverCard.defaultTitle": "Tổng quan trực tiếp",
@@ -23446,7 +23470,6 @@ const I18N_MESSAGES_VI_VN = Object.freeze({
 'settings.str.consSafetyBottomRow': 'Hàng chi tiết dưới',
 "hoverBlock.undoBtn": "Hoàn tác",
 "hoverBlock.undoDone": "Đã hoàn tác bước vừa rồi",
-"hoverBlock.canvasGuideHint": "Nhấn vào bất kỳ số liệu nào để đổi, kéo tay nắm bên trái để sắp xếp",
 "hoverBlock.modeOffHint": "Cửa sổ nổi đang tắt nên thay đổi ở đây chưa hiển thị",
 "hoverBlock.modeEnableBtn": "Bật cửa sổ nổi",
 "hoverBlock.modePanoramaHint": "Đang ở chế độ Toàn cảnh nên mục riêng lẻ này sẽ chưa hiển thị",
@@ -25541,7 +25564,6 @@ const I18N_MESSAGES_RU_RU = Object.freeze({
 "hoverBlock.addRowIntoCard": "Добавить в эту карточку",
 "hoverBlock.addRowMenuTitle": "Добавить блок в эту карту",
 "hoverBlock.addCardBtn": "Добавить содержимое",
-"hoverBlock.dragRowHint": "Перетащите вверх или вниз между картами",
 "hoverBlock.mergeWithAbove": "Объединить с верхней картой",
 "hoverBlock.dropNewCardHint": "Перетащите сюда для новой карты",
 "hoverCard.defaultTitle": "Живой обзор",
@@ -25616,7 +25638,6 @@ const I18N_MESSAGES_RU_RU = Object.freeze({
 'settings.str.consSafetyBottomRow': 'Нижняя строка разбивки',
 "hoverBlock.undoBtn": "Отменить",
 "hoverBlock.undoDone": "Последнее изменение отменено",
-"hoverBlock.canvasGuideHint": "Нажмите на любой показатель для замены или потяните слева для сортировки",
 "hoverBlock.modeOffHint": "Всплывающее окно выключено, изменения пока не отображаются",
 "hoverBlock.modeEnableBtn": "Включить окно",
 "hoverBlock.modePanoramaHint": "Сейчас включён «Общий обзор», этот отдельный слот не показывается",
@@ -27711,7 +27732,6 @@ const I18N_MESSAGES_IT_IT = Object.freeze({
 "hoverBlock.addRowIntoCard": "Aggiungi a questa scheda",
 "hoverBlock.addRowMenuTitle": "Aggiungi blocco alla scheda",
 "hoverBlock.addCardBtn": "Aggiungi contenuto",
-"hoverBlock.dragRowHint": "Trascina in verticale per riordinare o spostare",
 "hoverBlock.mergeWithAbove": "Unisci alla scheda sopra",
 "hoverBlock.dropNewCardHint": "Rilascia qui per una nuova scheda",
 "hoverCard.defaultTitle": "Panoramica live",
@@ -27786,7 +27806,6 @@ const I18N_MESSAGES_IT_IT = Object.freeze({
 'settings.str.consSafetyBottomRow': 'Riga dettagli',
 "hoverBlock.undoBtn": "Annulla",
 "hoverBlock.undoDone": "Ultima modifica annullata",
-"hoverBlock.canvasGuideHint": "Fai clic su un valore per cambiarlo o trascina a sinistra per riordinare",
 "hoverBlock.modeOffHint": "Il popup al passaggio è disattivato: le modifiche non appariranno ancora",
 "hoverBlock.modeEnableBtn": "Attiva popup",
 "hoverBlock.modePanoramaHint": "Modalità «Panoramica» attiva: questo singolo slot non verrà mostrato",
@@ -29573,6 +29592,8 @@ rubberBandRatio = 0.25,
 crossMax = 0,
 crossRatio = 0,
 dragScale = '',
+shouldEscape = null,
+onEscape = null,
 onStart = null,
 onLayout = null,
 onPreview = null,
@@ -29632,6 +29653,14 @@ const cSize = isX ? cr?.width : cr?.height;
 const containerShift = cr && cSize > 0 ?(isX ? cr.left : cr.top)- startContainerPos : 0;
 const rawMain =(isX ? clientX - startX : clientY - startY)- containerShift;
 const rawCross = isX ? clientY - startY : clientX - startX;
+if(
+typeof shouldEscape === 'function' &&
+shouldEscape({clientX,clientY,startX,startY,rawMain,rawCross,metrics,startIdx})
+){
+session.cancel(true);
+onEscape?.({clientX,clientY,startX,startY,rawMain,rawCross});
+return;
+}
 lastMain = applyRubberBand(
 rawMain,
 metrics[0].start - metrics[startIdx].start,
@@ -59753,7 +59782,7 @@ destroy(){},
 }
 function hoverCompCreateStatRowBlock(
 blockId,
-{previewEditable,onEditBlockPart,onReorderBlockItems,editMotion}
+{previewEditable,onEditBlockPart,onReorderBlockItems,onRequestRowDrag,editMotion}
 ){
 const cellsEl = h('div',{className: 'hover-stat-cells'});
 const addCellBtn = previewEditable
@@ -59842,6 +59871,15 @@ fallbackSize: 72,
 fallbackGap: 8,
 threshold: 4,
 dragScale: ' scale(1.02)',
+shouldEscape: onRequestRowDrag
+?({rawMain,rawCross})=>
+Math.abs(rawCross)>= 14 && Math.abs(rawCross)> Math.abs(rawMain)* 1.25
+: null,
+onEscape: onRequestRowDrag
+?({clientX,clientY})=>{
+onRequestRowDrag(e,{immediate: true,clientX,clientY});
+}
+: null,
 onStart:()=>{
 patchClasses(gridEl,{'is-dragging-stat': true});
 for(let i = 0;i < itemEls.length;i += 1){
@@ -59897,8 +59935,11 @@ if(previewEditable){
 patchAttr(cellEl,'tabindex','0');
 patchAttr(cellEl,'role','button');
 cellEl.addEventListener?.('pointerdown',(e)=>{
-if(currentItems.length > 1 && onReorderBlockItems){
+if(currentVisibleItems.length > 1 && onReorderBlockItems){
 startCellDrag(e,state.key);
+} else if(onRequestRowDrag){
+e?.stopPropagation?.();
+onRequestRowDrag(e);
 } else{
 e?.stopPropagation?.();
 }
@@ -60095,7 +60136,8 @@ true,
 shouldSuppressClick
 );
 }
-function createModelRow(){
+const modelRowElsByKey = new Map();
+function createModelRow(item){
 const nameEl = h('span',{className: 'hover-cons-model-name'});
 const valEl = h('span',{className: 'hover-cons-model-val text-mono text-muted'});
 const barFillEl = h('div',{className: 'hover-cons-model-fill'});
@@ -60103,9 +60145,11 @@ const rowEl = h('div',{className: 'hover-cons-model-row'},[
 h('div',{className: 'hover-cons-model-top'},[nameEl,valEl]),
 h('div',{className: 'hover-cons-model-track'},[barFillEl]),
 ]);
-return{el: rowEl,refs:{nameEl,valEl,barFillEl}};
+if(item?.key)modelRowElsByKey.set(item.key,rowEl);
+return{el: rowEl,refs:{nameEl,valEl,barFillEl,rowEl}};
 }
 function updateModelRow(refs,item){
+if(item?.key)modelRowElsByKey.set(item.key,refs.rowEl);
 patchText(refs.nameEl,item.label);
 patchAttr(refs.nameEl,'title',item.label);
 patchText(refs.valEl,item.valText);
@@ -60114,6 +60158,7 @@ patchStyleVar(refs.barFillEl,'--bar-w',`${item.pct.toFixed(1)}%`);
 let initialized = false;
 let prevSource = '';
 let prevRange = '';
+let prevModelKeys = new Set();
 return{
 bodyEl,
 update(block,atomCtx,{animateEdits = false} ={}){
@@ -60123,6 +60168,7 @@ const isTokenBar = source === 'token_session' || source === 'token_step';
 const isCtxBar = source === 'context';
 const isTopModels = source === 'top_models';
 const prevWasTokenBar = prevSource === 'token_session' || prevSource === 'token_step';
+const prevWasCtxBar = prevSource === 'context';
 const sourceChanged = Boolean(initialized && animateEdits && editMotion && prevSource !== source);
 const rangeChanged = Boolean(
 initialized && animateEdits && editMotion && !sourceChanged && isTopModels && prevRange !== range
@@ -60135,6 +60181,7 @@ patchAttr(ctxWrapEl,'hidden',!isCtxBar);
 if(!isTopModels){
 patchAttr(modelsListEl,'hidden',true);
 patchAttr(emptyHintEl,'hidden',true);
+prevModelKeys.clear();
 }
 if(isTokenBar){
 const useStep = source === 'token_step';
@@ -60162,7 +60209,9 @@ patchStyleVar(segOutputEl,'--seg-w','0%');
 }
 if(sourceChanged){
 if(prevWasTokenBar){
-editMotion.pulseClass(bodyEl,'is-hover-edited',210);
+
+} else if(prevWasCtxBar){
+editMotion.pulseClass(tokenTrackEl,'is-hover-ratio-swapping',165);
 } else{
 editMotion.pulseClass(tokenTrackEl,'is-hover-ratio-entering',210);
 }
@@ -60183,7 +60232,11 @@ channelColors: atomCtx.settings?.contextChannelColors ||{},
 });
 }
 if(sourceChanged){
+if(prevWasTokenBar){
+editMotion.pulseClass(ctxWrapEl,'is-hover-ratio-swapping',165);
+} else{
 editMotion.pulseClass(ctxWrapEl,'is-hover-ratio-entering',210);
+}
 }
 return;
 }
@@ -60234,6 +60287,10 @@ m.modelKey ||
 );
 return{key: label,label,valText: formatTokensPrecise(tok,tokenUnitOpts),pct};
 });
+const nextKeySet = new Set(rows.map((r)=> r.key));
+for(const k of[...modelRowElsByKey.keys()]){
+if(!nextKeySet.has(k))modelRowElsByKey.delete(k);
+}
 patchAttr(modelsListEl,'hidden',rows.length === 0);
 patchAttr(emptyHintEl,'hidden',rows.length > 0);
 if(rows.length === 0){
@@ -60245,21 +60302,36 @@ sigFn:(r)=> `${r.key}|${r.valText}|${r.pct.toFixed(1)}`,
 createRow: createModelRow,
 updateRow: updateModelRow,
 });
-if(sourceChanged || rangeChanged){
+if(sourceChanged){
 const targetEl = rows.length > 0 ? modelsListEl : emptyHintEl;
 editMotion.pulseClass(targetEl,'is-hover-ratio-entering',280);
+} else if(rangeChanged){
+if(rows.length === 0){
+editMotion.pulseClass(emptyHintEl,'is-hover-ratio-entering',175);
+} else{
+
+for(const r of rows){
+if(!prevModelKeys.has(r.key)){
+const rowEl = modelRowElsByKey.get(r.key);
+if(rowEl)editMotion.pulseClass(rowEl,'is-hover-item-entering',175);
 }
+}
+}
+}
+prevModelKeys = nextKeySet;
 }
 },
 destroy(){
 ctxMeter?.destroy?.();
 ctxMeter = null;
+modelRowElsByKey.clear();
+prevModelKeys.clear();
 },
 };
 }
 function hoverCompCreateKvListBlock(
 blockId,
-{previewEditable,onEditBlockPart,onReorderBlockItems,editMotion}
+{previewEditable,onEditBlockPart,onReorderBlockItems,onRequestRowDrag,editMotion}
 ){
 const rowsEl = h('div',{className: 'hover-kv-rows'});
 const addTextEl = h('span',{text: t('hoverCard.kvAddRow')});
@@ -60319,6 +60391,22 @@ fallbackSize: 26,
 fallbackGap: 2,
 threshold: 4,
 dragScale: ' scale(1.012)',
+shouldEscape: onRequestRowDrag
+?({clientY})=>{
+const cr = rowsEl?.getBoundingClientRect?.();
+return Boolean(
+cr &&
+Number.isFinite(cr.height)&&
+cr.height > 0 &&
+(clientY < cr.top - 22 || clientY > cr.bottom + 22)
+);
+}
+: null,
+onEscape: onRequestRowDrag
+?({clientX,clientY})=>{
+onRequestRowDrag(e,{immediate: true,clientX,clientY});
+}
+: null,
 onStart:()=>{
 patchClasses(rowsEl,{'is-dragging-kv': true});
 for(let i = 0;i < itemEls.length;i += 1){
@@ -60374,6 +60462,9 @@ patchAttr(rowEl,'role','button');
 rowEl.addEventListener?.('pointerdown',(e)=>{
 if(currentItems.length > 1 && onReorderBlockItems){
 startRowDrag(e,state.key);
+} else if(onRequestRowDrag){
+e?.stopPropagation?.();
+onRequestRowDrag(e);
 } else{
 e?.stopPropagation?.();
 }
@@ -60683,32 +60774,23 @@ records.delete(id);
 }
 function createRecord(block){
 const isPanel = isHoverPanelBlockType(block.type);
+let rowEl = null;
 const inner = hoverCompCreateBlockInner(block,{
 previewEditable,
 onEditBlockPart,
 onReorderBlockItems,
+onRequestRowDrag:
+previewEditable && onBlockPointerDown
+?(ev,dragOpts)=> onBlockPointerDown(ev,block.id,rowEl,dragOpts)
+: null,
 getPanelElement,
 shouldSuppressClick,
 editMotion,
 });
 if(!inner)return null;
 const bodyWrap = h('div',{className: 'hover-block-body'},[inner.bodyEl]);
-let gripEl = null;
 let menuBtn = null;
-const children =[];
-if(previewEditable && onBlockPointerDown){
-gripEl = h(
-'span',
-{
-className: 'hover-block-drag-grip',
-title: t('hoverBlock.dragRowHint'),
-'aria-hidden': 'true',
-},
-[createSvgIcon('grip',{size: 12})]
-);
-children.push(gripEl);
-}
-children.push(bodyWrap);
+const children =[bodyWrap];
 if(previewEditable && onClickBlockMenu){
 menuBtn = h(
 'button',
@@ -60731,7 +60813,7 @@ onClickBlockMenu(block.id,menuBtn);
 );
 children.push(h('div',{className: 'hover-block-actions'},[menuBtn]));
 }
-const rowEl = h(
+rowEl = h(
 'div',
 {
 className: `hover-block-row hover-block-type-${block.type}${isPanel ? ' is-panel-block-row' : ''}${previewEditable ? ' is-editable-block-row' : ''}`,
@@ -60741,13 +60823,6 @@ className: `hover-block-row hover-block-type-${block.type}${isPanel ? ' is-panel
 children
 );
 if(previewEditable && onBlockPointerDown){
-if(gripEl){
-gripEl.addEventListener?.('pointerdown',(e)=>{
-if(e && e.button != null && e.button !== 0)return;
-e?.stopPropagation?.();
-onBlockPointerDown(e,block.id,rowEl);
-});
-}
 rowEl.addEventListener?.('pointerdown',(e)=>{
 if(e && e.button != null && e.button !== 0)return;
 if(
@@ -60804,7 +60879,7 @@ e?.stopPropagation?.();
 onClickBlockMenu(block.id,rowEl);
 });
 }
-return{id: block.id,type: block.type,rowEl,gripEl,menuBtn,inner};
+return{id: block.id,type: block.type,rowEl,menuBtn,inner};
 }
 function update({
 blocks =[],
@@ -60858,7 +60933,6 @@ orderedIds =[...nextIds];
 }
 const menuAria = t('hoverBlock.menuAria');
 const modMenuAria = t('settings.str.canvasModuleMenuAria');
-const dragHint = t('hoverBlock.dragRowHint');
 for(let i = 0;i < safeBlocks.length;i += 1){
 const blk = safeBlocks[i];
 const prevBlk = i > 0 ? safeBlocks[i - 1]: null;
@@ -60870,10 +60944,6 @@ if(rec.menuBtn){
 const aria = isPanel ? modMenuAria : menuAria;
 patchAttr(rec.menuBtn,'aria-label',aria);
 patchAttr(rec.menuBtn,'title',aria);
-}
-if(rec.gripEl){
-patchAttr(rec.gripEl,'hidden',!canDragRow);
-patchAttr(rec.gripEl,'title',dragHint);
 }
 patchClasses(rec.rowEl,{
 'is-row-draggable': previewEditable && canDragRow,
@@ -61727,19 +61797,34 @@ if(clone.style){
 clone.style.transition = '';
 clone.style.transform = '';
 }
+const ghostWidth = Math.round(srcRect.width + 16);
 const ghostEl = h('div',{className: 'hover-drag-ghost is-row-clone'},[clone]);
 if(ghostEl.style){
-ghostEl.style.width = `${Math.round(srcRect.width + 16)}px`;
+ghostEl.style.width = `${ghostWidth}px`;
 }
 const grabOffsetX = Math.max(16,Math.min(srcRect.width - 16,cx - srcRect.left))+ 8;
 const grabOffsetY = Math.max(10,Math.min(srcRect.height - 10,cy - srcRect.top))+ 6;
-return{ghostEl,grabOffsetX,grabOffsetY};
+return{
+ghostEl,
+grabOffsetX,
+grabOffsetY,
+originGhostX: srcRect.left - 8,
+ghostWidth,
+isRowClone: true,
+};
 }
 const ghostEl = h('div',{className: 'hover-drag-ghost'},[
 createSvgIcon(HOVER_DRAG_ICON_MAP[block.type]|| 'layers',{size: 12}),
 h('span',{text: hoverCanvasGetBlockLabel(block)}),
 ]);
-return{ghostEl,grabOffsetX: -12,grabOffsetY: 16};
+return{
+ghostEl,
+grabOffsetX: -12,
+grabOffsetY: 16,
+originGhostX: cx + 12,
+ghostWidth: 0,
+isRowClone: false,
+};
 }
 function ensurePanelInstance(panelKey){
 if(panelInstances.has(panelKey))return panelInstances.get(panelKey);
@@ -61803,9 +61888,9 @@ onRemoveCardBreak,
 getPanelElement:(panelKey)=> panelInstances.get(panelKey)?.el || null,
 shouldSuppressClick:()=> clickSuppressor.consume(),
 onBlockPointerDown: hasBlockReorder
-?(ev,blockId)=>{
+?(ev,blockId,_rowEl,dragOpts)=>{
 if(currentBlocks.filter((b)=> b.type !== 'card_break').length <= 1)return;
-startBlockDrag(ev,blockId);
+startBlockDrag(ev,blockId,dragOpts);
 }
 : undefined,
 })
@@ -62004,12 +62089,19 @@ const canUseLayoutOffset = Boolean(
 rowsHostRect && Number.isFinite(rowsHostRect.height)&& rowsHostRect.height > 0
 );
 const cardRows = targetCardRefs?.getOrderedRowElements?.()||[];
+const blockTypeById = new Map(workingBlocks.map((b)=>[b.id,b.type]));
 const otherRows =[];
 for(let i = 0;i < cardRows.length;i += 1){
 if(cardRows[i].id === draggedBlock.id)continue;
 const rowEl = cardRows[i].el;
 let centerY;
-if(canUseLayoutOffset && Number(rowEl?.offsetHeight || 0)> 0){
+const offsetMatchesRowsHost = Boolean(
+canUseLayoutOffset &&
+rowEl &&
+Number(rowEl.offsetHeight || 0)> 0 &&
+(!rowEl.offsetParent || rowEl.offsetParent === rowsHostEl)
+);
+if(offsetMatchesRowsHost){
 centerY = rowsHostRect.top + Number(rowEl.offsetTop || 0)+ Number(rowEl.offsetHeight)* 0.5;
 } else{
 const rr = rowEl?.getBoundingClientRect?.();
@@ -62026,15 +62118,30 @@ centerY = rowInsideCard
 ?(rr.top + rr.bottom)* 0.5
 : targetCardRect.top +((i + 0.5)/ Math.max(1,cardRows.length))* targetCardRect.height;
 }
-otherRows.push({id: cardRows[i].id,centerY});
+otherRows.push({
+id: cardRows[i].id,
+type: blockTypeById.get(cardRows[i].id)|| '',
+centerY,
+});
 }
 if(otherRows.length === 0){
 
 return null;
 }
 let slotPos = 0;
+if(draggedBlock.type === 'card_header'){
+
+if(otherRows.some((r)=> r.type === 'card_header')){
+return null;
+}
+slotPos = 0;
+} else{
 while(slotPos < otherRows.length && clientY > otherRows[slotPos].centerY){
 slotPos += 1;
+}
+if(otherRows[0]?.type === 'card_header' && slotPos === 0){
+slotPos = 1;
+}
 }
 
 const withoutDragged = workingBlocks.filter((b)=> b.id !== draggedBlock.id);
@@ -62064,6 +62171,10 @@ let dropAsNewCard = false;
 let ghostEl = null;
 let grabOffsetX = 0;
 let grabOffsetY = 0;
+let originGhostX = 0;
+let ghostStartPointerX = 0;
+let ghostWidth = 0;
+let ghostIsRowClone = false;
 let lastGhostX = 0;
 let lastGhostY = 0;
 let newCardDropEl = null;
@@ -62094,7 +62205,15 @@ const created = createFloatingRowGhost(draggedBlock,sourceRowEl,cx,cy);
 ghostEl = created.ghostEl;
 grabOffsetX = created.grabOffsetX;
 grabOffsetY = created.grabOffsetY;
-lastGhostX = cx - grabOffsetX;
+originGhostX = created.originGhostX;
+ghostStartPointerX = cx;
+ghostWidth = created.ghostWidth;
+ghostIsRowClone = created.isRowClone;
+lastGhostX = ghostIsRowClone ? originGhostX : cx - grabOffsetX;
+if(ghostIsRowClone && typeof window !== 'undefined' && window.innerWidth > 0 && ghostWidth > 0){
+const maxX = Math.max(4,window.innerWidth - ghostWidth - 4);
+lastGhostX = Math.max(4,Math.min(maxX,lastGhostX));
+}
 lastGhostY = cy - grabOffsetY;
 setTranslate3d(ghostEl,lastGhostX,lastGhostY,' scale(1.015)');
 ghostHost.appendChild(ghostEl);
@@ -62121,7 +62240,17 @@ draggingBlockId: blockId,
 },
 onMove:({clientX: cx,clientY: cy})=>{
 if(ghostEl){
+if(ghostIsRowClone){
+const swayX = applyRubberBand(cx - ghostStartPointerX,0,0,10,0.2);
+let nextX = originGhostX + swayX;
+if(typeof window !== 'undefined' && window.innerWidth > 0 && ghostWidth > 0){
+const maxX = Math.max(4,window.innerWidth - ghostWidth - 4);
+nextX = Math.max(4,Math.min(maxX,nextX));
+}
+lastGhostX = nextX;
+} else{
 lastGhostX = cx - grabOffsetX;
+}
 lastGhostY = cy - grabOffsetY;
 setTranslate3d(ghostEl,lastGhostX,lastGhostY,' scale(1.015)');
 }
@@ -62324,15 +62453,30 @@ suppressMetricFlip: Boolean(widthChanged),
 });
 hasRenderedOnce = true;
 if(blocksChanged){
+const nextBreakIds = new Set(
+resolvedBlocks.filter((b)=> b.type === 'card_break').map((b)=> b.id)
+);
 const nextGroups = groupHoverBlocksForRender(resolvedBlocks).filter(
 (g)=> g.kind === 'composed'
 );
 const hasAdded = addedBlockIds && addedBlockIds.size > 0;
 const hasRemoved = removedBlockIds && removedBlockIds.size > 0;
 const isPureAdd = Boolean(hasAdded && !hasRemoved);
-const isPureReorder = Boolean(!hasAdded && !hasRemoved && sequenceChanged);
+const isPureSplit = Boolean(
+!hasAdded && !hasRemoved && prevBreakIds && nextBreakIds.size > prevBreakIds.size
+);
+const isCardMerge = Boolean(
+!hasAdded && prevBreakIds && nextBreakIds.size < prevBreakIds.size
+);
+const isPureReorder = Boolean(
+!hasAdded && !hasRemoved && !isPureSplit && !isCardMerge && sequenceChanged
+);
+const isInPlaceEdit = Boolean(!hasAdded && !hasRemoved && !sequenceChanged);
 const allowReflowFlip = Boolean(!widthChanged && !isPureAdd);
-const collapseUpOnly = Boolean(!isPureReorder);
+const collapseUpOnly = Boolean(
+!isPureReorder && !isPureSplit && !isCardMerge && !isInPlaceEdit
+);
+const flipDurationMs = isPureSplit || isCardMerge ? 250 : 195;
 const claimedPrevCards = new Set();
 const cardBeforeMap = new Map();
 const cardAfterMap = new Map();
@@ -62340,6 +62484,9 @@ const cardFlipEntries =[];
 const cardDeltaByNextIdx = new Map();
 const survivingRowEntries =[];
 const enterCardEls =[];
+const splitOutCards =[];
+const splitSourceCardEls =[];
+const mergeTargetCardEls =[];
 const enterRowEls =[];
 
 for(let c = 0;c < nextGroups.length;c += 1){
@@ -62358,6 +62505,42 @@ if(cand && !claimedPrevCards.has(cand.cardIdx)){
 matchedPrev = cand;
 claimedPrevCards.add(cand.cardIdx);
 break;
+}
+}
+const isSplitOutCard = Boolean(
+isPureSplit && !matchedPrev && grp.breakBeforeId && !prevBreakIds.has(grp.breakBeforeId)
+);
+if(isSplitOutCard){
+let peelDy = -22;
+const firstBlk = grp.blocks[0];
+const firstBefore = firstBlk ? beforeRowRects?.get(firstBlk.id): null;
+const firstEl = firstBlk ? card.refs?.getBlockElement?.(firstBlk.id): null;
+const firstAfter = firstEl?.getBoundingClientRect?.();
+if(
+firstBefore &&
+firstAfter &&
+Number.isFinite(firstAfter.top)&&
+firstAfter.height > 0
+){
+const rawDy = firstBefore.top - firstAfter.top;
+if(rawDy < -2){
+peelDy = Math.max(-64,Math.min(-10,rawDy));
+}
+}
+splitOutCards.push({el: card.el,peelDy});
+if(c > 0 && composedCards[c - 1]?.el){
+splitSourceCardEls.push(composedCards[c - 1].el);
+}
+
+continue;
+}
+if(isCardMerge && matchedPrev){
+const absorbedFromOtherCard = grp.blocks.some((blk)=>{
+const prevInfo = prevCardByBlockId.get(blk.id);
+return prevInfo && prevInfo.cardIdx !== matchedPrev.cardIdx;
+});
+if(absorbedFromOtherCard){
+mergeTargetCardEls.push(card.el);
 }
 }
 if(matchedPrev && allowReflowFlip){
@@ -62396,6 +62579,17 @@ allowReflowFlip && beforeRowRects && beforeRowRects.size > 0 && survivingRowEntr
 ? editMotion.captureRects(survivingRowEntries)
 : null;
 
+for(let i = 0;i < splitSourceCardEls.length;i += 1){
+editMotion.pulseClass(splitSourceCardEls[i],'is-hover-card-split-source',260);
+}
+for(let i = 0;i < splitOutCards.length;i += 1){
+const{el,peelDy} = splitOutCards[i];
+el?.style?.setProperty?.('--split-peel-y',`${peelDy.toFixed(1)}px`);
+editMotion.pulseClass(el,'is-hover-card-splitting-out',280);
+}
+for(let i = 0;i < mergeTargetCardEls.length;i += 1){
+editMotion.pulseClass(mergeTargetCardEls[i],'is-hover-card-merging',300);
+}
 for(let i = 0;i < enterCardEls.length;i += 1){
 editMotion.pulseClass(enterCardEls[i],'is-hover-card-entering',190);
 }
@@ -62405,7 +62599,7 @@ editMotion.pulseClass(enterRowEls[i],'is-hover-row-entering',180);
 if(allowReflowFlip && cardFlipEntries.length > 0){
 editMotion.playFlip(cardBeforeMap,cardFlipEntries,{
 afterMap: cardAfterMap,
-durationMs: 195,
+durationMs: flipDurationMs,
 flipClass: 'is-hover-flipping',
 lockX: true,
 onlyPositiveY: collapseUpOnly,
@@ -62414,7 +62608,7 @@ onlyPositiveY: collapseUpOnly,
 if(allowReflowFlip && beforeRowRects && afterRowRects && afterRowRects.size > 0){
 editMotion.playFlip(beforeRowRects,survivingRowEntries,{
 afterMap: afterRowRects,
-durationMs: 190,
+durationMs: flipDurationMs,
 flipClass: 'is-block-flipping',
 lockX: true,
 onlyPositiveY: collapseUpOnly,
@@ -84946,11 +85140,68 @@ function removeBlock(blockId){
 const blocks =(getBlocks()||[]).filter((b)=> b.id !== blockId);
 commitBlocks(blocks);
 }
+function getCardBoundsForIndex(blocks,idx){
+let start = idx;
+while(start > 0 && blocks[start - 1]?.type !== 'card_break'){
+start -= 1;
+}
+let end = idx;
+while(end < blocks.length - 1 && blocks[end + 1]?.type !== 'card_break'){
+end += 1;
+}
+return{start,end};
+}
+function cardRangeHasHeader(blocks,start,end){
+for(let i = start;i <= end;i += 1){
+if(blocks[i]?.type === 'card_header')return true;
+}
+return false;
+}
 function moveBlock(blockId,delta){
 const blocks =[...(getBlocks()||[])];
 const idx = blocks.findIndex((b)=> b.id === blockId);
+if(idx < 0 || !delta)return;
+const block = blocks[idx];
+if(block.type === 'card_header'){
+const{start,end} = getCardBoundsForIndex(blocks,idx);
+if(delta < 0){
+if(start < 2)return;
+const prevBounds = getCardBoundsForIndex(blocks,start - 2);
+if(cardRangeHasHeader(blocks,prevBounds.start,prevBounds.end))return;
+const[moved]= blocks.splice(idx,1);
+blocks.splice(prevBounds.start,0,moved);
+commitBlocks(blocks);
+return;
+}
+if(end + 2 >= blocks.length)return;
+const nextBounds = getCardBoundsForIndex(blocks,end + 2);
+if(cardRangeHasHeader(blocks,nextBounds.start,nextBounds.end))return;
+const[moved]= blocks.splice(idx,1);
+
+blocks.splice(nextBounds.start - 1,0,moved);
+commitBlocks(blocks);
+return;
+}
 const nextIdx = idx + delta;
-if(idx < 0 || nextIdx < 0 || nextIdx >= blocks.length)return;
+if(nextIdx < 0 || nextIdx >= blocks.length)return;
+if(delta < 0 && blocks[nextIdx]?.type === 'card_header'){
+if(nextIdx < 2 || blocks[nextIdx - 1]?.type !== 'card_break')return;
+const[moved]= blocks.splice(idx,1);
+blocks.splice(nextIdx - 1,0,moved);
+commitBlocks(blocks);
+return;
+}
+if(
+delta > 0 &&
+blocks[nextIdx]?.type === 'card_break' &&
+blocks[nextIdx + 1]?.type === 'card_header'
+){
+const[moved]= blocks.splice(idx,1);
+
+blocks.splice(nextIdx + 1,0,moved);
+commitBlocks(blocks);
+return;
+}
 const[moved]= blocks.splice(idx,1);
 blocks.splice(nextIdx,0,moved);
 commitBlocks(blocks);
@@ -84959,6 +85210,8 @@ function insertCardBreakAround(blockId,position){
 const blocks =[...(getBlocks()||[])];
 const idx = blocks.findIndex((b)=> b.id === blockId);
 if(idx < 0 || blocks.length >= MAX_HOVER_BLOCKS)return;
+if(position === 'before' && blocks[idx - 1]?.type === 'card_header')return;
+if(position === 'after' && blocks[idx]?.type === 'card_header')return;
 const insertIdx = position === 'before' ? idx : idx + 1;
 blocks.splice(insertIdx,0,{id: hoverBlkNextId('brk'),type: 'card_break'});
 commitBlocks(blocks);
@@ -84972,6 +85225,22 @@ blocks.push(newBlock);
 } else{
 blocks.splice(idx + 1,0,newBlock);
 }
+commitBlocks(blocks);
+}
+function insertBlockAtCardTop(targetBlockId,newBlock){
+const blocks =[...(getBlocks()||[])];
+if(!newBlock || blocks.length >= MAX_HOVER_BLOCKS)return;
+const idx = blocks.findIndex((b)=> b.id === targetBlockId);
+if(idx < 0){
+blocks.unshift(newBlock);
+commitBlocks(blocks);
+return;
+}
+const{start,end} = getCardBoundsForIndex(blocks,idx);
+if(newBlock.type === 'card_header' && cardRangeHasHeader(blocks,start,end)){
+return;
+}
+blocks.splice(start,0,newBlock);
 commitBlocks(blocks);
 }
 function appendBlocks(newBlocks,{startNewCard = false} ={}){
@@ -85076,13 +85345,21 @@ badgeBtn,
 ]);
 }
 function buildRatioControls(block,disposers){
-const rangeRow = hoverBlkBuildSegRow(
-t('hoverCard.consRangeLabel'),
-block.range || 'today',
-hoverBlkGetRangeOptions(),
-(val)=> patchBlock(block.id,{range: val}),
-disposers
-);
+let activeRange = block.range || 'today';
+const rangeSeg = SegmentedControl({
+ariaLabel: t('hoverCard.consRangeLabel'),
+modelValue: activeRange,
+options: hoverBlkGetRangeOptions(),
+onUpdateModelValue:(val)=>{
+activeRange = val;
+patchBlock(block.id,{range: val});
+},
+});
+disposers.push(()=> rangeSeg.destroy());
+const rangeRow = h('div',{className: 'canvas-menu-section-row'},[
+h('span',{className: 'canvas-menu-section-label',text: t('hoverCard.consRangeLabel')}),
+rangeSeg.el,
+]);
 patchAttr(rangeRow,'hidden',block.source !== 'top_models');
 return h('div',{className: 'canvas-menu-section'},[
 hoverBlkBuildChipRow(
@@ -85090,12 +85367,19 @@ t('hoverBlock.ratioSourceLabel'),
 block.source || 'token_session',
 hoverBlkGetRatioSourceOptions(),
 (val)=>{
-patchAttr(rangeRow,'hidden',val !== 'top_models');
+const showRange = val === 'top_models';
+patchAttr(rangeRow,'hidden',!showRange);
+if(showRange){
+rangeSeg.setProps({modelValue: activeRange});
+}
 patchBlock(block.id,(prev)=>({
 ...prev,
 source: val,
-...(val === 'top_models' ?{range: prev.range || 'today'} :{}),
+...(showRange ?{range: activeRange} :{}),
 }));
+if(showRange){
+rangeSeg.refs?.refreshGlider?.();
+}
 canvasMenu.refreshLayout?.();
 }
 ),
@@ -85146,18 +85430,32 @@ function openAddBlockIntoCardMenu(afterBlockId,anchorEl){
 const blocks = getBlocks()||[];
 if(blocks.length >= MAX_HOVER_BLOCKS || !anchorEl)return;
 const existingPanels = new Set(blocks.map((b)=> b.type));
+const afterIdx = blocks.findIndex((b)=> b.id === afterBlockId);
+const cardBounds = afterIdx >= 0 ? getCardBoundsForIndex(blocks,afterIdx): null;
+const cardHasHeader = cardBounds
+? cardRangeHasHeader(blocks,cardBounds.start,cardBounds.end)
+: false;
 const preferredOrder =['stat_row','ratio_bar','kv_list','meta_line','hero','card_header'];
-const atomicItems = preferredOrder.map((blkType)=>
-createAddMenuOptionBtn({
+const atomicItems = preferredOrder.map((blkType)=>{
+const isHeader = blkType === 'card_header';
+const disabled = isHeader && cardHasHeader;
+return createAddMenuOptionBtn({
 icon: HOVER_ATOMIC_ICON_MAP[blkType]|| 'layers',
 label: t(`hoverBlock.${blkType}`),
 desc: t(`hoverBlock.desc_${blkType}`),
+meta: disabled ? t('hoverBlock.addedTag'): '',
+disabled,
 onClick:()=>{
 const blk = createWidthAwareHoverBlock(blkType);
-if(blk)insertBlockAfter(afterBlockId,blk);
+if(!blk)return;
+if(isHeader){
+insertBlockAtCardTop(afterBlockId,blk);
+} else{
+insertBlockAfter(afterBlockId,blk);
+}
 },
-})
-);
+});
+});
 const panelItems = HOVER_PANEL_BLOCK_TYPES.map((panelKey)=>{
 const added = existingPanels.has(panelKey);
 return createAddMenuOptionBtn({
@@ -85637,10 +85935,30 @@ disposers
 );
 }
 
+const{start: cardStart,end: cardEnd} = getCardBoundsForIndex(blocks,idx);
 const prevIsBlock = idx > 0 && blocks[idx - 1].type !== 'card_break';
 const nextIsBlock = idx < blocks.length - 1 && blocks[idx + 1].type !== 'card_break';
+let canMoveUp = false;
+let canMoveDown = false;
+if(block.type === 'card_header'){
+if(cardStart >= 2){
+const prevBounds = getCardBoundsForIndex(blocks,cardStart - 2);
+canMoveUp = !cardRangeHasHeader(blocks,prevBounds.start,prevBounds.end);
+}
+if(cardEnd + 2 < blocks.length){
+const nextBounds = getCardBoundsForIndex(blocks,cardEnd + 2);
+canMoveDown = !cardRangeHasHeader(blocks,nextBounds.start,nextBounds.end);
+}
+} else{
+canMoveUp = idx > 0 && !(blocks[idx - 1]?.type === 'card_header' && idx - 1 === 0);
+canMoveDown = idx < blocks.length - 1;
+}
+const canSplitAbove =
+prevIsBlock && blocks[idx - 1]?.type !== 'card_header' && blocks.length < MAX_HOVER_BLOCKS;
+const canSplitBelow =
+nextIsBlock && block.type !== 'card_header' && blocks.length < MAX_HOVER_BLOCKS;
 const actionChips =[];
-if(idx > 0){
+if(canMoveUp){
 actionChips.push(
 h(
 'button',
@@ -85657,7 +85975,7 @@ moveBlock(block.id,-1);
 )
 );
 }
-if(idx < blocks.length - 1){
+if(canMoveDown){
 actionChips.push(
 h(
 'button',
@@ -85674,7 +85992,7 @@ moveBlock(block.id,1);
 )
 );
 }
-if(prevIsBlock && blocks.length < MAX_HOVER_BLOCKS){
+if(canSplitAbove){
 actionChips.push(
 h(
 'button',
@@ -85691,7 +86009,7 @@ insertCardBreakAround(block.id,'before');
 )
 );
 }
-if(nextIsBlock && blocks.length < MAX_HOVER_BLOCKS){
+if(canSplitBelow){
 actionChips.push(
 h(
 'button',
@@ -89149,10 +89467,6 @@ hoverModeNoticeTextEl,
 hoverModeSwitchBtnEl,
 ]
 );
-const hoverGuideHintEl = h('div',{
-className: 'hover-canvas-guide-hint',
-text: t('hoverBlock.canvasGuideHint'),
-});
 const hoverPreviewCanvas = h('div',{className: 'structure-preview-canvas is-hover-preview-stage'},[
 hoverPreviewTipEl,
 hoverMetricOverflowStrip.el,
@@ -89384,7 +89698,6 @@ hoverModuleConfigs: cloneDefaultHoverModuleConfigs(),
 children:[
 hoverTargetToolbarEl,
 hoverModeNoticeBarEl,
-hoverGuideHintEl,
 hoverPreviewCanvas,
 hoverBottomCardEl,
 ],
@@ -89541,8 +89854,6 @@ patchText(hoverModeNoticeTextEl,mismatchText);
 patchText(hoverModeSwitchBtnEl,mismatchBtnText);
 patchAttr(hoverModeSwitchBtnEl,'hidden',typeof setCapsuleHoverMode !== 'function');
 }
-patchAttr(hoverGuideHintEl,'hidden',showMismatch || isEmptyHover);
-patchText(hoverGuideHintEl,t('hoverBlock.canvasGuideHint'));
 patchAttr(hoverUndoButton.el,'hidden',!hasUndoForTarget(selectedTarget));
 hoverSection.refs.setResetDisabled(isDefault);
 refreshHoverPreview();
@@ -89592,7 +89903,6 @@ draftHoverModuleConfigs = normalizeHoverModuleConfigs(settings.hoverModuleConfig
 function refreshLabels(){
 hoverSection.refs.setResetLabel(t('settings.str.hoverResetTargetBtn'));
 patchText(hoverUndoBtnTextEl,t('hoverBlock.undoBtn'));
-patchText(hoverGuideHintEl,t('hoverBlock.canvasGuideHint'));
 patchText(hoverMetricRowsLabelEl,t('settings.str.metricHeightLabel'));
 patchText(hoverMetricTextModeLabelEl,t('settings.str.metricTextModeLabel'));
 patchText(hoverSyncOverviewLabelEl,t('settings.str.hoverSyncOverviewLabel'));

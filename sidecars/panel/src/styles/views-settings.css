@@ -364,17 +364,6 @@
   outline: none;
 }
 
-.hover-canvas-guide-hint {
-  padding: 0 2px;
-  font-size: var(--fs-2xs);
-  line-height: 1.4;
-  color: var(--text-muted);
-}
-
-.hover-canvas-guide-hint[hidden] {
-  display: none !important;
-}
-
 .hover-undo-btn[hidden] {
   display: none !important;
 }

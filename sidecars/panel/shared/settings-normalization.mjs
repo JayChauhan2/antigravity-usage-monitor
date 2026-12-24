@@ -3490,7 +3490,40 @@ export function normalizeHoverBlocks(raw) {
     }
     cleaned.push(blk);
   }
-  return cleaned;
+  // Enforce card_header top-of-card invariant: at most one card_header per card, pinned to index 0
+  const finalized = [];
+  let cardStartIdx = 0;
+  let cardHasHeader = false;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const blk = cleaned[i];
+    if (blk.type === 'card_break') {
+      finalized.push(blk);
+      cardStartIdx = finalized.length;
+      cardHasHeader = false;
+      continue;
+    }
+    if (blk.type === 'card_header') {
+      if (cardHasHeader) continue;
+      cardHasHeader = true;
+      finalized.splice(cardStartIdx, 0, blk);
+      continue;
+    }
+    finalized.push(blk);
+  }
+  // Strip any break left dangling if deduplication emptied a card
+  const result = [];
+  for (let i = 0; i < finalized.length; i += 1) {
+    const blk = finalized[i];
+    if (blk.type === 'card_break') {
+      const prev = result[result.length - 1];
+      const next = finalized[i + 1];
+      if (!prev || prev.type === 'card_break' || !next || next.type === 'card_break') {
+        continue;
+      }
+    }
+    result.push(blk);
+  }
+  return result;
 }
 
 export function convertModulesToHoverBlocks(modules = [], moduleConfigs = null) {
@@ -3803,6 +3836,41 @@ export function getHoverWidthCapacity(effectiveWidthMode = 'wide') {
   return { maxMetricCols: METRIC_GRID_COLS, maxStatCols: MAX_HOVER_STAT_ROW_ITEMS };
 }
 
+function resolveHoverCardWidthTier(cardBlocks, safe) {
+  let tier = 0; // 0: narrow, 1: medium, 2: wide
+  for (let i = 0; i < cardBlocks.length; i += 1) {
+    const blk = cardBlocks[i];
+    if (!blk || !blk.type) continue;
+    if (blk.type === 'metrics') {
+      const mList = Array.isArray(safe.metrics) ? safe.metrics : ['tps'];
+      const mRows = normalizeHoverMetricRows(safe.metricRows);
+      const mSizes = safe.metricSizes || {};
+      const fitsMedium =
+        packMetricBentoLayout({ rows: mRows, metrics: mList, sizes: mSizes, maxCols: 9 })
+          .overflowKeys.length === 0;
+      if (!fitsMedium) return 2;
+      const fitsNarrow =
+        packMetricBentoLayout({ rows: mRows, metrics: mList, sizes: mSizes, maxCols: 6 })
+          .overflowKeys.length === 0;
+      if (!fitsNarrow) {
+        tier = Math.max(tier, 1);
+      }
+      continue;
+    }
+    if (blk.type === 'stat_row') {
+      if (Array.isArray(blk.items) && blk.items.length >= 4) return 2;
+      tier = Math.max(tier, 1);
+      continue;
+    }
+    if (blk.type === 'card_header' || blk.type === 'hero' || blk.type === 'kv_list') {
+      continue;
+    }
+    // context / quotas / live_tasks / ratio_bar / meta_line fit comfortably at medium
+    tier = Math.max(tier, 1);
+  }
+  return tier;
+}
+
 export function resolveEffectiveHoverWidthMode(layout) {
   const safe = layout && typeof layout === 'object' ? layout : {};
   const explicit = normalizeHoverWidthMode(safe.widthMode);
@@ -3813,42 +3881,14 @@ export function resolveEffectiveHoverWidthMode(layout) {
   if (blocks.length === 0) return 'medium';
   const groups = groupHoverBlocksForRender(blocks).filter((g) => g.kind !== 'break');
   if (groups.length === 0) return 'medium';
-  if (groups.length === 1) {
-    const cardBlocks = groups[0].blocks || [];
-    const hasMetrics = cardBlocks.some((b) => b.type === 'metrics');
-    if (hasMetrics) {
-      const mList = Array.isArray(safe.metrics) ? safe.metrics : ['tps'];
-      const mRows = normalizeHoverMetricRows(safe.metricRows);
-      const mSizes = safe.metricSizes || {};
-      const fitsNarrow =
-        mRows === 1 &&
-        packMetricBentoLayout({ rows: 1, metrics: mList, sizes: mSizes, maxCols: 6 }).overflowKeys
-          .length === 0;
-      const fitsMedium =
-        mRows === 1 &&
-        packMetricBentoLayout({ rows: 1, metrics: mList, sizes: mSizes, maxCols: 9 }).overflowKeys
-          .length === 0;
-      if (cardBlocks.length === 1) {
-        if (fitsNarrow) return 'narrow';
-        if (fitsMedium) return 'medium';
-        return 'wide';
-      }
-      if (!fitsMedium) return 'wide';
-    }
-    const has4ColStat = cardBlocks.some(
-      (b) => b.type === 'stat_row' && Array.isArray(b.items) && b.items.length >= 4
-    );
-    if (has4ColStat) return 'wide';
-    const onlyKvAndHeader = cardBlocks.every(
-      (b) => b.type === 'kv_list' || b.type === 'card_header'
-    );
-    const onlyHeroAndHeader = cardBlocks.every(
-      (b) => b.type === 'hero' || b.type === 'card_header'
-    );
-    if (onlyKvAndHeader || onlyHeroAndHeader) return 'narrow';
-    return 'medium';
+  // Cards stack vertically, so auto width takes the widest single card's required tier.
+  let maxTier = 0;
+  for (let i = 0; i < groups.length; i += 1) {
+    const tier = resolveHoverCardWidthTier(groups[i].blocks || [], safe);
+    if (tier >= 2) return 'wide';
+    if (tier > maxTier) maxTier = tier;
   }
-  return 'wide';
+  return maxTier === 0 ? 'narrow' : 'medium';
 }
 
 export function buildScopedHoverSettings(baseSettings = {}, layout = null, { isSlot = false } = {}) {

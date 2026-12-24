@@ -201,7 +201,61 @@ test('1. Composable hover block schema: 35 atoms, grouping, card_break cleanup, 
       ],
       widthMode: 'auto',
     }),
-    'wide'
+    'medium',
+    'vertically stacked medium cards stay medium instead of forcing wide'
+  );
+  assert.equal(
+    resolveEffectiveHoverWidthMode({
+      blocks: [
+        { id: 'h1', type: 'card_header', title: 'A' },
+        { id: 'hr1', type: 'hero', metric: 'tps' },
+        { id: 'brk_n', type: 'card_break' },
+        ...createHoverPresetBlocks('kv_list', 'k'),
+      ],
+      widthMode: 'auto',
+    }),
+    'narrow',
+    'vertically stacked narrow cards stay narrow'
+  );
+  assert.equal(
+    resolveEffectiveHoverWidthMode({
+      blocks: [
+        { id: 'metrics', type: 'metrics' },
+        { id: 'brk_m', type: 'card_break' },
+        { id: 'context', type: 'context' },
+      ],
+      metrics: ['tps', 'ttft', 'avg_tps', 'step_cost'],
+      metricRows: 2,
+      metricSizes: {},
+      widthMode: 'auto',
+    }),
+    'medium',
+    '2-row 4-small metrics fits inside 6 cols so stacked with context stays medium'
+  );
+  assert.equal(
+    resolveEffectiveHoverWidthMode({
+      blocks: [
+        { id: 's4', type: 'stat_row', items: ['tps', 'ttft', 'avg_tps', 'peak_tps'] },
+      ],
+      widthMode: 'auto',
+    }),
+    'wide',
+    '4-column stat_row still resolves to wide'
+  );
+
+  // card_header normalization pins header to top of each card and deduplicates extra headers within one card
+  const normalizedHeaders = normalizeHoverBlocks([
+    { id: 'hero_a', type: 'hero', metric: 'tps' },
+    { id: 'hdr_a1', type: 'card_header', title: 'Top A' },
+    { id: 'hdr_a2', type: 'card_header', title: 'Dup A' },
+    { id: 'brk_ab', type: 'card_break' },
+    { id: 'stat_b', type: 'stat_row', items: ['tps', 'ttft'] },
+    { id: 'hdr_b', type: 'card_header', title: 'Top B' },
+  ]);
+  assert.deepEqual(
+    normalizedHeaders.map((b) => b.id),
+    ['hdr_a1', 'hero_a', 'brk_ab', 'hdr_b', 'stat_b'],
+    'each card pins its single card_header to index 0'
   );
 
   // Width-tier capacity limits (narrow 3 stats / 6 metric cols, medium 3 stats / 9 metric cols, wide 4 stats / 12 metric cols) & non-destructive Bento overflow
@@ -399,11 +453,12 @@ test('3. HoverCanvasHost & HoverComposedCard: merge atomics, split on card_break
     );
     assert.equal(visibleMergeBtns.length, 1);
 
-    // Card 1: speed_detail renders sparkline polyline + 3 stat cells + dual meta line + drag grips + in-card + row button
+    // Card 1: speed_detail renders sparkline polyline + 3 stat cells + dual meta line + whole-row drag (no 6-dot grip) + in-card + row button
     assert.ok(composedCards[0].querySelector('.hover-speed-spark-line').getAttribute('points'));
     assert.equal(composedCards[0].querySelectorAll('.hover-stat-cell').length, 3);
     assert.ok(composedCards[0].querySelector('.hover-meta-line'));
-    assert.equal(composedCards[0].querySelectorAll('.hover-block-drag-grip').length, 4);
+    assert.equal(composedCards[0].querySelectorAll('.hover-block-drag-grip').length, 0);
+    assert.equal(composedCards[0].querySelectorAll('.hover-block-row.is-row-draggable').length, 4);
     assert.ok(composedCards[0].querySelector('.hover-card-inline-add-btn'));
 
     // Non-overlapping flex action button exists inside .hover-block-actions for every atomic row
@@ -561,13 +616,15 @@ test('3. HoverCanvasHost & HoverComposedCard: merge atomics, split on card_break
     assert.equal(dragContainer.children.length, 2);
     dragContainer.children[0].getBoundingClientRect = () => ({ left: 0, top: 0, right: 320, bottom: 90, width: 320, height: 90 });
     dragContainer.children[1].getBoundingClientRect = () => ({ left: 0, top: 100, right: 320, bottom: 260, width: 320, height: 160 });
-    const metricsGrip = dragContainer.children[0].querySelector('.hover-block-drag-grip');
-    assert.ok(metricsGrip);
-    metricsGrip.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 20, clientY: 40, preventDefault() {}, stopPropagation() {} });
-    env.document.dispatchEvent({ type: 'pointermove', clientX: 20, clientY: 185, preventDefault() {} });
+    const metricsRow = dragContainer.children[0].querySelector('.hover-block-row[data-block-id="metrics"]');
+    assert.ok(metricsRow);
+    assert.equal(dragContainer.querySelectorAll('.hover-block-drag-grip').length, 0);
+    metricsRow.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 20, clientY: 40, preventDefault() {}, stopPropagation() {} });
+    // Even if dropped at the very top (clientY=105) of Card 2 which starts with card_header, metrics clamps below hdr_1
+    env.document.dispatchEvent({ type: 'pointermove', clientX: 20, clientY: 105, preventDefault() {} });
     assert.equal(dragContainer.classList.contains('is-dragging-blocks'), true);
     assert.equal(dragContainer.children.length, 1, 'live re-grouping merges metrics into Card 2 while dragging');
-    env.document.dispatchEvent({ type: 'pointerup', clientX: 20, clientY: 185, preventDefault() {} });
+    env.document.dispatchEvent({ type: 'pointerup', clientX: 20, clientY: 105, preventDefault() {} });
     assert.ok(Array.isArray(draggedResultBlocks));
     assert.equal(draggedResultBlocks.some((b) => b.type === 'card_break'), false, 'merged into single card with no card_break');
     assert.deepEqual(
@@ -576,6 +633,68 @@ test('3. HoverCanvasHost & HoverComposedCard: merge atomics, split on card_break
     );
     dragHost.destroy();
     dragContainer.remove();
+
+    // Verify offsetParent mismatch never double-counts Card 2 row offsetTop when dragging down
+    let offsetDraggedResult = null;
+    const offsetContainer = env.document.createElement('div');
+    env.document.body.appendChild(offsetContainer);
+    const offsetHost = createHoverCanvasHost({
+      containerEl: offsetContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+      onReorderBlocks: (next) => {
+        offsetDraggedResult = next;
+      },
+    });
+    offsetHost.update({
+      blocks: normalizeHoverBlocks([
+        { id: 'c1_hero', type: 'hero', metric: 'tps' },
+        { id: 'brk_off', type: 'card_break' },
+        { id: 'c2_hdr', type: 'card_header', title: 'Card 2' },
+        { id: 'c2_bar', type: 'ratio_bar', source: 'top_models', range: 'today' },
+        { id: 'c2_kv', type: 'kv_list', items: ['quota_tightest', 'tps'] },
+        { id: 'c2_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+      ]),
+      data: scopedData,
+    });
+    const fakeWrongOffsetParent = env.document.createElement('div');
+    offsetContainer.children[0].getBoundingClientRect = () => ({ left: 0, top: 0, right: 320, bottom: 200, width: 320, height: 200 });
+    offsetContainer.children[1].getBoundingClientRect = () => ({ left: 0, top: 210, right: 320, bottom: 520, width: 320, height: 310 });
+    const c2RowsHost = offsetContainer.children[1].querySelector('.hover-composed-rows');
+    c2RowsHost.getBoundingClientRect = () => ({ left: 10, top: 220, right: 310, bottom: 500, width: 300, height: 280 });
+    const c2RowRects = {
+      c2_hdr: { top: 220, height: 24, badOffsetTop: 230 },
+      c2_bar: { top: 254, height: 80, badOffsetTop: 264 },
+      c2_kv: { top: 344, height: 90, badOffsetTop: 354 },
+      c2_meta: { top: 444, height: 24, badOffsetTop: 454 },
+    };
+    for (const [bid, geom] of Object.entries(c2RowRects)) {
+      const rowEl = offsetContainer.children[1].querySelector(`[data-block-id="${bid}"]`);
+      rowEl.offsetParent = fakeWrongOffsetParent;
+      rowEl.offsetTop = geom.badOffsetTop;
+      rowEl.offsetHeight = geom.height;
+      rowEl.getBoundingClientRect = () => ({
+        left: 10,
+        top: geom.top,
+        right: 310,
+        bottom: geom.top + geom.height,
+        width: 300,
+        height: geom.height,
+      });
+    }
+    const c2BarRow = offsetContainer.children[1].querySelector('[data-block-id="c2_bar"]');
+    c2BarRow.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 60, clientY: 280, preventDefault() {}, stopPropagation() {} });
+    env.document.dispatchEvent({ type: 'pointermove', clientX: 60, clientY: 465, preventDefault() {} });
+    env.document.dispatchEvent({ type: 'pointerup', clientX: 60, clientY: 465, preventDefault() {} });
+    assert.ok(Array.isArray(offsetDraggedResult));
+    assert.deepEqual(
+      offsetDraggedResult.filter((b) => b.id.startsWith('c2_')).map((b) => b.id),
+      ['c2_hdr', 'c2_kv', 'c2_meta', 'c2_bar'],
+      'dragging c2_bar down past c2_kv and c2_meta drops at bottom even if offsetParent differs'
+    );
+    offsetHost.destroy();
+    offsetContainer.remove();
 
     host.destroy();
 
@@ -1696,37 +1815,168 @@ test('9. Hover editor add/edit/delete/width/target motion triggers cleanly and s
     assert.equal(mTps.style.transform || '', '', 'existing metric a1 keeps zero scale transform');
     assert.equal(mTtft.style.transform || '', '', 'existing metric a2 keeps zero scale transform');
 
-    // 8e. ratio_bar switching token_session -> top_models -> context -> token_session plays crisp local reveal
+    // 8e. ratio_bar incremental switching & bidirectional sibling reflow + split/merge card choreography
     const ratioBlocks1 = normalizeHoverBlocks([
       { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
       { id: 'r_bar', type: 'ratio_bar', source: 'token_session', range: 'today' },
+      { id: 'r_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
     ]);
     isoHost.update({ blocks: ratioBlocks1, data, widthMode: 'medium', resetMotion: true });
+    const getDynamicBarH = () => {
+      const ml = isoContainer.querySelector('.hover-cons-models');
+      return ml && !ml.hasAttribute('hidden') ? 110 : 12;
+    };
+    const patchRatioRects = () => {
+      const card = isoContainer.querySelector('.hover-composed-card');
+      const hdr = isoContainer.querySelector('[data-block-id="r_hdr"]');
+      const bar = isoContainer.querySelector('[data-block-id="r_bar"]');
+      const meta = isoContainer.querySelector('[data-block-id="r_meta"]');
+      if (card) {
+        card.getBoundingClientRect = () => {
+          const barH = getDynamicBarH();
+          return { left: 0, top: 0, right: 320, bottom: 80 + barH, width: 320, height: 80 + barH };
+        };
+      }
+      if (hdr) hdr.getBoundingClientRect = () => ({ left: 10, top: 10, right: 310, bottom: 32, width: 300, height: 22 });
+      if (bar) {
+        bar.getBoundingClientRect = () => {
+          const barH = getDynamicBarH();
+          return { left: 10, top: 40, right: 310, bottom: 40 + barH, width: 300, height: barH };
+        };
+      }
+      if (meta) {
+        meta.getBoundingClientRect = () => {
+          const barH = getDynamicBarH();
+          return { left: 10, top: 48 + barH, right: 310, bottom: 68 + barH, width: 300, height: 20 };
+        };
+      }
+    };
+    patchRatioRects();
+
+    // token_session -> token_step is pure incremental (no opacity flash pulse)
+    const ratioBlocksStep = normalizeHoverBlocks([
+      { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
+      { id: 'r_bar', type: 'ratio_bar', source: 'token_step', range: 'today' },
+      { id: 'r_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    isoHost.update({ blocks: ratioBlocksStep, data, widthMode: 'medium' });
+    assert.equal(
+      isoContainer.querySelector('.hover-comp-ratio-bar').classList.contains('is-hover-edited'),
+      false,
+      'token_session -> token_step updates segments incrementally without container flash'
+    );
+
+    // token_step -> context uses gentle swap rather than scaleX(0) collapse
+    const ratioBlocksCtx1 = normalizeHoverBlocks([
+      { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
+      { id: 'r_bar', type: 'ratio_bar', source: 'context', range: 'today' },
+      { id: 'r_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    isoHost.update({ blocks: ratioBlocksCtx1, data, widthMode: 'medium' });
+    assert.equal(
+      isoContainer.querySelector('.hover-comp-ctx-bar').classList.contains('is-hover-ratio-swapping'),
+      true,
+      'switching 6px token bar -> 6px context bar uses gentle swap instead of scaleX(0) wipe'
+    );
+
+    // context -> top_models expands height: triggers staggered reveal AND downward FLIP on r_meta below while r_hdr stays untouched
     const ratioBlocksTop = normalizeHoverBlocks([
       { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
       { id: 'r_bar', type: 'ratio_bar', source: 'top_models', range: 'today' },
+      { id: 'r_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
     ]);
     isoHost.update({ blocks: ratioBlocksTop, data, widthMode: 'medium' });
     const modelsListEl = isoContainer.querySelector('.hover-cons-models');
     assert.equal(
       modelsListEl.classList.contains('is-hover-ratio-entering'),
       true,
-      'switching token_session -> top_models triggers staggered row & bar grow reveal'
+      'switching context -> top_models triggers staggered row & bar grow reveal'
     );
     assert.equal(
       isoContainer.querySelector('[data-block-id="r_hdr"]').classList.contains('is-hover-row-entering'),
       false,
       'ratio_bar mode switch keeps sibling header untouched'
     );
+    const metaElAfterExpand = isoContainer.querySelector('[data-block-id="r_meta"]');
+    assert.equal(
+      metaElAfterExpand.classList.contains('is-block-flipping'),
+      true,
+      'expanding ratio_bar to top_models smoothly FLIPs sibling row below downward'
+    );
+
+    // top_models range switch today -> 7d is purely incremental: keeps existing row nodes & does NOT replay full list wipe
+    const firstModelRowBefore = modelsListEl.querySelector('.hover-cons-model-row');
+    modelsListEl.classList.remove('is-hover-ratio-entering');
+    const ratioBlocksTop7d = normalizeHoverBlocks([
+      { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
+      { id: 'r_bar', type: 'ratio_bar', source: 'top_models', range: '7d' },
+      { id: 'r_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    isoHost.update({ blocks: ratioBlocksTop7d, data, widthMode: 'medium' });
+    assert.equal(
+      modelsListEl.classList.contains('is-hover-ratio-entering'),
+      false,
+      'switching top_models range updates incrementally without wiping whole list'
+    );
+    assert.equal(
+      modelsListEl.querySelector('.hover-cons-model-row'),
+      firstModelRowBefore,
+      'existing model row DOM node is preserved in place across range switches'
+    );
+
+    // top_models -> context plays bar grow reveal
     const ratioBlocksCtx = normalizeHoverBlocks([
       { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
       { id: 'r_bar', type: 'ratio_bar', source: 'context', range: 'today' },
+      { id: 'r_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
     ]);
     isoHost.update({ blocks: ratioBlocksCtx, data, widthMode: 'medium' });
     assert.equal(
       isoContainer.querySelector('.hover-comp-ctx-bar').classList.contains('is-hover-ratio-entering'),
       true,
       'switching top_models -> context plays bar grow reveal'
+    );
+
+    // 8f. Card split & merge choreography: dedicated peel-out on split, merge-absorb highlight on merge
+    const splitBefore = normalizeHoverBlocks([
+      { id: 'sp_hdr', type: 'card_header', title: 'A' },
+      { id: 'sp_hero', type: 'hero', metric: 'tps' },
+      { id: 'sp_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    isoHost.update({ blocks: splitBefore, data, widthMode: 'medium', resetMotion: true });
+    const splitAfter = normalizeHoverBlocks([
+      { id: 'sp_hdr', type: 'card_header', title: 'A' },
+      { id: 'sp_hero', type: 'hero', metric: 'tps' },
+      { id: 'brk_split', type: 'card_break' },
+      { id: 'sp_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    isoHost.update({ blocks: splitAfter, data, widthMode: 'medium' });
+    const splitCards = isoContainer.querySelectorAll('.hover-composed-card');
+    assert.equal(splitCards.length, 2);
+    assert.equal(
+      splitCards[0].classList.contains('is-hover-card-split-source'),
+      true,
+      'upper card receives split-source seam highlight'
+    );
+    assert.equal(
+      splitCards[1].classList.contains('is-hover-card-splitting-out'),
+      true,
+      'newly split card plays peel-out animation'
+    );
+
+    // Merge Card 2 back into Card 1 -> receiving card plays merge-absorb pulse
+    const mergedBack = normalizeHoverBlocks([
+      { id: 'sp_hdr', type: 'card_header', title: 'A' },
+      { id: 'sp_hero', type: 'hero', metric: 'tps' },
+      { id: 'sp_meta', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    isoHost.update({ blocks: mergedBack, data, widthMode: 'medium' });
+    const mergedCards = isoContainer.querySelectorAll('.hover-composed-card');
+    assert.equal(mergedCards.length, 1);
+    assert.equal(
+      mergedCards[0].classList.contains('is-hover-card-merging'),
+      true,
+      'receiving card plays merge-absorb animation when lower card merges up'
     );
 
     metricHost.destroy();
@@ -1777,9 +2027,9 @@ test('10. Beginner-friendly UX: mode-mismatch 1-click switch, per-target Undo (i
     const guideHint = hoverSection.el.querySelector('.hover-canvas-guide-hint');
     const undoBtn = hoverSection.el.querySelector('.hover-undo-btn');
 
-    // Editing Panorama while capsuleHoverMode='overview' -> mismatch bar hidden, calm guide visible, undo hidden
+    // Editing Panorama while capsuleHoverMode='overview' -> mismatch bar hidden, guide hint removed, undo hidden
     assert.equal(mismatchBar.hasAttribute('hidden'), true, 'matched mode hides mismatch bar');
-    assert.equal(guideHint.hasAttribute('hidden'), false, 'matched mode shows calm 1-line guide hint');
+    assert.equal(guideHint, null, 'redundant canvas guide hint is removed');
     assert.equal(undoBtn.hasAttribute('hidden'), true, 'undo button stays hidden before edits');
 
     // Switch target to 'tps' while capsuleHoverMode='overview' -> mismatch bar surfaces with 1-click switch
@@ -1790,7 +2040,6 @@ test('10. Beginner-friendly UX: mode-mismatch 1-click switch, per-target Undo (i
     assert.ok(tpsOpt);
     tpsOpt.dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.equal(mismatchBar.hasAttribute('hidden'), false, 'editing slot in overview mode surfaces mismatch hint');
-    assert.equal(guideHint.hasAttribute('hidden'), true, 'guide hint yields to mismatch bar so banners never stack');
     mismatchBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(mismatchBar.hasAttribute('hidden'), true, '1-click switch aligns mode and clears notice');
@@ -1800,7 +2049,7 @@ test('10. Beginner-friendly UX: mode-mismatch 1-click switch, per-target Undo (i
       '1-click switch persists capsuleHoverMode=slot'
     );
 
-    // Add a row to 'tps' -> Undo button appears; clicking Undo restores exact previous block list
+    // Add a row to 'tps' -> card already has card_header so 标题栏 option is disabled in in-card add menu
     const beforeCount = hoverPreviewHost.getActiveBlocks().length;
     const inCardAdd = hoverSection.el.querySelector('.hover-card-inline-add-btn');
     inCardAdd.dispatchEvent({ type: 'click', stopPropagation() {} });
@@ -1808,9 +2057,34 @@ test('10. Beginner-friendly UX: mode-mismatch 1-click switch, per-target Undo (i
       tab.el.querySelectorAll('.hover-add-menu-desc').length >= 10,
       'in-card add menu displays plain 1-line descriptions'
     );
+    const headerAddOpt = Array.from(tab.el.querySelectorAll('.hover-add-menu-item')).find((b) =>
+      /标题栏/.test(b.textContent || '')
+    );
+    assert.ok(headerAddOpt);
+    assert.equal(headerAddOpt.hasAttribute('disabled'), true, 'card_header option is disabled when card already has one');
     tab.el.querySelectorAll('.hover-add-menu-item')[0].dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.equal(hoverPreviewHost.getActiveBlocks().length, beforeCount + 1);
     assert.equal(undoBtn.hasAttribute('hidden'), false, 'undo button appears after edit');
+
+    // Remove the existing card_header, then re-add 标题栏 from in-card add menu -> inserts at top (index 0)
+    const firstHeaderId = hoverPreviewHost.getActiveBlocks()[0].id;
+    hoverSection.el
+      .querySelector(`[data-block-menu-btn="${firstHeaderId}"]`)
+      .dispatchEvent({ type: 'click', stopPropagation() {} });
+    tab.el.querySelector('.canvas-menu-remove-btn').dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.notEqual(hoverPreviewHost.getActiveBlocks()[0].type, 'card_header');
+    inCardAdd.dispatchEvent({ type: 'click', stopPropagation() {} });
+    const headerAddEnabled = Array.from(tab.el.querySelectorAll('.hover-add-menu-item')).find((b) =>
+      /标题栏/.test(b.textContent || '')
+    );
+    assert.ok(headerAddEnabled);
+    assert.equal(headerAddEnabled.hasAttribute('disabled'), false, 'card_header option unlocks when card has no header');
+    headerAddEnabled.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(hoverPreviewHost.getActiveBlocks()[0].type, 'card_header', 'adding card_header inserts it at top of card');
+    // Undo back to the single-added-row state before checking Reset + Undo
+    undoBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    undoBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(hoverPreviewHost.getActiveBlocks().length, beforeCount + 1);
 
     // Accidental Reset can also be undone cleanly!
     hoverSection.refs.resetBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
