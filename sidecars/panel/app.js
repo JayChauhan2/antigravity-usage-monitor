@@ -3217,7 +3217,7 @@ isDefaultSingleMetric: false,
 }
 function getHoverWidthCapacity(effectiveWidthMode = 'wide'){
 if(effectiveWidthMode === 'narrow'){
-return{maxMetricCols: 6,maxStatCols: 2};
+return{maxMetricCols: 6,maxStatCols: 3};
 }
 if(effectiveWidthMode === 'medium'){
 return{maxMetricCols: 9,maxStatCols: 3};
@@ -59240,7 +59240,7 @@ function hoverCompCreateStatRowBlock(
 blockId,
 {previewEditable,onEditBlockPart,onReorderBlockItems}
 ){
-const gridEl = h('div',{className: 'hover-stat-grid'});
+const cellsEl = h('div',{className: 'hover-stat-cells'});
 const addCellBtn = previewEditable
 ? h(
 'button',
@@ -59255,9 +59255,14 @@ e.stopPropagation();
 onEditBlockPart?.(blockId,'stat_add',addCellBtn);
 },
 },
-[createSvgIcon('plus',{size: 11})]
+[createSvgIcon('plus',{size: 13})]
 )
 : null;
+const gridEl = h(
+'div',
+{className: 'hover-stat-grid'},
+addCellBtn ?[cellsEl,addCellBtn]:[cellsEl]
+);
 const overflowBtn = previewEditable
 ? h('button',{
 type: 'button',
@@ -59277,7 +59282,7 @@ overflowItems:[...currentOverflowItems],
 const bodyEl = h(
 'div',
 {className: 'hover-stat-row'},
-addCellBtn ?[gridEl,overflowBtn,addCellBtn]:[gridEl]
+overflowBtn ?[gridEl,overflowBtn]:[gridEl]
 );
 const settleAnimator = createDropSettleAnimator('is-stat-settling',' scale(1.02)');
 const clickSuppressor = createClickSuppressor();
@@ -59440,8 +59445,13 @@ const visibleItems = items.slice(0,colCap);
 const overflowItems = items.slice(colCap);
 currentVisibleItems =[...visibleItems];
 currentOverflowItems =[...overflowItems];
+const showAddSlot = Boolean(addCellBtn && items.length < colCap);
+const gridCols = Math.max(
+1,
+Math.min(MAX_HOVER_STAT_ROW_ITEMS,visibleItems.length +(showAddSlot ? 1 : 0))
+);
 patchClasses(bodyEl,{'has-divider-top': block.dividerTop === true});
-patchAttr(gridEl,'data-cols',String(Math.max(1,visibleItems.length)));
+patchAttr(gridEl,'data-cols',String(gridCols));
 if(overflowBtn){
 const hasOverflow = overflowItems.length > 0;
 patchAttr(overflowBtn,'hidden',!hasOverflow);
@@ -59452,7 +59462,7 @@ patchAttr(overflowBtn,'title',hiddenLabels);
 }
 }
 if(addCellBtn){
-patchAttr(addCellBtn,'hidden',items.length >= colCap);
+patchAttr(addCellBtn,'hidden',!showAddSlot);
 patchAttr(addCellBtn,'title',t('hoverBlock.addStatCell'));
 }
 const rows = visibleItems.map((key)=>({
@@ -59463,7 +59473,7 @@ const activeKeySet = new Set(visibleItems);
 for(const k of[...cellElsByKey.keys()]){
 if(!activeKeySet.has(k))cellElsByKey.delete(k);
 }
-patchKeyedList(gridEl,rows,{
+patchKeyedList(cellsEl,rows,{
 keyFn:(r)=> r.key,
 sigFn:(r)=>
 `${r.key}|${r.atom.label}|${r.atom.text}|${r.atom.dotClass}|${r.atom.stage?.toneClass || ''}|${r.atom.stage?.customColor || ''}`,
@@ -74948,16 +74958,23 @@ size: 12,
 className: 'collapsible-chevron',
 })
 : null;
-const sectionIcon = props.icon ? createSvgIcon(props.icon,{size: 13}): null;
-const titleTextEl = h('span',{
+const hasCustomHeaderLeft = !isCollapsible && Boolean(props.headerLeft);
+const sectionIcon = !hasCustomHeaderLeft && props.icon ? createSvgIcon(props.icon,{size: 13}): null;
+const titleTextEl = hasCustomHeaderLeft
+? null
+: h('span',{
 className: 'collapsible-title-text',
 text: props.title || '',
 });
 const triggerChildren =[];
+if(!hasCustomHeaderLeft){
 if(chevronIcon)triggerChildren.push(chevronIcon);
 if(sectionIcon)triggerChildren.push(sectionIcon);
-triggerChildren.push(titleTextEl);
-const triggerBtn = isCollapsible
+if(titleTextEl)triggerChildren.push(titleTextEl);
+}
+const triggerBtn = hasCustomHeaderLeft
+? h('div',{className: 'collapsible-header-left-slot'},[props.headerLeft])
+: isCollapsible
 ? h(
 'button',
 {
@@ -75001,9 +75018,14 @@ hidden: !expanded,
 },
 Array.isArray(props.children)? props.children :[]
 );
-const sectionEl = Panel({
-className: `collapsible-section${expanded ? ' is-expanded' : ''}${isCollapsible ? '' : ' is-static-pane'}`,
-header: headerRow,content:[bodyEl],
+const isCanvasSurface = props.surface === 'canvas';
+const sectionClassName = `collapsible-section${expanded ? ' is-expanded' : ''}${isCollapsible ? '' : ' is-static-pane'}${isCanvasSurface ? ' is-canvas-pane' : ''}`;
+const sectionEl = isCanvasSurface
+? h('section',{className: sectionClassName},[headerRow,bodyEl])
+: Panel({
+className: sectionClassName,
+header: headerRow,
+content:[bodyEl],
 }).el;
 function setExpanded(next){
 if(!isCollapsible)return;
@@ -75013,7 +75035,9 @@ patchAttr(triggerBtn,'aria-expanded',expanded ? 'true' : 'false');
 patchAttr(bodyEl,'hidden',!expanded);
 }
 function setTitle(text){
+if(titleTextEl){
 patchText(titleTextEl,text || '');
+}
 }
 function setBadge(text){
 patchAttr(badgeEl,'hidden',!text);
@@ -84126,8 +84150,10 @@ title: ic === 'none' ? t('hoverBlock.noneOption'): ic,
 }));
 const titleInput = h('input',{
 type: 'text',
-className: 'input hover-block-title-input',
+className: 'settings-text-input hover-block-title-input',
 maxlength: '32',
+spellcheck: 'false',
+autocomplete: 'off',
 value: block.title || '',
 placeholder: block.titleKey ? t(block.titleKey): t('hoverBlock.titlePlaceholder'),
 onInput:(e)=>{
@@ -86071,6 +86097,7 @@ stepTokenComboInput.blur();
 });
 const stepsSection = CollapsibleSection({
 collapsible: false,
+surface: 'canvas',
 icon: 'table',
 title: t('settings.str.stepsSection'),
 badgeText: t('settings.str.stepsBadge',{count: draftStepColumns.length}),
@@ -86105,7 +86132,7 @@ stepColumnConfigs:{},
 },
 children:[
 stepsPreviewCanvas,
-h('div',{className: 'settings-divider'}),
+h('section',{className: 'panel structure-options-panel'},[
 h('div',{className: 'settings-inline-row'},[
 stepTurnRailLabelEl,
 stepTurnRailToggle.el,
@@ -86128,6 +86155,7 @@ h('div',{className: 'form-row'},[
 stepTokenComboLabelEl,
 stepTokenComboInput,
 stepTokenComboHintEl,
+]),
 ]),
 ],
 });
@@ -86703,6 +86731,7 @@ quotaPaceMarker: draftQuotaPaceMarker,
 });
 const overviewSection = CollapsibleSection({
 collapsible: false,
+surface: 'canvas',
 icon: 'pulse',
 title: t('settings.str.overviewSection'),
 badgeText: t('settings.str.overviewBadge',{
@@ -86750,7 +86779,7 @@ quotaPaceMarker: DEFAULT_CLIENT_QUOTA_PACE_MARKER,
 },
 children:[
 overviewPreviewCanvas,
-h('div',{className: 'settings-divider'}),
+h('section',{className: 'panel structure-options-panel'},[
 h('div',{className: 'form-row'},[
 h('div',{className: 'settings-inline-row is-wrap-narrow'},[
 overviewMetricRowsLabelEl,
@@ -86773,6 +86802,7 @@ quotaPaceMarkerLabelEl,
 quotaPaceMarkerToggle.el,
 ]),
 overviewMetricsHintEl,
+]),
 ]),
 ],
 });
@@ -87291,6 +87321,7 @@ patchSingleModuleConfig('trend',{heatmapThresholdMode: val});
 });
 const consumptionSection = CollapsibleSection({
 collapsible: false,
+surface: 'canvas',
 icon: 'chart-bar',
 title: t('settings.str.consumptionSection'),
 badgeText: t('settings.str.consumptionBadge',{
@@ -87323,7 +87354,7 @@ consumptionModuleConfigs:{},
 },
 children:[
 previewCanvas,
-h('div',{className: 'settings-divider'}),
+h('section',{className: 'panel structure-options-panel'},[
 h('div',{className: 'form-row'},[
 h('div',{className: 'settings-inline-row'},[
 defaultRangeLabelEl,
@@ -87340,6 +87371,7 @@ radarLimitSwitch.el,
 h('div',{className: 'settings-inline-row is-wrap-narrow'},[
 trendModeLabelEl,
 trendModeSwitch.el,
+]),
 ]),
 ]),
 ],
@@ -88098,9 +88130,11 @@ mutateActiveSlotLayout((entry)=>({...entry,widthMode: nextWidth}));
 }
 },
 });
+const hoverWidthWrapEl = h('div',{className: 'hover-target-width-wrap'},[
+hoverWidthSwitch.el,
+]);
 const hoverTargetToolbarEl = h('div',{className: 'hover-target-toolbar'},[
 h('div',{className: 'hover-target-select-wrap'},[hoverTargetSelect.el]),
-h('div',{className: 'hover-target-width-wrap'},[hoverWidthSwitch.el]),
 ]);
 const hoverPreviewCanvas = h('div',{className: 'structure-preview-canvas is-hover-preview-stage'},[
 hoverPreviewTipEl,
@@ -88248,17 +88282,19 @@ const hoverSyncOverviewRowEl = h('div',{className: 'settings-inline-row'},[
 hoverSyncOverviewLabelEl,
 hoverSyncOverviewToggle.el,
 ]);
-const hoverBottomDividerEl = h('div',{className: 'settings-divider'});
 const hoverBottomFormEl = h('div',{className: 'form-row'},[
 hoverMetricRowsRowEl,
 hoverMetricTextModeRowEl,
 hoverSyncOverviewRowEl,
 hoverMetricsInactiveHintEl,
 ]);
+const hoverBottomCardEl = h('section',{className: 'panel structure-options-panel'},[
+hoverBottomFormEl,
+]);
 const hoverSection = CollapsibleSection({
 collapsible: false,
-icon: 'layers',
-title: t('settings.str.hoverSection'),
+surface: 'canvas',
+headerLeft: hoverWidthWrapEl,
 badgeText: t('settings.str.hoverBadgeCount',{count: draftHoverModules.length}),
 resetLabel: t('settings.str.hoverResetTargetBtn'),
 onReset:()=>{
@@ -88312,8 +88348,7 @@ hoverModuleConfigs: cloneDefaultHoverModuleConfigs(),
 children:[
 hoverTargetToolbarEl,
 hoverPreviewCanvas,
-hoverBottomDividerEl,
-hoverBottomFormEl,
+hoverBottomCardEl,
 ],
 });
 blockEditor = createHoverBlockEditor({
@@ -88400,8 +88435,7 @@ patchAttr(hoverSyncOverviewRowEl,'hidden',!isPanorama);
 patchAttr(hoverMetricsInactiveHintEl,'hidden',!isPanorama || metricsEnabled);
 patchText(hoverMetricsInactiveHintEl,t('settings.str.hoverMetricsInactiveHint'));
 const hasBottomControls = isPanorama || metricsEnabled;
-patchAttr(hoverBottomDividerEl,'hidden',!hasBottomControls);
-patchAttr(hoverBottomFormEl,'hidden',!hasBottomControls);
+patchAttr(hoverBottomCardEl,'hidden',!hasBottomControls);
 syncHoverOverflowStrip();
 hoverModuleAddSlot.setState({
 visible: active.blocks.length < MAX_HOVER_BLOCKS,
@@ -88475,7 +88509,6 @@ draftHoverMetricTextMode = normalizeClientHoverMetricTextMode(settings.hoverMetr
 draftHoverModuleConfigs = normalizeHoverModuleConfigs(settings.hoverModuleConfigs);
 }
 function refreshLabels(){
-hoverSection.refs.setTitle(t('settings.str.hoverSection'));
 hoverSection.refs.setResetLabel(t('settings.str.hoverResetTargetBtn'));
 patchText(hoverMetricRowsLabelEl,t('settings.str.metricHeightLabel'));
 patchText(hoverMetricTextModeLabelEl,t('settings.str.metricTextModeLabel'));

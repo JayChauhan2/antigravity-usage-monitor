@@ -377,7 +377,7 @@ function hoverCompCreateStatRowBlock(
   blockId,
   { previewEditable, onEditBlockPart, onReorderBlockItems }
 ) {
-  const gridEl = h('div', { className: 'hover-stat-grid' });
+  const cellsEl = h('div', { className: 'hover-stat-cells' });
   const addCellBtn = previewEditable
     ? h(
         'button',
@@ -392,9 +392,14 @@ function hoverCompCreateStatRowBlock(
             onEditBlockPart?.(blockId, 'stat_add', addCellBtn);
           },
         },
-        [createSvgIcon('plus', { size: 11 })]
+        [createSvgIcon('plus', { size: 13 })]
       )
     : null;
+  const gridEl = h(
+    'div',
+    { className: 'hover-stat-grid' },
+    addCellBtn ? [cellsEl, addCellBtn] : [cellsEl]
+  );
   const overflowBtn = previewEditable
     ? h('button', {
         type: 'button',
@@ -414,7 +419,7 @@ function hoverCompCreateStatRowBlock(
   const bodyEl = h(
     'div',
     { className: 'hover-stat-row' },
-    addCellBtn ? [gridEl, overflowBtn, addCellBtn] : [gridEl]
+    overflowBtn ? [gridEl, overflowBtn] : [gridEl]
   );
 
   const settleAnimator = createDropSettleAnimator('is-stat-settling', ' scale(1.02)');
@@ -586,8 +591,13 @@ function hoverCompCreateStatRowBlock(
       const overflowItems = items.slice(colCap);
       currentVisibleItems = [...visibleItems];
       currentOverflowItems = [...overflowItems];
+      const showAddSlot = Boolean(addCellBtn && items.length < colCap);
+      const gridCols = Math.max(
+        1,
+        Math.min(MAX_HOVER_STAT_ROW_ITEMS, visibleItems.length + (showAddSlot ? 1 : 0))
+      );
       patchClasses(bodyEl, { 'has-divider-top': block.dividerTop === true });
-      patchAttr(gridEl, 'data-cols', String(Math.max(1, visibleItems.length)));
+      patchAttr(gridEl, 'data-cols', String(gridCols));
       if (overflowBtn) {
         const hasOverflow = overflowItems.length > 0;
         patchAttr(overflowBtn, 'hidden', !hasOverflow);
@@ -598,7 +608,7 @@ function hoverCompCreateStatRowBlock(
         }
       }
       if (addCellBtn) {
-        patchAttr(addCellBtn, 'hidden', items.length >= colCap);
+        patchAttr(addCellBtn, 'hidden', !showAddSlot);
         patchAttr(addCellBtn, 'title', t('hoverBlock.addStatCell'));
       }
       const rows = visibleItems.map((key) => ({
@@ -609,7 +619,7 @@ function hoverCompCreateStatRowBlock(
       for (const k of [...cellElsByKey.keys()]) {
         if (!activeKeySet.has(k)) cellElsByKey.delete(k);
       }
-      patchKeyedList(gridEl, rows, {
+      patchKeyedList(cellsEl, rows, {
         keyFn: (r) => r.key,
         sigFn: (r) =>
           `${r.key}|${r.atom.label}|${r.atom.text}|${r.atom.dotClass}|${r.atom.stage?.toneClass || ''}|${r.atom.stage?.customColor || ''}`,

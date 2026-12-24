@@ -396,6 +396,7 @@ export function ConsumptionSettingsSection({
 
   const consumptionSection = CollapsibleSection({
     collapsible: false,
+    surface: 'canvas',
     icon: 'chart-bar',
     title: t('settings.str.consumptionSection'),
     badgeText: t('settings.str.consumptionBadge', {
@@ -428,23 +429,24 @@ export function ConsumptionSettingsSection({
     },
     children: [
       previewCanvas,
-      h('div', { className: 'settings-divider' }),
-      h('div', { className: 'form-row' }, [
-        h('div', { className: 'settings-inline-row' }, [
-          defaultRangeLabelEl,
-          defaultRangeSelect.el,
-        ]),
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          rankLimitLabelEl,
-          rankLimitSwitch.el,
-        ]),
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          radarLimitLabelEl,
-          radarLimitSwitch.el,
-        ]),
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          trendModeLabelEl,
-          trendModeSwitch.el,
+      h('section', { className: 'panel structure-options-panel' }, [
+        h('div', { className: 'form-row' }, [
+          h('div', { className: 'settings-inline-row' }, [
+            defaultRangeLabelEl,
+            defaultRangeSelect.el,
+          ]),
+          h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+            rankLimitLabelEl,
+            rankLimitSwitch.el,
+          ]),
+          h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+            radarLimitLabelEl,
+            radarLimitSwitch.el,
+          ]),
+          h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+            trendModeLabelEl,
+            trendModeSwitch.el,
+          ]),
         ]),
       ]),
     ],

@@ -232,13 +232,6 @@
   min-width: 0;
 }
 
-.structure-preview-canvas .matrix-cell,
-.structure-preview-canvas .live-task-card {
-  background: var(--modern-surface-subtle);
-  box-shadow: none;
-  border-radius: var(--radius-xs);
-}
-
 .wm-hover-tip.is-preview {
   position: relative;
   top: auto;
@@ -278,15 +271,14 @@
 
 .hover-target-toolbar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
+  width: 100%;
+  min-width: 0;
 }
 
 .hover-target-select-wrap {
-  flex: 1 1 190px;
+  flex: 1 1 100%;
+  width: 100%;
   min-width: 0;
 }
 
@@ -294,7 +286,24 @@
   width: 100%;
 }
 
+.hover-target-select-wrap .select-trigger {
+  min-height: calc(30px * var(--ui-font-scale, 1));
+  padding: 4px 10px;
+  font-size: var(--fs-base-sm);
+  background: var(--modern-pill-select-bg);
+}
+
+.hover-target-select-wrap .select-trigger:hover {
+  background: var(--modern-pill-select-hover);
+}
+
+.hover-target-select-wrap .custom-select.is-open .select-trigger {
+  background: var(--modern-pill-select-open);
+}
+
 .hover-target-width-wrap {
+  display: inline-flex;
+  align-items: center;
   flex: 0 0 auto;
 }
 
@@ -372,10 +381,8 @@
 }
 
 .hover-block-title-input {
-  width: 100%;
-  min-height: 28px;
-  padding: 4px 8px;
-  font-size: var(--fs-xs);
+  padding: 4px 10px;
+  font-size: var(--fs-sm);
 }
 
 .overview-modules-host.is-preview {
@@ -1058,8 +1065,10 @@
 .step-table-preview-host {
   position: relative;
   border: none;
-  border-radius: var(--radius-xs);
-  background: var(--modern-surface-subtle);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  background: var(--modern-surface-card);
+  box-shadow: var(--modern-card-shadow);
   overflow: hidden;
 }
 
@@ -1148,7 +1157,7 @@
 .is-modules-reorderable:not(.is-dragging-modules) > .is-reorderable-module:not(.telemetry-matrix):hover,
 .is-modules-clickable:not(.is-dragging-modules) > .is-clickable-module:hover,
 .is-clickable-module.is-canvas-menu-open {
-  box-shadow: 0 0 0 1px var(--accent-primary-border);
+  box-shadow: var(--modern-card-shadow), 0 0 0 1px var(--accent-primary-border);
 }
 
 .telemetry-matrix.is-metrics-reorderable.is-dragging-matrix {
@@ -1158,15 +1167,15 @@
 .telemetry-matrix.is-metrics-reorderable:not(.is-dragging-matrix):not(.is-resizing-metric) .matrix-cell:not([data-resize-edge]):hover,
 .telemetry-matrix.is-metrics-clickable:not(.is-dragging-matrix):not(.is-resizing-metric) .matrix-cell:not([data-resize-edge]):hover,
 .telemetry-matrix .matrix-cell.is-canvas-menu-open {
-  box-shadow: inset 0 0 0 1px var(--accent-primary-border);
-  background: color-mix(in srgb, var(--accent-primary) 10%, var(--modern-surface-subtle));
+  box-shadow: var(--modern-card-shadow), inset 0 0 0 1px var(--accent-primary-border);
+  background: color-mix(in srgb, var(--accent-primary) 8%, var(--modern-surface-card));
 }
 
 .step-table-preview-host.is-col-reorderable:not(.is-dragging-cols) .steps-data-table th.is-col-reorderable:hover,
 .step-table-preview-host.is-col-clickable:not(.is-dragging-cols) .steps-data-table th.is-col-clickable:hover,
 .step-table-preview-host .steps-data-table th.is-canvas-menu-open {
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--accent-primary) 12%, var(--modern-surface-subtle));
+  background: color-mix(in srgb, var(--accent-primary) 10%, var(--modern-surface-card));
 }
 
 .preview-capsule-bar.is-slot-reorderable .wm-cap-slot.is-drag-sibling,
@@ -1933,6 +1942,10 @@
   transition:
     background-color 150ms var(--ease-modern),
     box-shadow 150ms var(--ease-modern);
+}
+
+.settings-text-input::placeholder {
+  color: var(--text-muted);
 }
 
 .settings-text-input:focus {
@@ -3825,14 +3838,19 @@
 .mount-live-hover-card {
   width: min(100%, 420px);
   padding: var(--space-3);
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   border: none;
-  background: var(--modern-surface-card);
+  background: var(--modern-canvas-bg);
   box-shadow: var(--shadow-overlay);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   pointer-events: auto;
+}
+
+.mount-live-hover-card .wm-hover-widgets > .hover-composed-card:not(.is-bare-matrix) {
+  background: var(--panel-bg);
+  box-shadow: var(--panel-shadow);
 }
 
 .mount-live-hover-host.is-beside-menu .mount-live-hover-card {

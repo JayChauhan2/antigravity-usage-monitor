@@ -15,6 +15,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { createMockDom } from './mock-dom.mjs';
 import {
@@ -201,8 +204,8 @@ test('1. Composable hover block schema: 35 atoms, grouping, card_break cleanup, 
     'wide'
   );
 
-  // Width-tier capacity limits (narrow 2 cols, medium 3 cols, wide 4 cols) & non-destructive Bento overflow
-  assert.deepEqual(getHoverWidthCapacity('narrow'), { maxMetricCols: 6, maxStatCols: 2 });
+  // Width-tier capacity limits (narrow 3 stats / 6 metric cols, medium 3 stats / 9 metric cols, wide 4 stats / 12 metric cols) & non-destructive Bento overflow
+  assert.deepEqual(getHoverWidthCapacity('narrow'), { maxMetricCols: 6, maxStatCols: 3 });
   assert.deepEqual(getHoverWidthCapacity('medium'), { maxMetricCols: 9, maxStatCols: 3 });
   assert.deepEqual(getHoverWidthCapacity('wide'), { maxMetricCols: 12, maxStatCols: 4 });
   const narrowBento = packMetricBentoLayout({
@@ -478,7 +481,7 @@ test('3. HoverCanvasHost & HoverComposedCard: merge atomics, split on card_break
     assert.deepEqual(editHeroParts, [{ blockId: 'hero_tps', partKey: 'hero_add_sparkline' }]);
     editHeroHost.destroy();
 
-    // Width-tier capacity enforcement inside HoverCanvasHost (narrow=2, medium=3, wide=4)
+    // Width-tier capacity enforcement inside HoverCanvasHost (narrow=3 stats/6 metric cols, medium=3 stats/9 metric cols, wide=4 stats/12 metric cols)
     const capContainer = env.document.createElement('div');
     const capHost = createHoverCanvasHost({
       containerEl: capContainer,
@@ -488,7 +491,7 @@ test('3. HoverCanvasHost & HoverComposedCard: merge atomics, split on card_break
     });
     const capBlocks = normalizeHoverBlocks([
       { id: 'metrics', type: 'metrics' },
-      { id: 'st_cap', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps'] },
+      { id: 'st_cap', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps', 'stream_tps'] },
     ]);
     const capData = {
       ...scopedData,
@@ -502,21 +505,33 @@ test('3. HoverCanvasHost & HoverComposedCard: merge atomics, split on card_break
     };
     capHost.update({ blocks: capBlocks, data: capData, widthMode: 'narrow' });
     assert.equal(capContainer.querySelectorAll('.matrix-cell').length, 1, 'narrow caps 1-row wide metric to 1 tile');
-    assert.equal(capContainer.querySelector('.hover-stat-grid').getAttribute('data-cols'), '2', 'narrow caps stat_row grid to 2 columns');
-    assert.equal(capContainer.querySelectorAll('.hover-stat-cell').length, 2, 'narrow renders 2 stat cells with zero orphan second row');
-    assert.equal(capContainer.querySelector('.hover-stat-overflow-pill').textContent, '+1', 'edit preview shows +1 overflow pill');
-    assert.equal(capContainer.querySelector('.hover-stat-add-btn').hasAttribute('hidden'), true, 'narrow hides stat + once >= 2 items');
+    assert.equal(capContainer.querySelector('.hover-stat-grid').getAttribute('data-cols'), '3', 'narrow fits 3 stat columns');
+    assert.equal(capContainer.querySelectorAll('.hover-stat-cell').length, 3, 'narrow renders 3 stat cells cleanly');
+    assert.equal(capContainer.querySelector('.hover-stat-overflow-pill').textContent, '+1', 'edit preview shows +1 overflow pill for 4th stat');
+    assert.equal(capContainer.querySelector('.hover-stat-add-btn').hasAttribute('hidden'), true, 'narrow hides stat + once >= 3 items');
 
     capHost.update({ blocks: capBlocks, data: capData, widthMode: 'medium' });
     assert.equal(capContainer.querySelectorAll('.matrix-cell').length, 2, 'medium fits wide + sm (9 tracks)');
     assert.equal(capContainer.querySelector('.hover-stat-grid').getAttribute('data-cols'), '3', 'medium fits 3 stat columns');
-    assert.equal(capContainer.querySelectorAll('.hover-stat-cell').length, 3, 'medium restores all 3 stat cells non-destructively');
-    assert.equal(capContainer.querySelector('.hover-stat-overflow-pill').hasAttribute('hidden'), true);
+    assert.equal(capContainer.querySelectorAll('.hover-stat-cell').length, 3, 'medium keeps 3 spacious stat cells');
+    assert.equal(capContainer.querySelector('.hover-stat-overflow-pill').textContent, '+1');
     assert.equal(capContainer.querySelector('.hover-stat-add-btn').hasAttribute('hidden'), true, 'medium hides stat + at 3 items');
 
     capHost.update({ blocks: capBlocks, data: capData, widthMode: 'wide' });
     assert.equal(capContainer.querySelectorAll('.matrix-cell').length, 3, 'wide restores all 3 metric tiles (12 tracks)');
-    assert.equal(capContainer.querySelector('.hover-stat-add-btn').hasAttribute('hidden'), false, 'wide re-enables stat + for 4th column');
+    assert.equal(capContainer.querySelectorAll('.hover-stat-cell').length, 4, 'wide restores all 4 stat cells non-destructively');
+    assert.equal(capContainer.querySelector('.hover-stat-overflow-pill').hasAttribute('hidden'), true);
+
+    // When editable stat_row has room (< colCap), add slot renders as a full in-grid ghost module column
+    capHost.update({
+      blocks: normalizeHoverBlocks([{ id: 'st_room', type: 'stat_row', items: ['avg_tps', 'ttft'] }]),
+      data: capData,
+      widthMode: 'narrow',
+    });
+    const roomGrid = capContainer.querySelector('.hover-stat-grid');
+    const roomAddSlot = roomGrid?.querySelector('.hover-stat-add-btn');
+    assert.ok(roomAddSlot && !roomAddSlot.hasAttribute('hidden'), 'add ghost module sits inside .hover-stat-grid');
+    assert.equal(roomGrid.getAttribute('data-cols'), '3', '2 stats + 1 ghost module occupy 3 equal grid columns');
     capHost.destroy();
 
     // Clicking top merge button on Card 2 triggers onRemoveCardBreak('brk_mid')
@@ -884,7 +899,7 @@ test('6. v1.6.5 compatibility & polish: quota_current active pool filter, tokenU
     );
     qHost.destroy();
 
-    // Clicking +1 overflow pill in narrow mode opens dedicated stat_overflow menu with hidden items
+    // Clicking +1 overflow pill in narrow mode (4 items > 3 col cap) opens dedicated stat_overflow menu with hidden items
     const overflowEvents = [];
     const ovContainer = env.document.createElement('div');
     const ovHost = createHoverCanvasHost({
@@ -896,16 +911,17 @@ test('6. v1.6.5 compatibility & polish: quota_current active pool filter, tokenU
     });
     ovHost.update({
       blocks: normalizeHoverBlocks([
-        { id: 'st1', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps'] },
+        { id: 'st1', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps', 'stream_tps'] },
       ]),
       data: mockData,
       widthMode: 'narrow',
     });
+    assert.equal(ovContainer.querySelectorAll('.hover-stat-cell').length, 3, 'narrow mode fits 3 stat cells cleanly');
     const pill = ovContainer.querySelector('.hover-stat-overflow-pill');
     assert.ok(pill && !pill.hasAttribute('hidden'));
     pill.dispatchEvent({ type: 'click', stopPropagation() {} });
     assert.deepEqual(overflowEvents, [
-      { blockId: 'st1', partKey: 'stat_overflow', extra: { overflowItems: ['peak_tps'] } },
+      { blockId: 'st1', partKey: 'stat_overflow', extra: { overflowItems: ['stream_tps'] } },
     ]);
     ovHost.destroy();
   } finally {
@@ -1193,5 +1209,98 @@ test('7. Live stepsOmitted slim payload, activePool/weekly fallbacks, real consu
     ov?.dispose?.();
     ov?.[WINDOW_OVERLAY_METHODS.dispose]?.();
     ovEnv.cleanup();
+  }
+});
+
+test('8. Structure preview cards keep authentic top-level surface tokens (no .panel .panel gray inversion)', () => {
+  const env = setupDomEnv();
+  try {
+    setI18nLanguage('zh-CN');
+    uiStore.setState({
+      activeView: 'settings',
+      settingsSubTab: 'structure',
+      settingsStructureTab: 'hover',
+      monitorVisible: true,
+    });
+    const tab = SettingsStructureTab({});
+    tab.refs.renderSettings(normalizeFullSettings({}));
+
+    const { mountSection, hoverSection, overviewSection, consumptionSection, stepsSection } =
+      tab.refs;
+
+    assert.equal(mountSection.el.classList.contains('panel'), true, 'Mount section retains panel surface');
+    assert.equal(mountSection.el.classList.contains('is-canvas-pane'), false);
+
+    const hoverHeaderRow = hoverSection.el.querySelector('.collapsible-header-row');
+    assert.equal(
+      hoverHeaderRow.querySelector('.collapsible-title-text'),
+      null,
+      'Hover pane omits redundant section title'
+    );
+    assert.ok(
+      hoverHeaderRow.querySelector('.hover-target-width-wrap .segmented'),
+      'Width switch sits directly in the top header row left slot'
+    );
+    const hoverTargetToolbar = hoverSection.el.querySelector('.hover-target-toolbar');
+    assert.ok(hoverTargetToolbar.querySelector('.hover-target-select-wrap'));
+    assert.equal(
+      hoverTargetToolbar.querySelector('.hover-target-width-wrap'),
+      null,
+      'Target select bar owns the entire toolbar row'
+    );
+
+    for (const [label, sec] of [
+      ['hover', hoverSection],
+      ['overview', overviewSection],
+      ['consumption', consumptionSection],
+      ['steps', stepsSection],
+    ]) {
+      assert.equal(
+        sec.el.classList.contains('collapsible-section'),
+        true,
+        `${label} keeps collapsible-section contract`
+      );
+      assert.equal(
+        sec.el.classList.contains('is-canvas-pane'),
+        true,
+        `${label} mounts directly on canvas surface`
+      );
+      assert.equal(
+        sec.el.classList.contains('panel'),
+        false,
+        `${label} must not wrap real preview cards inside an outer .panel`
+      );
+      assert.ok(
+        sec.el.querySelector('.panel.structure-options-panel'),
+        `${label} groups bottom options in a clean top-level .panel`
+      );
+    }
+
+    const panelDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const stylesCss = fs.readFileSync(path.join(panelDir, 'styles.css'), 'utf8');
+    assert.doesNotMatch(
+      stylesCss,
+      /\.structure-preview-canvas\s+\.matrix-cell[\s\S]*?--modern-surface-subtle/,
+      'Preview .matrix-cell must not be downgraded to --modern-surface-subtle'
+    );
+    assert.match(
+      stylesCss,
+      /\.step-table-preview-host\s*\{[^}]*background:\s*var\(--modern-surface-card\);/,
+      'Step table preview host uses authentic card surface'
+    );
+    assert.match(
+      stylesCss,
+      /\.mount-live-hover-card\s*\{[^}]*background:\s*var\(--modern-canvas-bg\);/,
+      'Mount live hover preview popup matches live .wm-hover-tip canvas background'
+    );
+    assert.match(
+      stylesCss,
+      /\.mount-live-hover-card\s+\.wm-hover-widgets\s*>\s*\.hover-composed-card:not\(\.is-bare-matrix\)\s*\{[^}]*background:\s*var\(--panel-bg\);/,
+      'Mount live hover cards restore top-level --panel-bg surface'
+    );
+
+    tab.destroy();
+  } finally {
+    env.cleanup();
   }
 });

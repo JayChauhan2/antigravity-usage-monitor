@@ -500,6 +500,7 @@ export function OverviewSettingsSection({
 
   const overviewSection = CollapsibleSection({
     collapsible: false,
+    surface: 'canvas',
     icon: 'pulse',
     title: t('settings.str.overviewSection'),
     badgeText: t('settings.str.overviewBadge', {
@@ -547,29 +548,30 @@ export function OverviewSettingsSection({
     },
     children: [
       overviewPreviewCanvas,
-      h('div', { className: 'settings-divider' }),
-      h('div', { className: 'form-row' }, [
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          overviewMetricRowsLabelEl,
-          overviewMetricRowsSwitch.el,
+      h('section', { className: 'panel structure-options-panel' }, [
+        h('div', { className: 'form-row' }, [
+          h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+            overviewMetricRowsLabelEl,
+            overviewMetricRowsSwitch.el,
+          ]),
+          h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+            overviewMetricTextModeLabelEl,
+            overviewMetricTextModeSwitch.el,
+          ]),
+          h('div', { className: 'settings-inline-row' }, [
+            quotaDisplayModeLabelEl,
+            quotaDisplayModeToggle.el,
+          ]),
+          h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+            quotaResetTimeFormatLabelEl,
+            quotaResetTimeFormatToggle.el,
+          ]),
+          h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+            quotaPaceMarkerLabelEl,
+            quotaPaceMarkerToggle.el,
+          ]),
+          overviewMetricsHintEl,
         ]),
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          overviewMetricTextModeLabelEl,
-          overviewMetricTextModeSwitch.el,
-        ]),
-        h('div', { className: 'settings-inline-row' }, [
-          quotaDisplayModeLabelEl,
-          quotaDisplayModeToggle.el,
-        ]),
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          quotaResetTimeFormatLabelEl,
-          quotaResetTimeFormatToggle.el,
-        ]),
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          quotaPaceMarkerLabelEl,
-          quotaPaceMarkerToggle.el,
-        ]),
-        overviewMetricsHintEl,
       ]),
     ],
   });

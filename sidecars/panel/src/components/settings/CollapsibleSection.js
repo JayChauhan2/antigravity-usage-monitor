@@ -24,34 +24,41 @@ export const CollapsibleSection = defineComponent({
           className: 'collapsible-chevron',
         })
       : null;
-    const sectionIcon = props.icon ? createSvgIcon(props.icon, { size: 13 }) : null;
-    const titleTextEl = h('span', {
-      className: 'collapsible-title-text',
-      text: props.title || '',
-    });
+    const hasCustomHeaderLeft = !isCollapsible && Boolean(props.headerLeft);
+    const sectionIcon = !hasCustomHeaderLeft && props.icon ? createSvgIcon(props.icon, { size: 13 }) : null;
+    const titleTextEl = hasCustomHeaderLeft
+      ? null
+      : h('span', {
+          className: 'collapsible-title-text',
+          text: props.title || '',
+        });
 
     const triggerChildren = [];
-    if (chevronIcon) triggerChildren.push(chevronIcon);
-    if (sectionIcon) triggerChildren.push(sectionIcon);
-    triggerChildren.push(titleTextEl);
+    if (!hasCustomHeaderLeft) {
+      if (chevronIcon) triggerChildren.push(chevronIcon);
+      if (sectionIcon) triggerChildren.push(sectionIcon);
+      if (titleTextEl) triggerChildren.push(titleTextEl);
+    }
 
-    const triggerBtn = isCollapsible
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'collapsible-trigger',
-            'aria-expanded': expanded ? 'true' : 'false',
-            onClick: () => {
-              setExpanded(!expanded);
-              if (typeof props.onToggle === 'function') {
-                props.onToggle(expanded);
-              }
+    const triggerBtn = hasCustomHeaderLeft
+      ? h('div', { className: 'collapsible-header-left-slot' }, [props.headerLeft])
+      : isCollapsible
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'collapsible-trigger',
+              'aria-expanded': expanded ? 'true' : 'false',
+              onClick: () => {
+                setExpanded(!expanded);
+                if (typeof props.onToggle === 'function') {
+                  props.onToggle(expanded);
+                }
+              },
             },
-          },
-          triggerChildren
-        )
-      : h('div', { className: 'collapsible-title-static' }, triggerChildren);
+            triggerChildren
+          )
+        : h('div', { className: 'collapsible-title-static' }, triggerChildren);
 
     const statusTextEl = h('span', { className: 'collapsible-status', text: '' });
     const badgeEl = h('span', {
@@ -85,10 +92,15 @@ export const CollapsibleSection = defineComponent({
       Array.isArray(props.children) ? props.children : []
     );
 
-    const sectionEl = Panel({
-      className: `collapsible-section${expanded ? ' is-expanded' : ''}${isCollapsible ? '' : ' is-static-pane'}`,
-      header: headerRow, content: [bodyEl],
-    }).el;
+    const isCanvasSurface = props.surface === 'canvas';
+    const sectionClassName = `collapsible-section${expanded ? ' is-expanded' : ''}${isCollapsible ? '' : ' is-static-pane'}${isCanvasSurface ? ' is-canvas-pane' : ''}`;
+    const sectionEl = isCanvasSurface
+      ? h('section', { className: sectionClassName }, [headerRow, bodyEl])
+      : Panel({
+          className: sectionClassName,
+          header: headerRow,
+          content: [bodyEl],
+        }).el;
 
     function setExpanded(next) {
       if (!isCollapsible) return;
@@ -99,7 +111,9 @@ export const CollapsibleSection = defineComponent({
     }
 
     function setTitle(text) {
-      patchText(titleTextEl, text || '');
+      if (titleTextEl) {
+        patchText(titleTextEl, text || '');
+      }
     }
 
     function setBadge(text) {

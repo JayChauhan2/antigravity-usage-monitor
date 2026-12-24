@@ -681,9 +681,11 @@ export function HoverSettingsSection({
     },
   });
 
+  const hoverWidthWrapEl = h('div', { className: 'hover-target-width-wrap' }, [
+    hoverWidthSwitch.el,
+  ]);
   const hoverTargetToolbarEl = h('div', { className: 'hover-target-toolbar' }, [
     h('div', { className: 'hover-target-select-wrap' }, [hoverTargetSelect.el]),
-    h('div', { className: 'hover-target-width-wrap' }, [hoverWidthSwitch.el]),
   ]);
 
   const hoverPreviewCanvas = h('div', { className: 'structure-preview-canvas is-hover-preview-stage' }, [
@@ -837,18 +839,20 @@ export function HoverSettingsSection({
     hoverSyncOverviewLabelEl,
     hoverSyncOverviewToggle.el,
   ]);
-  const hoverBottomDividerEl = h('div', { className: 'settings-divider' });
   const hoverBottomFormEl = h('div', { className: 'form-row' }, [
     hoverMetricRowsRowEl,
     hoverMetricTextModeRowEl,
     hoverSyncOverviewRowEl,
     hoverMetricsInactiveHintEl,
   ]);
+  const hoverBottomCardEl = h('section', { className: 'panel structure-options-panel' }, [
+    hoverBottomFormEl,
+  ]);
 
   const hoverSection = CollapsibleSection({
     collapsible: false,
-    icon: 'layers',
-    title: t('settings.str.hoverSection'),
+    surface: 'canvas',
+    headerLeft: hoverWidthWrapEl,
     badgeText: t('settings.str.hoverBadgeCount', { count: draftHoverModules.length }),
     resetLabel: t('settings.str.hoverResetTargetBtn'),
     onReset: () => {
@@ -902,8 +906,7 @@ export function HoverSettingsSection({
     children: [
       hoverTargetToolbarEl,
       hoverPreviewCanvas,
-      hoverBottomDividerEl,
-      hoverBottomFormEl,
+      hoverBottomCardEl,
     ],
   });
 
@@ -999,8 +1002,7 @@ export function HoverSettingsSection({
     patchAttr(hoverMetricsInactiveHintEl, 'hidden', !isPanorama || metricsEnabled);
     patchText(hoverMetricsInactiveHintEl, t('settings.str.hoverMetricsInactiveHint'));
     const hasBottomControls = isPanorama || metricsEnabled;
-    patchAttr(hoverBottomDividerEl, 'hidden', !hasBottomControls);
-    patchAttr(hoverBottomFormEl, 'hidden', !hasBottomControls);
+    patchAttr(hoverBottomCardEl, 'hidden', !hasBottomControls);
 
     syncHoverOverflowStrip();
     hoverModuleAddSlot.setState({
@@ -1080,7 +1082,6 @@ export function HoverSettingsSection({
   }
 
   function refreshLabels() {
-    hoverSection.refs.setTitle(t('settings.str.hoverSection'));
     hoverSection.refs.setResetLabel(t('settings.str.hoverResetTargetBtn'));
     patchText(hoverMetricRowsLabelEl, t('settings.str.metricHeightLabel'));
     patchText(hoverMetricTextModeLabelEl, t('settings.str.metricTextModeLabel'));

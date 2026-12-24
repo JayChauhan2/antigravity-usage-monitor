@@ -3795,7 +3795,7 @@ export function resolveEffectiveSlotHoverLayout(slotKey, settings = {}) {
 
 export function getHoverWidthCapacity(effectiveWidthMode = 'wide') {
   if (effectiveWidthMode === 'narrow') {
-    return { maxMetricCols: 6, maxStatCols: 2 };
+    return { maxMetricCols: 6, maxStatCols: 3 };
   }
   if (effectiveWidthMode === 'medium') {
     return { maxMetricCols: 9, maxStatCols: 3 };

@@ -345,6 +345,7 @@ export function StepColumnsSection({
 
   const stepsSection = CollapsibleSection({
     collapsible: false,
+    surface: 'canvas',
     icon: 'table',
     title: t('settings.str.stepsSection'),
     badgeText: t('settings.str.stepsBadge', { count: draftStepColumns.length }),
@@ -379,29 +380,30 @@ export function StepColumnsSection({
     },
     children: [
       stepsPreviewCanvas,
-      h('div', { className: 'settings-divider' }),
-      h('div', { className: 'settings-inline-row' }, [
-        stepTurnRailLabelEl,
-        stepTurnRailToggle.el,
-      ]),
-      h('div', { className: 'settings-inline-row' }, [
-        stepAgentBadgeLabelEl,
-        stepAgentBadgeToggle.el,
-      ]),
-      h('div', { className: 'settings-inline-row' }, [
-        stepFilterToolbarLabelEl,
-        stepFilterToolbarToggle.el,
-      ]),
-      h('div', { className: 'settings-inline-row' }, [
-        stepSafetyReviewLabelEl,
-        stepSafetyReviewToggle.el,
-      ]),
-      stepSafetyReviewHintEl,
-      h('div', { className: 'settings-divider' }),
-      h('div', { className: 'form-row' }, [
-        stepTokenComboLabelEl,
-        stepTokenComboInput,
-        stepTokenComboHintEl,
+      h('section', { className: 'panel structure-options-panel' }, [
+        h('div', { className: 'settings-inline-row' }, [
+          stepTurnRailLabelEl,
+          stepTurnRailToggle.el,
+        ]),
+        h('div', { className: 'settings-inline-row' }, [
+          stepAgentBadgeLabelEl,
+          stepAgentBadgeToggle.el,
+        ]),
+        h('div', { className: 'settings-inline-row' }, [
+          stepFilterToolbarLabelEl,
+          stepFilterToolbarToggle.el,
+        ]),
+        h('div', { className: 'settings-inline-row' }, [
+          stepSafetyReviewLabelEl,
+          stepSafetyReviewToggle.el,
+        ]),
+        stepSafetyReviewHintEl,
+        h('div', { className: 'settings-divider' }),
+        h('div', { className: 'form-row' }, [
+          stepTokenComboLabelEl,
+          stepTokenComboInput,
+          stepTokenComboHintEl,
+        ]),
       ]),
     ],
   });

@@ -320,8 +320,10 @@ export function createHoverBlockEditor({
 
     const titleInput = h('input', {
       type: 'text',
-      className: 'input hover-block-title-input',
+      className: 'settings-text-input hover-block-title-input',
       maxlength: '32',
+      spellcheck: 'false',
+      autocomplete: 'off',
       value: block.title || '',
       placeholder: block.titleKey ? t(block.titleKey) : t('hoverBlock.titlePlaceholder'),
       onInput: (e) => {
