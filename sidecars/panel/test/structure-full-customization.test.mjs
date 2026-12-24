@@ -647,6 +647,58 @@ test('5. SettingsGeneralTab layout preset dropdown (apply/save/delete), Structur
     );
     assert.equal(costCell.refs.valEl.textContent, '0.850', 'Compact cost strips $');
     assert.equal(costCell.refs.valEl.getAttribute('class'), 'step-cost-value', 'Per-column color=false removes tone class');
+
+    // Step table typography & color consistency across time, speed, ttft, duration, and cost cells
+    const timeCell = STEP_COLUMN_REGISTRY.time.createCell();
+    assert.equal(timeCell.td.getAttribute('class') || '', '', 'Time column td must not hardcode text-muted');
+    STEP_COLUMN_REGISTRY.time.updateCell(timeCell.refs, { createdAtMs: 1795600000000 }, {});
+    assert.equal(timeCell.refs.valEl.getAttribute('class'), null, 'Valid timestamp uses primary color');
+    STEP_COLUMN_REGISTRY.time.updateCell(timeCell.refs, { createdAtMs: 0 }, {});
+    assert.equal(timeCell.refs.valEl.textContent, '—');
+    assert.equal(timeCell.refs.valEl.getAttribute('class'), 'tone-muted', 'Missing timestamp mutes dash placeholder');
+
+    assert.equal(tpsCell.refs.speedMain.tagName.toLowerCase(), 'span', 'tps uses span so monochrome weight & reverted/first-col rules match siblings');
+    const streamTpsCell = STEP_COLUMN_REGISTRY.stream_tps.createCell();
+    assert.equal(streamTpsCell.refs.speedMain.tagName.toLowerCase(), 'span', 'stream_tps uses span like other step columns');
+
+    const ttftCell = STEP_COLUMN_REGISTRY.ttft.createCell();
+    STEP_COLUMN_REGISTRY.ttft.updateCell(ttftCell.refs, { ttftSec: null }, {});
+    assert.equal(ttftCell.refs.valEl.textContent, '—');
+    assert.equal(ttftCell.refs.valEl.getAttribute('class'), 'step-cell-metric tone-muted', 'Missing ttft mutes dash placeholder');
+    STEP_COLUMN_REGISTRY.ttft.updateCell(ttftCell.refs, { ttftSec: 1.2 }, {});
+    assert.equal(ttftCell.refs.valEl.getAttribute('class'), 'step-cell-metric', 'Normal ttft keeps base uncolored metric class');
+
+    const durCell = STEP_COLUMN_REGISTRY.duration.createCell();
+    STEP_COLUMN_REGISTRY.duration.updateCell(durCell.refs, { totalDurationSec: null }, {});
+    assert.equal(durCell.refs.valEl.getAttribute('class'), 'tone-muted', 'Missing duration mutes dash placeholder');
+    STEP_COLUMN_REGISTRY.duration.updateCell(durCell.refs, { totalDurationSec: 2.5 }, {});
+    assert.equal(durCell.refs.valEl.getAttribute('class'), null, 'Valid duration clears tone-muted');
+
+    STEP_COLUMN_REGISTRY.cost.updateCell(costCell.refs, { costUsd: null }, {});
+    assert.equal(costCell.refs.valEl.textContent, '—');
+    assert.equal(costCell.refs.valEl.getAttribute('class'), 'step-cost-value tone-muted', 'Unpriced cost mutes dash placeholder');
+
+    const tablesCss = readFileSync(new URL('../src/styles/views-tables.css', import.meta.url), 'utf8');
+    assert.match(
+      tablesCss,
+      /\.steps-data-table \.step-cell-metric\s*\{[^}]*font-size:\s*var\(--fs-base-sm\);[^}]*font-weight:\s*400;/,
+      'Base step metric cell uses --fs-base-sm token and keeps regular weight'
+    );
+    assert.match(
+      tablesCss,
+      /\.steps-data-table \.cell-value\.step-cell-metric,\s*\.steps-data-table \.step-cost-value\s*\{[^}]*font-size:\s*var\(--fs-base-sm\);[^}]*font-weight:\s*600;/,
+      'Emphasized key metric columns (speed, cache, cost) stay uniformly semibold 600 regardless of stage color'
+    );
+    assert.match(
+      tablesCss,
+      /\.step-turn-body \.data-table td,\s*\.step-turn-body \.steps-data-table \.step-cell-metric,\s*\.step-turn-body \.steps-data-table \.step-cost-value\s*\{\s*font-size:\s*var\(--fs-xs\);/,
+      'Nested turn step table scales all metric and cost cells uniformly via --fs-xs'
+    );
+    assert.match(
+      tablesCss,
+      /\.steps-data-table \.cell-value\.step-cell-metric\.tone-muted,[\s\S]*?\.steps-data-table \.tone-muted\s*\{[^}]*color:\s*var\(--text-muted\);[^}]*font-weight:\s*400;/,
+      'Unavailable dash placeholders stay uniformly muted at weight 400 across all columns'
+    );
   } finally {
     genTab.destroy();
     tab.destroy();

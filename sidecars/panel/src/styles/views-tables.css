@@ -184,7 +184,8 @@
   height: 0;
 }
 
-.data-table tbody tr.step-vsizer.has-bold-first td:first-child {
+.data-table tbody tr.step-vsizer.has-bold-first td:first-child,
+.data-table tbody tr.step-vsizer.has-bold-first td:first-child > :not(.agent-badge):not(.turn-rail) {
   font-weight: 600;
 }
 
@@ -433,7 +434,7 @@
   box-shadow: inset 2px 0 0 var(--accent-primary);
 }
 
-.data-table tbody tr.is-compaction td:first-child > span:not(.agent-badge):not(.turn-rail) {
+.data-table tbody tr.is-compaction td:first-child > :not(.agent-badge):not(.turn-rail) {
   color: var(--accent-primary);
   font-weight: 600;
 }
@@ -453,7 +454,7 @@
   box-shadow: inset 2px 0 0 var(--metric-warn);
 }
 
-.data-table tbody tr.is-anomaly-warn td:first-child > span:not(.agent-badge):not(.turn-rail) {
+.data-table tbody tr.is-anomaly-warn td:first-child > :not(.agent-badge):not(.turn-rail) {
   color: var(--metric-warn);
   font-weight: 600;
 }
@@ -473,7 +474,7 @@
   box-shadow: inset 2px 0 0 var(--metric-danger);
 }
 
-.data-table tbody tr.is-anomaly-danger td:first-child > span:not(.agent-badge):not(.turn-rail) {
+.data-table tbody tr.is-anomaly-danger td:first-child > :not(.agent-badge):not(.turn-rail) {
   color: var(--metric-danger);
   font-weight: 600;
 }
@@ -1448,6 +1449,13 @@
 
 .steps-data-table .step-cell-metric {
   font-size: var(--fs-base-sm);
+  font-weight: 400;
+}
+
+.steps-data-table .cell-value.step-cell-metric,
+.steps-data-table .step-cost-value {
+  font-size: var(--fs-base-sm);
+  font-weight: 600;
 }
 
 .steps-data-table .step-cell-metric.tone-good,
@@ -1490,8 +1498,12 @@
   color: var(--stage-color);
 }
 
-.step-cost-value {
-  font-weight: 600;
+.steps-data-table .cell-value.step-cell-metric.tone-muted,
+.steps-data-table .step-cell-metric.tone-muted,
+.steps-data-table .step-cost-value.tone-muted,
+.steps-data-table .tone-muted {
+  color: var(--text-muted);
+  font-weight: 400;
 }
 
 /* --- 5. 调用明细「按提问轮次折叠复盘」(Single-Line Calm Turn Data Table) --- */
@@ -1773,6 +1785,8 @@
   color: var(--text-muted);
 }
 
-.step-turn-body .data-table td {
+.step-turn-body .data-table td,
+.step-turn-body .steps-data-table .step-cell-metric,
+.step-turn-body .steps-data-table .step-cost-value {
   font-size: var(--fs-xs);
 }
