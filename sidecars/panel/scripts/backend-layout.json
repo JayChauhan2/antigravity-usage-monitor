@@ -37,11 +37,11 @@
       "wave": 1,
       "loader": "vm"
     },
-    "backend/proxy/host-profile.mjs": {
-      "wave": 1,
-      "loader": "vm"
-    },
     "backend/metrics/activity.mjs": {
+      "wave": 1,
+      "loader": "native"
+    },
+    "backend/metrics/cache-attribution.mjs": {
       "wave": 1,
       "loader": "native"
     },
@@ -86,6 +86,10 @@
       "loader": "vm"
     },
     "backend/storage/ledger/read.mjs": {
+      "wave": 2,
+      "loader": "vm"
+    },
+    "backend/storage/ledger/search.mjs": {
       "wave": 2,
       "loader": "vm"
     },
@@ -205,6 +209,10 @@
       "wave": 4,
       "loader": "native"
     },
+    "backend/host/bundle-fingerprint.mjs": {
+      "wave": 4,
+      "loader": "vm"
+    },
     "backend/host/devtools-port-probe.mjs": {
       "wave": 4,
       "loader": "vm"
@@ -261,6 +269,10 @@
       "wave": 5,
       "loader": "vm"
     },
+    "backend/bridge/cloudcode-rewrites.mjs": {
+      "wave": 6,
+      "loader": "vm"
+    },
     "backend/bridge/cloudcode-proxy.mjs": {
       "wave": 6,
       "loader": "vm"
@@ -270,6 +282,14 @@
       "loader": "vm"
     },
     "backend/bridge/controller.mjs": {
+      "wave": 6,
+      "loader": "vm"
+    },
+    "backend/bridge/hot-update-diff.mjs": {
+      "wave": 6,
+      "loader": "vm"
+    },
+    "backend/bridge/hot-update-radar.mjs": {
       "wave": 6,
       "loader": "vm"
     },
@@ -489,6 +509,10 @@
       "wave": 11,
       "loader": "vm"
     },
+    "backend/telemetry/prefix.mjs": {
+      "wave": 11,
+      "loader": "vm"
+    },
     "backend/telemetry/steps.mjs": {
       "wave": 11,
       "loader": "vm"
@@ -506,6 +530,10 @@
       "loader": "vm"
     },
     "backend/api/accounts.mjs": {
+      "wave": 12,
+      "loader": "vm"
+    },
+    "backend/api/developer-radar.mjs": {
       "wave": 12,
       "loader": "vm"
     },
@@ -530,6 +558,10 @@
       "loader": "vm"
     },
     "backend/api/settings.mjs": {
+      "wave": 12,
+      "loader": "vm"
+    },
+    "backend/api/display-lists.mjs": {
       "wave": 12,
       "loader": "vm"
     },
@@ -638,7 +670,6 @@
     "launcher": [
       "core",
       "settings",
-      "proxy",
       "host",
       "shared"
     ],
@@ -810,11 +841,11 @@
     "backend/core/http-helpers.mjs",
     "backend/proxy/system-proxy.mjs",
     "backend/proxy/tunnel.mjs",
-    "backend/proxy/host-profile.mjs",
     "backend/storage/sqlite/client.mjs",
     "backend/storage/ledger/codec.mjs",
     "backend/storage/cache/json-files.mjs",
     "backend/storage/ledger/read.mjs",
+    "backend/storage/ledger/search.mjs",
     "backend/storage/ledger/store.mjs",
     "backend/storage/cache/store.mjs",
     "backend/storage/cache/local-store.mjs",
@@ -827,6 +858,7 @@
     "backend/settings/store.mjs",
     "backend/host/devtools-port-probe.mjs",
     "backend/host/theme-store.mjs",
+    "backend/host/bundle-fingerprint.mjs",
     "backend/quota/pools.mjs",
     "backend/upstream/discovery.mjs",
     "backend/upstream/endpoints.mjs",
@@ -853,6 +885,7 @@
     "backend/launcher/ide-argv.mjs",
     "backend/cli/install.mjs",
     "backend/cli/usage-hook-config.mjs",
+    "backend/bridge/cloudcode-rewrites.mjs",
     "backend/bridge/cloudcode-proxy.mjs",
     "backend/bridge/page-scripts.mjs",
     "backend/bridge/transports.mjs",
@@ -862,6 +895,8 @@
     "backend/bridge/overlay-sync.mjs",
     "backend/bridge/window-sync.mjs",
     "backend/bridge/controller.mjs",
+    "backend/bridge/hot-update-diff.mjs",
+    "backend/bridge/hot-update-radar.mjs",
     "backend/safety/log-format.mjs",
     "backend/safety/log-reader.mjs",
     "backend/safety/scanner.mjs",
@@ -888,6 +923,7 @@
     "backend/accounts/login.mjs",
     "backend/accounts/vault-store.mjs",
     "backend/accounts/actions.mjs",
+    "backend/telemetry/prefix.mjs",
     "backend/telemetry/steps.mjs",
     "backend/telemetry/agents.mjs",
     "backend/telemetry/views.mjs",
@@ -895,10 +931,12 @@
     "backend/telemetry/service.mjs",
     "backend/updater/staged-apply.mjs",
     "backend/updater/plugin-updater.mjs",
+    "backend/api/display-lists.mjs",
     "backend/api/telemetry.mjs",
     "backend/api/accounts.mjs",
     "backend/api/settings.mjs",
     "backend/api/network-proxy.mjs",
+    "backend/api/developer-radar.mjs",
     "backend/api/sessions.mjs",
     "backend/api/router.mjs",
     "main.mjs",
@@ -915,6 +953,7 @@
     "backend/api/local-files.mjs",
     "backend/host/vscode-support.mjs",
     "backend/metrics/activity.mjs",
+    "backend/metrics/cache-attribution.mjs",
     "backend/metrics/context.mjs",
     "backend/metrics/measurement.mjs",
     "backend/metrics/model-evidence.mjs",
@@ -1030,6 +1069,14 @@
     {
       "file": "backend/host/devtools-port-probe.mjs",
       "specifier": "node:http"
+    },
+    {
+      "file": "backend/host/devtools-port-probe.mjs",
+      "specifier": "node:child_process"
+    },
+    {
+      "file": "backend/host/bundle-fingerprint.mjs",
+      "specifier": "node:fs"
     },
     {
       "file": "backend/host-i18n/http-fetch.mjs",

@@ -11,10 +11,13 @@ import {
   normalizeAutoConfigureLaunch,
   normalizeCapsuleClickAction,
   normalizeCapsuleHoverMode,
+  normalizeConsumptionDefaultRange,
   normalizeContextAgentMode,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeExperimentalQuotaReservation,
   normalizeHoverInteractive,
+  buildModelDisplaySettingsSig,
   normalizeHoverMetricRows,
   normalizeHoverMetricStyle,
   normalizeHoverMetricTextMode,
@@ -30,6 +33,7 @@ import {
   normalizeQuotaDisplayMode,
   normalizeQuotaPaceMarker,
   normalizeQuotaResetTimeFormat,
+  normalizeTokenUnitMode,
   normalizeTopbarMultiSessionMode,
   normalizeVsCodeMountMode,
   normalizeWindowMountMode,
@@ -42,6 +46,14 @@ export function isEquivalentTelemetry(prev, next) {
   if (!prev || !next) return false;
   if (prev === next) return true;
   if (Boolean(prev.stepsOmitted) !== Boolean(next.stepsOmitted)) return false;
+  if (
+    prev.stepRevision &&
+    next.stepRevision &&
+    prev.stepRevision !== next.stepRevision &&
+    prev.activeConversation?.cascadeId === next.activeConversation?.cascadeId
+  ) {
+    return false;
+  }
 
   const sameDetailList = (a, b) => {
     if (a === b) return true;
@@ -86,6 +98,34 @@ export function isEquivalentTelemetry(prev, next) {
     }
     return true;
   };
+  const sameCacheMissSummary = (a, b) => {
+    if (a === b) return true;
+    const ac = Number(a?.totalCount || 0);
+    const bc = Number(b?.totalCount || 0);
+    if (ac === 0 && bc === 0) return true;
+    if (
+      ac !== bc ||
+      Number(a?.totalPenaltyUsd || 0) !== Number(b?.totalPenaltyUsd || 0) ||
+      Number(a?.totalMissedTokens || 0) !== Number(b?.totalMissedTokens || 0)
+    ) {
+      return false;
+    }
+    const ar = Array.isArray(a?.byReason) ? a.byReason : [];
+    const br = Array.isArray(b?.byReason) ? b.byReason : [];
+    if (ar.length !== br.length) return false;
+    for (let i = 0; i < ar.length; i += 1) {
+      if (
+        ar[i]?.kind !== br[i]?.kind ||
+        Number(ar[i]?.count || 0) !== Number(br[i]?.count || 0) ||
+        Number(ar[i]?.penaltyUsd || 0) !== Number(br[i]?.penaltyUsd || 0) ||
+        Number(ar[i]?.missedTokens || 0) !== Number(br[i]?.missedTokens || 0) ||
+        Number(ar[i]?.sharePct || 0) !== Number(br[i]?.sharePct || 0)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
   // 1. 比对系统设置项（外观语言/主题/字号、模型显示策略、更新策略、挂载与结构布局配置）
   const pAct = prev.activeConversation;
   const nAct = next.activeConversation;
@@ -96,6 +136,12 @@ export function isEquivalentTelemetry(prev, next) {
   if (
     normalizeDisplayCurrency(pSet?.displayCurrency) !==
     normalizeDisplayCurrency(nSet?.displayCurrency)
+  ) {
+    return false;
+  }
+  if (
+    normalizeTokenUnitMode(pSet?.tokenUnitMode) !==
+    normalizeTokenUnitMode(nSet?.tokenUnitMode)
   ) {
     return false;
   }
@@ -112,11 +158,35 @@ export function isEquivalentTelemetry(prev, next) {
   }
   if (
     Boolean(pSet?.developerModeEnabled) !== Boolean(nSet?.developerModeEnabled) ||
-    Boolean(pSet?.riskyFeaturesEnabled) !== Boolean(nSet?.riskyFeaturesEnabled)
+    Boolean(pSet?.riskyFeaturesEnabled) !== Boolean(nSet?.riskyFeaturesEnabled) ||
+    Boolean(pSet?.riskyAccountEnabled) !== Boolean(nSet?.riskyAccountEnabled) ||
+    Boolean(pSet?.riskyContextWindowEnabled) !== Boolean(nSet?.riskyContextWindowEnabled) ||
+    Boolean(pSet?.riskyAutoCompactEnabled) !== Boolean(nSet?.riskyAutoCompactEnabled)
   ) {
     return false;
   }
-  if (Boolean(pSet?.contextWindowRiskAccepted) !== Boolean(nSet?.contextWindowRiskAccepted)) {
+  if (
+    Boolean(pSet?.contextWindowRiskAccepted) !== Boolean(nSet?.contextWindowRiskAccepted) ||
+    Boolean(pSet?.developerExperimentRiskAccepted) !==
+      Boolean(nSet?.developerExperimentRiskAccepted) ||
+    Boolean(pSet?.promptCacheAlertEnabled) !== Boolean(nSet?.promptCacheAlertEnabled) ||
+    Number(pSet?.promptCacheMinContextPct ?? 50) !== Number(nSet?.promptCacheMinContextPct ?? 50) ||
+    Number(pSet?.promptCacheWarnBeforeSec ?? 60) !== Number(nSet?.promptCacheWarnBeforeSec ?? 60) ||
+    (pSet?.promptCacheOverlayAlert !== false) !== (nSet?.promptCacheOverlayAlert !== false) ||
+    (pSet?.promptCacheOverlayGlow !== false) !== (nSet?.promptCacheOverlayGlow !== false) ||
+    Boolean(pSet?.promptCacheDesktopNotify) !== Boolean(nSet?.promptCacheDesktopNotify) ||
+    Boolean(pSet?.promptCacheAutoCompactRiskAccepted) !==
+      Boolean(nSet?.promptCacheAutoCompactRiskAccepted) ||
+    Boolean(pSet?.promptCacheAutoCompactEnabled) !== Boolean(nSet?.promptCacheAutoCompactEnabled) ||
+    Number(pSet?.promptCacheAutoCompactMinContextPct ?? 60) !==
+      Number(nSet?.promptCacheAutoCompactMinContextPct ?? 60) ||
+    Number(pSet?.promptCacheAutoCompactBeforeSec ?? 30) !==
+      Number(nSet?.promptCacheAutoCompactBeforeSec ?? 30) ||
+    Boolean(pSet?.developerProxyObserveEnabled) !==
+      Boolean(nSet?.developerProxyObserveEnabled) ||
+    Boolean(pSet?.developerProxyBlockTelemetry) !==
+      Boolean(nSet?.developerProxyBlockTelemetry)
+  ) {
     return false;
   }
   if (
@@ -128,8 +198,23 @@ export function isEquivalentTelemetry(prev, next) {
   if (
     (prev.cloudCodeProxy?.state || 'disabled') !== (next.cloudCodeProxy?.state || 'disabled') ||
     Number(prev.cloudCodeProxy?.ruleCount || 0) !== Number(next.cloudCodeProxy?.ruleCount || 0) ||
+    Number(prev.cloudCodeProxy?.overrideCount || 0) !==
+      Number(next.cloudCodeProxy?.overrideCount || 0) ||
     String(prev.cloudCodeProxy?.error || '') !== String(next.cloudCodeProxy?.error || '') ||
     Number(prev.cloudCodeProxy?.syncedAtMs || 0) !== Number(next.cloudCodeProxy?.syncedAtMs || 0)
+  ) {
+    return false;
+  }
+  if (
+    Boolean(prev.developerRadar?.enabled) !== Boolean(next.developerRadar?.enabled) ||
+    Number(prev.developerRadar?.unreadCount || 0) !==
+      Number(next.developerRadar?.unreadCount || 0) ||
+    Number(prev.developerRadar?.lastCheckedAtMs || 0) !==
+      Number(next.developerRadar?.lastCheckedAtMs || 0) ||
+    Number(prev.developerRadar?.lastChangeAtMs || 0) !==
+      Number(next.developerRadar?.lastChangeAtMs || 0) ||
+    Number(prev.developerRadar?.overrideCount || 0) !==
+      Number(next.developerRadar?.overrideCount || 0)
   ) {
     return false;
   }
@@ -137,33 +222,28 @@ export function isEquivalentTelemetry(prev, next) {
     String(pSet?.networkProxyMode || 'off') !== String(nSet?.networkProxyMode || 'off') ||
     String(pSet?.networkProxyUrl || '') !== String(nSet?.networkProxyUrl || '') ||
     String(pSet?.networkProxyBypass || '') !== String(nSet?.networkProxyBypass || '') ||
-    Boolean(pSet?.networkProxyForceHttp1) !== Boolean(nSet?.networkProxyForceHttp1) ||
-    String(prev.networkProxy?.state || 'disabled') !== String(next.networkProxy?.state || 'disabled') ||
+    String(prev.networkProxy?.state || 'direct') !== String(next.networkProxy?.state || 'direct') ||
     String(prev.networkProxy?.configuredUrl || '') !== String(next.networkProxy?.configuredUrl || '') ||
-    String(prev.networkProxy?.activeUrl || '') !== String(next.networkProxy?.activeUrl || '') ||
-    Boolean(prev.networkProxy?.activeForceHttp1) !== Boolean(next.networkProxy?.activeForceHttp1) ||
-    Boolean(prev.networkProxy?.canRelaunch) !== Boolean(next.networkProxy?.canRelaunch) ||
     String(prev.networkProxy?.systemProxyDetected || '') !==
       String(next.networkProxy?.systemProxyDetected || '') ||
     Boolean(prev.networkProxy?.pluginActive) !== Boolean(next.networkProxy?.pluginActive) ||
     String(prev.networkProxy?.pluginUrl || '') !== String(next.networkProxy?.pluginUrl || '') ||
-    String(prev.networkProxy?.pluginSource || '') !== String(next.networkProxy?.pluginSource || '') ||
-    Boolean(prev.networkProxy?.hostActive) !== Boolean(next.networkProxy?.hostActive) ||
-    String(prev.networkProxy?.hostUrl || '') !== String(next.networkProxy?.hostUrl || '') ||
-    String(prev.networkProxy?.hostState || '') !== String(next.networkProxy?.hostState || '') ||
-    Boolean(prev.networkProxy?.mismatch) !== Boolean(next.networkProxy?.mismatch)
+    String(prev.networkProxy?.pluginSource || '') !== String(next.networkProxy?.pluginSource || '')
   ) {
     return false;
   }
   if (
     JSON.stringify(pSet?.modelContextWindows) !== JSON.stringify(nSet?.modelContextWindows) ||
+    JSON.stringify(pSet?.developerExperimentOverrides) !==
+      JSON.stringify(nSet?.developerExperimentOverrides) ||
     JSON.stringify(prev.contextWindowModels) !== JSON.stringify(next.contextWindowModels)
   ) {
     return false;
   }
   if (
     normalizeModelDisplayMode(pSet?.modelDisplayMode, pSet?.showUpstreamModel) !==
-    normalizeModelDisplayMode(nSet?.modelDisplayMode, nSet?.showUpstreamModel)
+    normalizeModelDisplayMode(nSet?.modelDisplayMode, nSet?.showUpstreamModel) ||
+    buildModelDisplaySettingsSig(pSet) !== buildModelDisplaySettingsSig(nSet)
   ) {
     return false;
   }
@@ -290,6 +370,12 @@ export function isEquivalentTelemetry(prev, next) {
     return false;
   }
   if (
+    normalizeEnableVsCodeIntegration(pSet?.enableVsCodeIntegration) !==
+    normalizeEnableVsCodeIntegration(nSet?.enableVsCodeIntegration)
+  ) {
+    return false;
+  }
+  if (
     normalizeEnableRemoteSshTelemetry(pSet?.enableRemoteSshTelemetry) !==
     normalizeEnableRemoteSshTelemetry(nSet?.enableRemoteSshTelemetry)
   ) {
@@ -358,6 +444,15 @@ export function isEquivalentTelemetry(prev, next) {
     return false;
   }
   if (!sameArr(pSet?.overviewMetrics, nSet?.overviewMetrics)) return false;
+  if (!sameArr(pSet?.consumptionModules, nSet?.consumptionModules)) return false;
+  if (!sameArr(pSet?.consumptionOverviewMetrics, nSet?.consumptionOverviewMetrics)) return false;
+  if (!sameArr(pSet?.consumptionTimeRanges, nSet?.consumptionTimeRanges)) return false;
+  if (
+    normalizeConsumptionDefaultRange(pSet?.consumptionDefaultRange) !==
+    normalizeConsumptionDefaultRange(nSet?.consumptionDefaultRange)
+  ) {
+    return false;
+  }
   if (!sameArr(pSet?.stepTableColumns, nSet?.stepTableColumns)) return false;
   if (
     normalizeCapsuleHoverMode(pSet?.capsuleHoverMode) !==
@@ -388,11 +483,15 @@ export function isEquivalentTelemetry(prev, next) {
     !sameJsonField(pSet?.metricStageRules, nSet?.metricStageRules) ||
     !sameJsonField(pSet?.contextChannelColors, nSet?.contextChannelColors) ||
     !sameJsonField(pSet?.capsuleSlotConfigs, nSet?.capsuleSlotConfigs) ||
+    !sameJsonField(pSet?.capsuleItemZones, nSet?.capsuleItemZones) ||
     !sameJsonField(pSet?.cliSlotConfigs, nSet?.cliSlotConfigs) ||
     !sameJsonField(pSet?.overviewModuleConfigs, nSet?.overviewModuleConfigs) ||
     !sameJsonField(pSet?.hoverModuleConfigs, nSet?.hoverModuleConfigs) ||
+    !sameJsonField(pSet?.consumptionModuleConfigs, nSet?.consumptionModuleConfigs) ||
     !sameJsonField(pSet?.stepColumnConfigs, nSet?.stepColumnConfigs) ||
-    !sameJsonField(pSet?.structurePresets, nSet?.structurePresets)
+    !sameJsonField(pSet?.structurePresets, nSet?.structurePresets) ||
+    !sameJsonField(pSet?.promptCacheFamilyTtlSec, nSet?.promptCacheFamilyTtlSec) ||
+    !sameJsonField(pSet?.promptCacheModelTtlSec, nSet?.promptCacheModelTtlSec)
   ) {
     return false;
   }
@@ -538,6 +637,19 @@ export function isEquivalentTelemetry(prev, next) {
   if (pAct?.stepCount !== nAct?.stepCount) return false;
   if (pAct?.subagentCount !== nAct?.subagentCount) return false;
   if ((pAct?.swarmCount || 0) !== (nAct?.swarmCount || 0)) return false;
+  const pAc = pAct?.promptCache?.autoCompact;
+  const nAc = nAct?.promptCache?.autoCompact;
+  if (
+    Boolean(pAc?.active) !== Boolean(nAc?.active) ||
+    String(pAc?.state || '') !== String(nAc?.state || '') ||
+    Boolean(pAc?.skipped) !== Boolean(nAc?.skipped) ||
+    Boolean(pAc?.supportedEndpoint !== false) !== Boolean(nAc?.supportedEndpoint !== false) ||
+    String(pAc?.lastResult?.cycleKey || '') !== String(nAc?.lastResult?.cycleKey || '') ||
+    String(pAc?.lastResult?.status || '') !== String(nAc?.lastResult?.status || '') ||
+    Number(pAc?.lastResult?.atMs || 0) !== Number(nAc?.lastResult?.atMs || 0)
+  ) {
+    return false;
+  }
   if ((pAct?.swarmTitle || '') !== (nAct?.swarmTitle || '')) return false;
   if (pAct?.totalStepsAllAgents !== nAct?.totalStepsAllAgents) return false;
   if (pAct?.isRunning !== nAct?.isRunning) return false;
@@ -591,10 +703,14 @@ export function isEquivalentTelemetry(prev, next) {
   if (pAct?.aggregated?.sessionCostUsd !== nAct?.aggregated?.sessionCostUsd) return false;
   if (pAct?.aggregated?.sessionUnpricedCalls !== nAct?.aggregated?.sessionUnpricedCalls) return false;
   if (pAct?.aggregated?.sessionCacheHitPct !== nAct?.aggregated?.sessionCacheHitPct) return false;
+  if (pAct?.aggregated?.activeModelKey !== nAct?.aggregated?.activeModelKey) return false;
   if (pAct?.aggregated?.activeModelShort !== nAct?.aggregated?.activeModelShort) return false;
   if (pAct?.aggregated?.activeModelUpstream !== nAct?.aggregated?.activeModelUpstream) return false;
   if (pAct?.aggregated?.latestCacheHitPct !== nAct?.aggregated?.latestCacheHitPct) return false;
   if (pAct?.aggregated?.latestSpeedReason !== nAct?.aggregated?.latestSpeedReason) return false;
+  if (!sameCacheMissSummary(pAct?.aggregated?.cacheMissSummary, nAct?.aggregated?.cacheMissSummary)) {
+    return false;
+  }
   if (pAct?.latestTokPerSec !== nAct?.latestTokPerSec) return false;
   if (pAct?.latestStreamTokPerSec !== nAct?.latestStreamTokPerSec) return false;
   if (pAct?.latestStreamSec !== nAct?.latestStreamSec) return false;
@@ -611,6 +727,7 @@ export function isEquivalentTelemetry(prev, next) {
   if (pAct?.ttftSummary?.avgSec !== nAct?.ttftSummary?.avgSec) return false;
   if (pAct?.speedSummary?.sampleCount !== nAct?.speedSummary?.sampleCount) return false;
   if (
+    pAct?.activeModelKey !== nAct?.activeModelKey ||
     pAct?.activeModelShort !== nAct?.activeModelShort ||
     pAct?.activeModelLabel !== nAct?.activeModelLabel ||
     pAct?.activeModelUpstream !== nAct?.activeModelUpstream
@@ -620,17 +737,21 @@ export function isEquivalentTelemetry(prev, next) {
   if (
     pAct?.latestStepCostUsd !== nAct?.latestStepCostUsd ||
     pAct?.sessionCostUsd !== nAct?.sessionCostUsd ||
-    pAct?.sessionUnpricedCalls !== nAct?.sessionUnpricedCalls
+    pAct?.sessionUnpricedCalls !== nAct?.sessionUnpricedCalls ||
+    !sameCacheMissSummary(pAct?.cacheMissSummary, nAct?.cacheMissSummary)
   ) {
     return false;
   }
 
   const pAgents = pAct?.agents || [];
   const nAgents = nAct?.agents || [];
-  if (pAgents.length !== nAgents.length) return false;
-  for (let i = 0; i < pAgents.length; i++) {
+  if (pAgents !== nAgents) {
+    if (pAgents.length !== nAgents.length) return false;
+  }
+  for (let i = 0; pAgents !== nAgents && i < pAgents.length; i++) {
     const pa = pAgents[i];
     const na = nAgents[i];
+    if (pa === na) continue;
     if (
       pa?.agentId !== na?.agentId ||
       pa?.agentKind !== na?.agentKind ||
@@ -658,6 +779,7 @@ export function isEquivalentTelemetry(prev, next) {
       pa?.latestStepCostUsd !== na?.latestStepCostUsd ||
       pa?.sessionCostUsd !== na?.sessionCostUsd ||
       pa?.sessionUnpricedCalls !== na?.sessionUnpricedCalls ||
+      pa?.activeModelKey !== na?.activeModelKey ||
       pa?.activeModelShort !== na?.activeModelShort ||
       pa?.activeModelUpstream !== na?.activeModelUpstream ||
       pa?.context?.totalTokens !== na?.context?.totalTokens ||
@@ -674,7 +796,8 @@ export function isEquivalentTelemetry(prev, next) {
       pa?.context?.skillsTokens !== na?.context?.skillsTokens ||
       pa?.context?.systemPromptTokens !== na?.context?.systemPromptTokens ||
       pa?.context?.userRulesTokens !== na?.context?.userRulesTokens ||
-      !sameChannelDetails(pa?.context?.channelDetails, na?.context?.channelDetails)
+      !sameChannelDetails(pa?.context?.channelDetails, na?.context?.channelDetails) ||
+      !sameCacheMissSummary(pa?.cacheMissSummary, na?.cacheMissSummary)
     ) {
       return false;
     }
@@ -715,6 +838,7 @@ export function isEquivalentTelemetry(prev, next) {
         bs?.selectedSpeedReason !== as?.selectedSpeedReason ||
         bs?.anomalySig !== as?.anomalySig ||
         bs?.safetyReviewSig !== as?.safetyReviewSig ||
+        bs?.cacheDiagnosisSig !== as?.cacheDiagnosisSig ||
         bs?.turnIndex !== as?.turnIndex ||
         bs?.rootTurnIndex !== as?.rootTurnIndex ||
         bs?.isTurnStart !== as?.isTurnStart ||
@@ -780,6 +904,7 @@ export function isEquivalentTelemetry(prev, next) {
       before.selectedSpeedReason !== after.selectedSpeedReason ||
       before.anomalySig !== after.anomalySig ||
       before.safetyReviewSig !== after.safetyReviewSig ||
+      before.cacheDiagnosisSig !== after.cacheDiagnosisSig ||
       before.turnIndex !== after.turnIndex ||
       before.rootTurnIndex !== after.rootTurnIndex ||
       before.isTurnStart !== after.isTurnStart ||
@@ -844,14 +969,19 @@ export function isEquivalentTelemetry(prev, next) {
 
   // 6. 比对历史趋势时间分桶序列与年度分月序列
   const areModelSlicesEqual = (pList, nList) => {
+    if (pList === nList) return true;
     const a = pList || [];
     const b = nList || [];
     if (a.length !== b.length) return false;
     for (let k = 0; k < a.length; k++) {
+      const pKeys = Array.isArray(a[k]?.modelKeys) ? a[k].modelKeys.join(',') : '';
+      const nKeys = Array.isArray(b[k]?.modelKeys) ? b[k].modelKeys.join(',') : '';
       if (
         a[k]?.label !== b[k]?.label ||
         a[k]?.shortName !== b[k]?.shortName ||
         a[k]?.upstreamName !== b[k]?.upstreamName ||
+        (a[k]?.modelKey || '') !== (b[k]?.modelKey || '') ||
+        pKeys !== nKeys ||
         a[k]?.costUsd !== b[k]?.costUsd ||
         a[k]?.unpricedCalls !== b[k]?.unpricedCalls ||
         a[k]?.totalTokens !== b[k]?.totalTokens ||
@@ -878,37 +1008,41 @@ export function isEquivalentTelemetry(prev, next) {
 
   const pTrend = prev.consumption?.trendSeries || [];
   const nTrend = next.consumption?.trendSeries || [];
-  if (pTrend.length !== nTrend.length) return false;
-  for (let i = 0; i < pTrend.length; i++) {
-    if (
-      pTrend[i]?.tokens !== nTrend[i]?.tokens ||
-      pTrend[i]?.inputTokens !== nTrend[i]?.inputTokens ||
-      pTrend[i]?.cacheReadTokens !== nTrend[i]?.cacheReadTokens ||
-      pTrend[i]?.thinkingTokens !== nTrend[i]?.thinkingTokens ||
-      pTrend[i]?.responseTokens !== nTrend[i]?.responseTokens ||
-      pTrend[i]?.calls !== nTrend[i]?.calls ||
-      pTrend[i]?.granularity !== nTrend[i]?.granularity ||
-      pTrend[i]?.stepMinutes !== nTrend[i]?.stepMinutes ||
-      pTrend[i]?.label !== nTrend[i]?.label ||
-      pTrend[i]?.fullLabel !== nTrend[i]?.fullLabel ||
-      !areModelSlicesEqual(pTrend[i]?.models, nTrend[i]?.models)
-    ) {
-      return false;
+  if (pTrend !== nTrend) {
+    if (pTrend.length !== nTrend.length) return false;
+    for (let i = 0; i < pTrend.length; i++) {
+      if (
+        pTrend[i]?.tokens !== nTrend[i]?.tokens ||
+        pTrend[i]?.inputTokens !== nTrend[i]?.inputTokens ||
+        pTrend[i]?.cacheReadTokens !== nTrend[i]?.cacheReadTokens ||
+        pTrend[i]?.thinkingTokens !== nTrend[i]?.thinkingTokens ||
+        pTrend[i]?.responseTokens !== nTrend[i]?.responseTokens ||
+        pTrend[i]?.calls !== nTrend[i]?.calls ||
+        pTrend[i]?.granularity !== nTrend[i]?.granularity ||
+        pTrend[i]?.stepMinutes !== nTrend[i]?.stepMinutes ||
+        pTrend[i]?.label !== nTrend[i]?.label ||
+        pTrend[i]?.fullLabel !== nTrend[i]?.fullLabel ||
+        !areModelSlicesEqual(pTrend[i]?.models, nTrend[i]?.models)
+      ) {
+        return false;
+      }
     }
   }
   if (prev.consumption?.monthlyYear !== next.consumption?.monthlyYear) return false;
 
   const pMonthly = prev.consumption?.monthlySeries || [];
   const nMonthly = next.consumption?.monthlySeries || [];
-  if (pMonthly.length !== nMonthly.length) return false;
-  for (let i = 0; i < pMonthly.length; i++) {
-    if (
-      pMonthly[i]?.totalTokens !== nMonthly[i]?.totalTokens ||
-      pMonthly[i]?.costUsd !== nMonthly[i]?.costUsd ||
-      pMonthly[i]?.calls !== nMonthly[i]?.calls ||
-      !areModelSlicesEqual(pMonthly[i]?.models, nMonthly[i]?.models)
-    ) {
-      return false;
+  if (pMonthly !== nMonthly) {
+    if (pMonthly.length !== nMonthly.length) return false;
+    for (let i = 0; i < pMonthly.length; i++) {
+      if (
+        pMonthly[i]?.totalTokens !== nMonthly[i]?.totalTokens ||
+        pMonthly[i]?.costUsd !== nMonthly[i]?.costUsd ||
+        pMonthly[i]?.calls !== nMonthly[i]?.calls ||
+        !areModelSlicesEqual(pMonthly[i]?.models, nMonthly[i]?.models)
+      ) {
+        return false;
+      }
     }
   }
 
@@ -922,50 +1056,103 @@ export function isEquivalentTelemetry(prev, next) {
 
   const pSources = prev.consumption?.sourcesBreakdown || [];
   const nSources = next.consumption?.sourcesBreakdown || [];
-  if (pSources.length !== nSources.length) return false;
-  for (let i = 0; i < pSources.length; i++) {
-    if (
-      pSources[i]?.name !== nSources[i]?.name ||
-      pSources[i]?.costUsd !== nSources[i]?.costUsd ||
-      pSources[i]?.unpricedCalls !== nSources[i]?.unpricedCalls ||
-      pSources[i]?.totalTokens !== nSources[i]?.totalTokens ||
-      pSources[i]?.calls !== nSources[i]?.calls ||
-      !areModelSlicesEqual(pSources[i]?.models, nSources[i]?.models)
-    ) {
-      return false;
+  if (pSources !== nSources) {
+    if (pSources.length !== nSources.length) return false;
+    for (let i = 0; i < pSources.length; i++) {
+      if (
+        pSources[i]?.name !== nSources[i]?.name ||
+        pSources[i]?.costUsd !== nSources[i]?.costUsd ||
+        pSources[i]?.unpricedCalls !== nSources[i]?.unpricedCalls ||
+        pSources[i]?.totalTokens !== nSources[i]?.totalTokens ||
+        pSources[i]?.calls !== nSources[i]?.calls ||
+        !areModelSlicesEqual(pSources[i]?.models, nSources[i]?.models)
+      ) {
+        return false;
+      }
     }
   }
 
   const pTopConvs = prev.consumption?.topConversations || [];
   const nTopConvs = next.consumption?.topConversations || [];
-  if (pTopConvs.length !== nTopConvs.length) return false;
-  for (let i = 0; i < pTopConvs.length; i++) {
-    if (
-      pTopConvs[i]?.cascadeId !== nTopConvs[i]?.cascadeId ||
-      pTopConvs[i]?.title !== nTopConvs[i]?.title ||
-      pTopConvs[i]?.totalTokens !== nTopConvs[i]?.totalTokens ||
-      pTopConvs[i]?.costUsd !== nTopConvs[i]?.costUsd ||
-      pTopConvs[i]?.calls !== nTopConvs[i]?.calls ||
-      !areModelSlicesEqual(pTopConvs[i]?.models, nTopConvs[i]?.models)
-    ) {
-      return false;
+  if (pTopConvs !== nTopConvs) {
+    if (pTopConvs.length !== nTopConvs.length) return false;
+    for (let i = 0; i < pTopConvs.length; i++) {
+      if (
+        pTopConvs[i]?.cascadeId !== nTopConvs[i]?.cascadeId ||
+        pTopConvs[i]?.title !== nTopConvs[i]?.title ||
+        Boolean(pTopConvs[i]?.canJump) !== Boolean(nTopConvs[i]?.canJump) ||
+        pTopConvs[i]?.totalTokens !== nTopConvs[i]?.totalTokens ||
+        pTopConvs[i]?.costUsd !== nTopConvs[i]?.costUsd ||
+        pTopConvs[i]?.calls !== nTopConvs[i]?.calls ||
+        !areModelSlicesEqual(pTopConvs[i]?.models, nTopConvs[i]?.models)
+      ) {
+        return false;
+      }
     }
   }
 
   const pTopWs = prev.consumption?.topWorkspaces || [];
   const nTopWs = next.consumption?.topWorkspaces || [];
-  if (pTopWs.length !== nTopWs.length) return false;
-  for (let i = 0; i < pTopWs.length; i++) {
+  if (pTopWs !== nTopWs) {
+    if (pTopWs.length !== nTopWs.length) return false;
+    for (let i = 0; i < pTopWs.length; i++) {
+      if (
+        pTopWs[i]?.workspaceKey !== nTopWs[i]?.workspaceKey ||
+        pTopWs[i]?.label !== nTopWs[i]?.label ||
+        Boolean(pTopWs[i]?.canJump) !== Boolean(nTopWs[i]?.canJump) ||
+        (pTopWs[i]?.latestCascadeId || '') !== (nTopWs[i]?.latestCascadeId || '') ||
+        pTopWs[i]?.sessionCount !== nTopWs[i]?.sessionCount ||
+        pTopWs[i]?.totalTokens !== nTopWs[i]?.totalTokens ||
+        pTopWs[i]?.costUsd !== nTopWs[i]?.costUsd ||
+        pTopWs[i]?.calls !== nTopWs[i]?.calls ||
+        !areModelSlicesEqual(pTopWs[i]?.models, nTopWs[i]?.models)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  const pCong = prev.consumption?.modelCongestion || [];
+  const nCong = next.consumption?.modelCongestion || [];
+  if (pCong.length !== nCong.length) return false;
+  for (let i = 0; pCong !== nCong && i < pCong.length; i++) {
+    const a = pCong[i];
+    const b = nCong[i];
     if (
-      pTopWs[i]?.workspaceKey !== nTopWs[i]?.workspaceKey ||
-      pTopWs[i]?.label !== nTopWs[i]?.label ||
-      pTopWs[i]?.sessionCount !== nTopWs[i]?.sessionCount ||
-      pTopWs[i]?.totalTokens !== nTopWs[i]?.totalTokens ||
-      pTopWs[i]?.costUsd !== nTopWs[i]?.costUsd ||
-      pTopWs[i]?.calls !== nTopWs[i]?.calls ||
-      !areModelSlicesEqual(pTopWs[i]?.models, nTopWs[i]?.models)
+      a?.label !== b?.label ||
+      a?.baseLabel !== b?.baseLabel ||
+      a?.shortName !== b?.shortName ||
+      a?.upstreamName !== b?.upstreamName ||
+      a?.modelKey !== b?.modelKey ||
+      a?.calls !== b?.calls ||
+      (a?.baselineTtftSec ?? null) !== (b?.baselineTtftSec ?? null) ||
+      (a?.baselineP90TtftSec ?? null) !== (b?.baselineP90TtftSec ?? null) ||
+      Number(a?.baselineSamples || 0) !== Number(b?.baselineSamples || 0) ||
+      Number(a?.rateLimitCount || 0) !== Number(b?.rateLimitCount || 0) ||
+      Number(a?.severeAnomalyCount || 0) !== Number(b?.severeAnomalyCount || 0)
     ) {
       return false;
+    }
+    const ah = Array.isArray(a?.hourly) ? a.hourly : [];
+    const bh = Array.isArray(b?.hourly) ? b.hourly : [];
+    if (ah.length !== bh.length) return false;
+    for (let j = 0; ah !== bh && j < ah.length; j++) {
+      const ha = ah[j];
+      const hb = bh[j];
+      if (
+        ha?.hour !== hb?.hour ||
+        ha?.calls !== hb?.calls ||
+        Number(ha?.ttftSamples || 0) !== Number(hb?.ttftSamples || 0) ||
+        (ha?.p50TtftSec ?? null) !== (hb?.p50TtftSec ?? null) ||
+        (ha?.p90TtftSec ?? null) !== (hb?.p90TtftSec ?? null) ||
+        (ha?.avgTtftSec ?? null) !== (hb?.avgTtftSec ?? null) ||
+        (ha?.avgTps ?? null) !== (hb?.avgTps ?? null) ||
+        Number(ha?.rateLimitCount || 0) !== Number(hb?.rateLimitCount || 0) ||
+        Number(ha?.severeAnomalyCount || 0) !== Number(hb?.severeAnomalyCount || 0) ||
+        (ha?.congestionScore ?? null) !== (hb?.congestionScore ?? null)
+      ) {
+        return false;
+      }
     }
   }
 
@@ -1042,23 +1229,31 @@ export function isEquivalentTelemetry(prev, next) {
   ) {
     return false;
   }
+  if (
+    JSON.stringify(prev.quotas?.externalChannels || null) !==
+    JSON.stringify(next.quotas?.externalChannels || null)
+  ) {
+    return false;
+  }
 
   const pConvs = prev.conversations || [];
   const nConvs = next.conversations || [];
-  if (pConvs.length !== nConvs.length) return false;
-  for (let i = 0; i < pConvs.length; i++) {
-    if (
-      pConvs[i]?.cascadeId !== nConvs[i]?.cascadeId ||
-      pConvs[i]?.title !== nConvs[i]?.title ||
-      pConvs[i]?.status !== nConvs[i]?.status ||
-      pConvs[i]?.stepCount !== nConvs[i]?.stepCount ||
-      pConvs[i]?.subagentCount !== nConvs[i]?.subagentCount ||
-      (pConvs[i]?.swarmCount || 0) !== (nConvs[i]?.swarmCount || 0) ||
-      (pConvs[i]?.swarmTitle || '') !== (nConvs[i]?.swarmTitle || '') ||
-      (pConvs[i]?.workspaceName || '') !== (nConvs[i]?.workspaceName || '') ||
-      pConvs[i]?.totalStepCount !== nConvs[i]?.totalStepCount
-    ) {
-      return false;
+  if (pConvs !== nConvs) {
+    if (pConvs.length !== nConvs.length) return false;
+    for (let i = 0; i < pConvs.length; i++) {
+      if (
+        pConvs[i]?.cascadeId !== nConvs[i]?.cascadeId ||
+        pConvs[i]?.title !== nConvs[i]?.title ||
+        pConvs[i]?.status !== nConvs[i]?.status ||
+        pConvs[i]?.stepCount !== nConvs[i]?.stepCount ||
+        pConvs[i]?.subagentCount !== nConvs[i]?.subagentCount ||
+        (pConvs[i]?.swarmCount || 0) !== (nConvs[i]?.swarmCount || 0) ||
+        (pConvs[i]?.swarmTitle || '') !== (nConvs[i]?.swarmTitle || '') ||
+        (pConvs[i]?.workspaceName || '') !== (nConvs[i]?.workspaceName || '') ||
+        pConvs[i]?.totalStepCount !== nConvs[i]?.totalStepCount
+      ) {
+        return false;
+      }
     }
   }
 
@@ -1077,6 +1272,8 @@ export function isEquivalentTelemetry(prev, next) {
       (pr?.swarmCount || 0) !== (nr?.swarmCount || 0) ||
       pr?.runningSubagentCount !== nr?.runningSubagentCount ||
       (pr?.runningSwarmCount || 0) !== (nr?.runningSwarmCount || 0) ||
+      pr?.latestTokPerSec !== nr?.latestTokPerSec ||
+      pr?.contextUsedPct !== nr?.contextUsedPct ||
       pr?.mainActivity?.signature !== nr?.mainActivity?.signature ||
       pr?.mainActivity?.startedAtMs !== nr?.mainActivity?.startedAtMs ||
       getTaskStepsSignature(pr?.mainActivity?.taskSteps) !==
@@ -1095,6 +1292,7 @@ export function isEquivalentTelemetry(prev, next) {
         pSubs[j]?.role !== nSubs[j]?.role ||
         pSubs[j]?.isRunning !== nSubs[j]?.isRunning ||
         pSubs[j]?.stepCount !== nSubs[j]?.stepCount ||
+        pSubs[j]?.contextUsedPct !== nSubs[j]?.contextUsedPct ||
         pSubs[j]?.liveActivity?.signature !== nSubs[j]?.liveActivity?.signature ||
         pSubs[j]?.liveActivity?.startedAtMs !== nSubs[j]?.liveActivity?.startedAtMs ||
         getTaskStepsSignature(pSubs[j]?.liveActivity?.taskSteps) !==
@@ -1186,6 +1384,9 @@ export function applyCachedConsumptionSlice(baseTelemetry, cachedEntry, targetRe
         ? cachedEntry.topConversations
         : [],
       topWorkspaces: Array.isArray(cachedEntry.topWorkspaces) ? cachedEntry.topWorkspaces : [],
+      modelCongestion: Array.isArray(cachedEntry.modelCongestion)
+        ? cachedEntry.modelCongestion
+        : [],
       ...(cachedEntry.safetyRange !== undefined
         ? { safetyRange: cachedEntry.safetyRange }
         : prevCons.safetyRange !== undefined
@@ -1198,11 +1399,312 @@ export function applyCachedConsumptionSlice(baseTelemetry, cachedEntry, targetRe
 export function readDisplaySteps(payload) {
   const active = payload?.activeConversation;
   if (!payload?.stepRevision || !Array.isArray(active?.recentSteps)) return null;
+  const agents = Array.isArray(active.agents) ? active.agents : [];
   return {
     revision: payload.stepRevision,
+    cascadeId: String(active.cascadeId || ''),
     recentSteps: active.recentSteps,
-    agentSteps: active.agents.map((agent) => agent.recentSteps === active.recentSteps
-      ? undefined
-      : agent.recentSteps),
+    agentIds: agents.map((agent) => String(agent?.agentId || '')),
+    agentCascadeIds: agents.map((agent) => String(agent?.cascadeId || '')),
+    agentSteps: agents.map((agent) =>
+      agent.recentSteps === active.recentSteps ? undefined : agent.recentSteps
+    ),
   };
+}
+
+function stripDisplayAgentSteps(agent) {
+  if (!agent || typeof agent !== 'object') return agent;
+  if (!Object.prototype.hasOwnProperty.call(agent, 'recentSteps')) return agent;
+  const { recentSteps: _ignored, ...summary } = agent;
+  return summary;
+}
+
+export function readDisplayAgentSummaries(payload) {
+  const active = payload?.activeConversation;
+  if (!payload?.agentRevision || !Array.isArray(active?.agents)) return null;
+  return {
+    revision: payload.agentRevision,
+    cascadeId: String(active.cascadeId || ''),
+    summaries: active.agents.map(stripDisplayAgentSteps),
+    fullAgents: active.agents,
+    stepRevision: String(payload.stepRevision || ''),
+    stepsOmitted: Boolean(payload.stepsOmitted),
+  };
+}
+
+export function readDisplayRankings(payload) {
+  const cons = payload?.consumption;
+  if (!payload?.rankRevision || !cons || typeof cons !== 'object') return null;
+  return {
+    revision: payload.rankRevision,
+    hasTopConversations: Object.prototype.hasOwnProperty.call(cons, 'topConversations'),
+    topConversations: cons.topConversations,
+    hasTopWorkspaces: Object.prototype.hasOwnProperty.call(cons, 'topWorkspaces'),
+    topWorkspaces: cons.topWorkspaces,
+    hasModelCongestion: Object.prototype.hasOwnProperty.call(cons, 'modelCongestion'),
+    modelCongestion: cons.modelCongestion,
+    hasModelBreakdown: Object.prototype.hasOwnProperty.call(payload, 'modelBreakdown'),
+    modelBreakdown: payload.modelBreakdown,
+  };
+}
+
+function restoreDisplayList(patch, base, current, previous, kind) {
+  if (!patch || !Array.isArray(base) || !previous || patch.baseRevision !== previous ||
+      typeof current !== 'string' || !current || patch.revision !== current || current === previous ||
+      patch.oldLength !== base.length || !base.length || base.length > 8192 ||
+      !Number.isInteger(patch.newLength) || patch.newLength < 1 || patch.newLength > 8192 ||
+      !Array.isArray(patch.ops) || patch.ops.length > 128) return null;
+  const rows = [];
+  const seen = new Set();
+  let reused = 0;
+  function append(row) {
+    if (!row || typeof row !== 'object' || Array.isArray(row) || rows.length >= patch.newLength) return false;
+    const key = kind === 'trend' ? row.startMs : kind === 'agents' ? row.agentId : row.cascadeId;
+    if (kind === 'trend' ? !Number.isFinite(key) : typeof key !== 'string' || !key) return false;
+    if (seen.has(key) || (kind === 'agents' && Object.hasOwn(row, 'recentSteps'))) return false;
+    seen.add(key);
+    rows.push(row);
+    return true;
+  }
+  for (const op of patch.ops) {
+    if (Array.isArray(op)) {
+      const [index, count] = op;
+      if (op.length !== 2 || !Number.isInteger(index) || !Number.isInteger(count) ||
+          index < 0 || count < 1 || index + count > base.length) return null;
+      for (let i = index; i < index + count; i++) if (!append(base[i])) return null;
+      reused += count;
+    } else if (!append(op)) return null;
+  }
+  if (!reused || rows.length !== patch.newLength || rows.length - reused > 64 ||
+      base.length - reused > 64) return null;
+  return rows;
+}
+
+// 先验证所有基线，再一次性挂回新响应。步骤差量随后核对恢复后的代理身份。
+export function restoreDisplayListPatches(payload, list, agents, usage, steps) {
+  if (!payload || (payload.conversationsPatch === undefined && payload.agentSummariesPatch === undefined &&
+      payload.trendSeriesPatch === undefined)) return true;
+  if (payload.displayDelta !== 1) return false;
+  const active = payload.activeConversation;
+  const cons = payload.consumption;
+  let conversations, summaries, trend;
+  if (payload.conversationsPatch !== undefined) {
+    if (payload.conversationsUnchanged !== false || payload.conversations !== undefined) return false;
+    conversations = restoreDisplayList(payload.conversationsPatch, list?.conversations,
+      payload.conversationsRevision, list?.revision, 'conversations');
+    if (!conversations) return false;
+  }
+  if (payload.agentSummariesPatch !== undefined) {
+    if (payload.agentsUnchanged !== false || !active || active.agents !== undefined ||
+        !agents || agents.cascadeId !== String(active.cascadeId || '') ||
+        !(payload.stepsOmitted || payload.stepsUnchanged || payload.stepPatch)) return false;
+    summaries = restoreDisplayList(payload.agentSummariesPatch, agents.summaries,
+      payload.agentRevision, agents.revision, 'agents');
+    if (!summaries) return false;
+    if (payload.stepsUnchanged || payload.stepPatch) {
+      if (!steps || payload.stepsOmitted || steps.cascadeId !== agents.cascadeId ||
+          summaries.length !== steps.agentIds.length ||
+          summaries.some((a, i) => a.agentId !== steps.agentIds[i] ||
+            String(a.cascadeId || '') !== steps.agentCascadeIds[i])) return false;
+    }
+  }
+  if (payload.trendSeriesPatch !== undefined) {
+    if (payload.usageDisplayUnchanged !== false || !cons || cons.trendSeries !== undefined) return false;
+    trend = restoreDisplayList(payload.trendSeriesPatch, usage?.trendSeries,
+      payload.usageDisplayRevision, usage?.revision, 'trend');
+    if (!trend) return false;
+  }
+  if (conversations) payload.conversations = conversations;
+  if (summaries) active.agents = summaries;
+  if (trend) cons.trendSeries = trend;
+  delete payload.conversationsPatch;
+  delete payload.agentSummariesPatch;
+  delete payload.trendSeriesPatch;
+  return true;
+}
+
+export function isDisplayAgentSummariesValidForRestore(payload, previousAgentSummaries) {
+  if (!payload?.agentsUnchanged) return true;
+  const active = payload?.activeConversation;
+  return Boolean(
+    payload.displayDelta === 1 &&
+      active &&
+      previousAgentSummaries &&
+      payload.agentRevision === previousAgentSummaries.revision &&
+      String(active.cascadeId || '') === previousAgentSummaries.cascadeId &&
+      Array.isArray(previousAgentSummaries.summaries)
+  );
+}
+
+export function isDisplayRankingsValidForRestore(payload, previousRankings) {
+  if (!payload?.rankingsUnchanged) return true;
+  return Boolean(
+    payload.displayDelta === 1 &&
+      payload.consumption &&
+      previousRankings &&
+      payload.rankRevision === previousRankings.revision
+  );
+}
+
+export function restoreDisplayAgentSummaries(payload, previousAgentSummaries, previousSteps = null) {
+  const active = payload?.activeConversation;
+  if (!active || !payload?.agentsUnchanged || !previousAgentSummaries) return;
+  const canReuseFullAgents =
+    Boolean(payload.stepsUnchanged) &&
+    !payload.stepsOmitted &&
+    !previousAgentSummaries.stepsOmitted &&
+    Boolean(previousSteps) &&
+    previousAgentSummaries.stepRevision === previousSteps.revision &&
+    Array.isArray(previousAgentSummaries.fullAgents);
+  if (canReuseFullAgents) {
+    active.agents = previousAgentSummaries.fullAgents;
+    return;
+  }
+  const canReuseOmittedAgents =
+    Boolean(payload.stepsOmitted) &&
+    previousAgentSummaries.stepsOmitted &&
+    Array.isArray(previousAgentSummaries.fullAgents);
+  if (canReuseOmittedAgents) {
+    active.agents = previousAgentSummaries.fullAgents;
+    return;
+  }
+  active.agents = previousAgentSummaries.summaries.map((summary) => ({ ...summary }));
+}
+
+export function restoreDisplayRankings(payload, previousRankings) {
+  if (!payload?.rankingsUnchanged || !payload.consumption || !previousRankings) return;
+  if (previousRankings.hasTopConversations) {
+    payload.consumption.topConversations = previousRankings.topConversations;
+  }
+  if (previousRankings.hasTopWorkspaces) {
+    payload.consumption.topWorkspaces = previousRankings.topWorkspaces;
+  }
+  if (previousRankings.hasModelCongestion) {
+    payload.consumption.modelCongestion = previousRankings.modelCongestion;
+  }
+  if (previousRankings.hasModelBreakdown) {
+    payload.modelBreakdown = previousRankings.modelBreakdown;
+  }
+}
+
+export function isDisplayStepPatchValid(payload, previousSteps, { requireAgentsArray = false } = {}) {
+  const patch = payload?.stepPatch;
+  if (!patch) return true;
+  const active = payload?.activeConversation;
+  if (
+    payload.displayDelta !== 1 ||
+    typeof payload.stepRevision !== 'string' ||
+    payload.stepRevision.length === 0 ||
+    payload.stepRevision === patch.baseRevision ||
+    payload.stepsUnchanged !== false ||
+    Boolean(payload.stepsOmitted) ||
+    !active ||
+    !previousSteps ||
+    typeof patch !== 'object' ||
+    patch.baseRevision !== previousSteps.revision ||
+    String(active.cascadeId || '') !== previousSteps.cascadeId ||
+    !Array.isArray(patch.lists) ||
+    patch.lists.length === 0
+  ) {
+    return false;
+  }
+  const agents = Array.isArray(active.agents) ? active.agents : null;
+  if (!agents && (requireAgentsArray || !payload.agentsUnchanged)) {
+    return false;
+  }
+  if (
+    agents &&
+    (agents.length !== previousSteps.agentIds.length ||
+      agents.some(
+        (ag, idx) =>
+          String(ag?.agentId || '') !== previousSteps.agentIds[idx] ||
+          String(ag?.cascadeId || '') !== previousSteps.agentCascadeIds[idx]
+      ))
+  ) {
+    return false;
+  }
+  const seenIndices = new Set();
+  for (const entry of patch.lists) {
+    if (!entry || typeof entry !== 'object') return false;
+    const { listIndex, agentId, agentCascadeId, oldLength, newLength, prefix, suffix, items } = entry;
+    if (!Number.isInteger(listIndex) || listIndex < 0 || seenIndices.has(listIndex)) return false;
+    seenIndices.add(listIndex);
+    let prevArr;
+    if (listIndex === 0) {
+      if (agentId !== 'main' || String(agentCascadeId || '') !== previousSteps.cascadeId) return false;
+      prevArr = previousSteps.recentSteps;
+    } else {
+      const agIdx = listIndex - 1;
+      if (agIdx >= previousSteps.agentSteps.length) return false;
+      if (
+        String(agentId || '') !== previousSteps.agentIds[agIdx] ||
+        String(agentCascadeId || '') !== previousSteps.agentCascadeIds[agIdx]
+      ) {
+        return false;
+      }
+      prevArr = previousSteps.agentSteps[agIdx];
+    }
+    if (
+      !Array.isArray(prevArr) ||
+      !Number.isInteger(oldLength) ||
+      oldLength !== prevArr.length ||
+      !Number.isInteger(newLength) ||
+      newLength < 0 ||
+      !Number.isInteger(prefix) ||
+      prefix < 0 ||
+      !Number.isInteger(suffix) ||
+      suffix < 0 ||
+      prefix + suffix > oldLength ||
+      !Array.isArray(items) ||
+      prefix + items.length + suffix !== newLength ||
+      !items.every((item) => item !== null && typeof item === 'object' && !Array.isArray(item))
+    ) {
+      return false;
+    }
+  }
+  if (!seenIndices.has(0)) return false;
+  for (let i = 0; i < previousSteps.agentSteps.length; i += 1) {
+    if (Array.isArray(previousSteps.agentSteps[i]) && !seenIndices.has(i + 1)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function splicePatchedStepsArray(prevArr, entry) {
+  const { oldLength, newLength, prefix, suffix, items } = entry;
+  if (prefix === oldLength && suffix === 0 && items.length === 0 && newLength === oldLength) {
+    return prevArr;
+  }
+  const next = new Array(newLength);
+  for (let i = 0; i < prefix; i += 1) next[i] = prevArr[i];
+  for (let i = 0; i < items.length; i += 1) next[prefix + i] = items[i];
+  const suffixStart = oldLength - suffix;
+  const dstStart = prefix + items.length;
+  for (let i = 0; i < suffix; i += 1) next[dstStart + i] = prevArr[suffixStart + i];
+  return next;
+}
+
+export function applyDisplayStepPatch(payload, previousSteps) {
+  const active = payload?.activeConversation;
+  const patch = payload?.stepPatch;
+  if (!active || !patch || !previousSteps) return;
+  const childStepsByIdx = new Map();
+  let nextRootSteps = previousSteps.recentSteps;
+  for (const entry of patch.lists) {
+    if (entry.listIndex === 0) {
+      nextRootSteps = splicePatchedStepsArray(previousSteps.recentSteps, entry);
+    } else {
+      const agIdx = entry.listIndex - 1;
+      childStepsByIdx.set(agIdx, splicePatchedStepsArray(previousSteps.agentSteps[agIdx], entry));
+    }
+  }
+  active.recentSteps = nextRootSteps;
+  if (Array.isArray(active.agents)) {
+    active.agents = active.agents.map((agent, idx) => {
+      const patched = childStepsByIdx.get(idx);
+      return patched ? { ...agent, recentSteps: patched } : agent;
+    });
+  }
+  delete payload.stepPatch;
 }

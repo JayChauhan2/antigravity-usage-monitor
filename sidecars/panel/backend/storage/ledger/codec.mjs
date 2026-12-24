@@ -146,6 +146,7 @@ const TSL_CORE_STEP_KEYS = new Set([
   'measurementVersion',
   'accountName',
   'anomaly',
+  'billingChannel',
 ]);
 
 export function tslCreateInternPool() {
@@ -333,6 +334,7 @@ function buildStepAccountingTuple(step) {
     s.measurementVersion ?? null,
     s.accountName ?? null,
     s.anomaly ?? null,
+    s.billingChannel && s.billingChannel !== 'official' ? s.billingChannel : null,
   ];
 }
 
@@ -380,11 +382,11 @@ function tslUnpackAccountingTuple(t, internFn = (v) => v || '') {
     speedSampleEligible: Boolean(flags & TSL_FLAG_SPEED_ELIGIBLE),
     hasVisibleText: Boolean(flags & TSL_FLAG_VISIBLE_TEXT),
     hasToolCalls: Boolean(flags & TSL_FLAG_TOOL_CALLS),
-    modelKey: internFn(t[3] || ''),
-    responseModel: internFn(t[4] || ''),
-    apiProvider: internFn(t[5] || ''),
-    modelDisplayName: internFn(t[6] || ''),
-    modelSource: internFn(t[7] || ''),
+    modelKey: t[3] ? internFn(t[3]) : '',
+    responseModel: t[4] ? internFn(t[4]) : '',
+    apiProvider: t[5] ? internFn(t[5]) : '',
+    modelDisplayName: t[6] ? internFn(t[6]) : '',
+    modelSource: t[7] ? internFn(t[7]) : '',
     modelIdentityVersion: t[8] ?? null,
     inputTokens: Number(t[9] || 0),
     cacheReadTokens: Number(t[10] || 0),
@@ -412,6 +414,9 @@ function tslUnpackAccountingTuple(t, internFn = (v) => v || '') {
   if (t[20]) {
     slim.anomaly = t[20];
   }
+  if (t[21] && t[21] !== 'official') {
+    slim.billingChannel = internFn(t[21]);
+  }
   return slim;
 }
 
@@ -428,6 +433,9 @@ export function mergeStepFromStorage(accountingOrSlim, detailObj, internFn) {
     const base = Array.isArray(accountingOrSlim)
       ? tslUnpackAccountingTuple(accountingOrSlim, internFn)
       : accountingOrSlim;
+    if (Array.isArray(accountingOrSlim) && !Object.hasOwn(detailObj, '__proto__')) {
+      return Object.assign(base, detailObj);
+    }
     return { ...base, ...detailObj };
   }
   return Array.isArray(accountingOrSlim)
@@ -453,8 +461,8 @@ export function tslSerializeEntryHeader(entry) {
     if (v !== undefined) meta[k] = v;
   }
   if (!meta._stepFlags) {
-    if (entry?._coldSteps) {
-      if (entry._stepFlags) meta._stepFlags = entry._stepFlags;
+    if (entry?._stepFlags) {
+      meta._stepFlags = entry._stepFlags;
     } else if (Array.isArray(entry?.steps)) {
       meta._stepFlags = computePrecomputedStepFlags(entry.steps);
     }

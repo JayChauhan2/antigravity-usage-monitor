@@ -19,10 +19,14 @@ import {
 
 const OAUTH_CLIENT_ID_RE = /^\d+-[\w-]+\.apps\.googleusercontent\.com$/;
 const OAUTH_CLIENT_SECRET_RE = /^GOCSPX-[\w-]+$/;
-// One-way SHA-256 digest of the official Antigravity desktop OAuth client_id for synchronous allowlist checks
-// without embedding plaintext OAuth credentials in source control.
+// One-way SHA-256 digests of the official Antigravity desktop OAuth client_ids (legacy & 2.42+ unified)
+// for synchronous allowlist/slot checks without embedding plaintext OAuth credentials in source control.
+const LEGACY_OFFICIAL_OAUTH_CLIENT_ID_HASH =
+  'bf00c418024ba6bf606ccdc37120976e41bc429dd1d46ecf16a729aa532626ea';
+const UNIFIED_OFFICIAL_OAUTH_CLIENT_ID_HASH =
+  '69dee430c4e956f6b672b99a846566d6a86814999fc3b3b050697c0d65ea80c3';
 const OFFICIAL_OAUTH_CLIENT_ID_HASHES = Object.freeze(
-  new Set(['bf00c418024ba6bf606ccdc37120976e41bc429dd1d46ecf16a729aa532626ea'])
+  new Set([LEGACY_OFFICIAL_OAUTH_CLIENT_ID_HASH, UNIFIED_OFFICIAL_OAUTH_CLIENT_ID_HASH])
 );
 const PE_ID_LEN_OP = Buffer.from([0x48, 0xc7, 0x40, 0x08]);
 const PE_LEA_RIP_OP = Buffer.from([0x48, 0x8d, 0x0d]);
@@ -180,22 +184,31 @@ const PACKED_CLIENT_ID_RE = /(\d{6,30})(-[A-Za-z0-9_-]{8,80}\.apps\.googleuserco
 const PACKED_CLIENT_SECRET_RE = /GOCSPX-[A-Za-z0-9_-]{8,80}/g;
 const GOOGLE_DESKTOP_SECRET_LEN = 35; // "GOCSPX-" (7) + 28 base64url chars
 
+function resolveOfficialOAuthRank(clientId) {
+  const digest = sha256AccountOAuthHex(clientId);
+  if (digest === LEGACY_OFFICIAL_OAUTH_CLIENT_ID_HASH) return 0;
+  if (digest === UNIFIED_OFFICIAL_OAUTH_CLIENT_ID_HASH) return 1;
+  return 2;
+}
+
 function refinePackedClientId(digits, suffix) {
   const full = `${digits}${suffix}`;
-  if (OFFICIAL_OAUTH_CLIENT_ID_HASHES.has(sha256AccountOAuthHex(full))) {
-    return { id: full, official: true };
+  const fullRank = resolveOfficialOAuthRank(full);
+  if (fullRank < 2) {
+    return { id: full, official: true, officialRank: fullRank };
   }
   // Go's string table packs literals without null terminators; if the preceding literal ended
   // with digits, check suffix slices against the official SHA-256 allowlist to recover exact bounds.
   for (let trim = 1; trim <= digits.length - 8; trim += 1) {
     const candidate = `${digits.slice(trim)}${suffix}`;
-    if (OFFICIAL_OAUTH_CLIENT_ID_HASHES.has(sha256AccountOAuthHex(candidate))) {
-      return { id: candidate, official: true };
+    const rank = resolveOfficialOAuthRank(candidate);
+    if (rank < 2) {
+      return { id: candidate, official: true, officialRank: rank };
     }
   }
   const boundedDigits = digits.length > 24 ? digits.slice(-24) : digits;
   const fallback = `${boundedDigits}${suffix}`;
-  return OAUTH_CLIENT_ID_RE.test(fallback) ? { id: fallback, official: false } : null;
+  return OAUTH_CLIENT_ID_RE.test(fallback) ? { id: fallback, official: false, officialRank: 2 } : null;
 }
 
 function collectOAuthTokensFromAsciiChunk(
@@ -215,8 +228,13 @@ function collectOAuthTokensFromAsciiChunk(
     if (!refined) continue;
     const absPos = baseOffset + m.index + (m[0].length - refined.id.length);
     const prev = idMap.get(refined.id);
-    if (!prev || (refined.official && !prev.official)) {
-      idMap.set(refined.id, { id: refined.id, official: refined.official, pos: absPos });
+    if (!prev || refined.officialRank < prev.officialRank) {
+      idMap.set(refined.id, {
+        id: refined.id,
+        official: refined.official,
+        officialRank: refined.officialRank,
+        pos: absPos,
+      });
     }
   }
 
@@ -262,7 +280,7 @@ function pairDiscoveredOAuthTokens(idMap, secretList) {
   }
   const secrets = [...uniqueSecrets.values()];
   const ids = [...idMap.values()].sort((a, b) => {
-    if (a.official !== b.official) return a.official ? -1 : 1;
+    if (a.officialRank !== b.officialRank) return a.officialRank - b.officialRank;
     return a.pos - b.pos;
   });
 
@@ -360,7 +378,9 @@ export function extractNativeOAuthClients(binary) {
         }
       }
       if (clients.size > 0) {
-        return Array.from(clients.values()).reverse();
+        return Array.from(clients.values())
+          .reverse()
+          .sort((a, b) => resolveOfficialOAuthRank(a.id) - resolveOfficialOAuthRank(b.id));
       }
     }
     if (rodata.start + rodata.size <= binary.length) {
@@ -969,6 +989,18 @@ export async function loadNativeOAuthClients(options = undefined) {
     nativeOAuthClientsPromise = null;
   }
   return clients;
+}
+
+export function isLegacyOfficialOAuthClientId(clientId) {
+  if (typeof clientId !== 'string') return false;
+  const clean = clientId.trim();
+  return Boolean(clean) && sha256AccountOAuthHex(clean) === LEGACY_OFFICIAL_OAUTH_CLIENT_ID_HASH;
+}
+
+export function isUnifiedOAuthClientId(clientId) {
+  if (typeof clientId !== 'string') return false;
+  const clean = clientId.trim();
+  return Boolean(clean) && sha256AccountOAuthHex(clean) === UNIFIED_OFFICIAL_OAUTH_CLIENT_ID_HASH;
 }
 
 export function isAllowedOAuthClientId(clientId, allowedIds = null) {

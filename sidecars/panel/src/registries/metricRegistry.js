@@ -24,17 +24,22 @@ import {
 } from '../domain/stepDiagnostics.js';
 import { t } from '../i18n/index.js';
 import {
+  CAPSULE_QUOTA_WINDOW_SLOT_KEYS,
   OVERVIEW_METRIC_KEYS,
   TOPBAR_SLOT_KEYS,
   resolveCapsuleSlotConfig,
 } from '../../shared/settings-normalization.mjs';
 import {
+  evaluatePromptCacheStatus,
   formatCompactCapsuleCost,
   formatCompactCapsuleTtft,
+  formatPromptCacheCountdown,
   hasAnyAvailableQuotaPool,
   hasArgonWeeklyQuotaPool,
   hasClaudeQuotaPool,
   resolveCapsuleQuotaSlotPct,
+  resolveQuotaSlotPair,
+  resolveQuotaSlotWindowCapabilities,
   stripMetricUnitText,
 } from '../../shared/telemetry-display-rules.mjs';
 
@@ -45,16 +50,36 @@ export {
   hasAnyAvailableQuotaPool,
   hasArgonWeeklyQuotaPool,
   hasClaudeQuotaPool,
+  resolveQuotaSlotWindowCapabilities,
 };
 export const CAPSULE_METRIC_KEYS = TOPBAR_SLOT_KEYS;
 
-export function getCapsuleMetricOptions({ quotas = null, selectedSlots = [] } = {}) {
+const LEGACY_SPLIT_QUOTA_SLOT_KEYS = new Set([
+  'gemini_5h',
+  'gemini_weekly',
+  'claude_5h',
+  'claude_weekly',
+]);
+
+export function getCapsuleMetricOptions({
+  quotas = null,
+  selectedSlots = [],
+  settings = null,
+  includeCacheTtl = false,
+} = {}) {
   const selectedSet = new Set(Array.isArray(selectedSlots) ? selectedSlots : []);
   const showArgonWeekly = hasArgonWeeklyQuotaPool(quotas) || selectedSet.has('argon_weekly');
   const hideClaudeSlots = hasAnyAvailableQuotaPool(quotas) && !hasClaudeQuotaPool(quotas);
+  const showCacheTtl =
+    (includeCacheTtl && settings?.promptCacheAlertEnabled === true) ||
+    selectedSet.has('cache_ttl');
   return CAPSULE_METRIC_KEYS.filter((key) => {
+    if (LEGACY_SPLIT_QUOTA_SLOT_KEYS.has(key)) {
+      return selectedSet.has(key);
+    }
     if (key === 'argon_weekly') return showArgonWeekly;
-    if ((key === 'claude_5h' || key === 'claude_weekly') && hideClaudeSlots) {
+    if (key === 'cache_ttl') return showCacheTtl;
+    if (key === 'claude_quota' && hideClaudeSlots) {
       return selectedSet.has(key);
     }
     return true;
@@ -419,22 +444,55 @@ function resolveQuotaCapsulePrefix(metricKey, quotaSum) {
   const wkCompact = t('fmt.weekCompact');
   if (metricKey === 'gemini_5h') return 'G5h';
   if (metricKey === 'gemini_weekly') return `G${wkCompact}`;
-  if (metricKey === 'argon_weekly') return `A${wkCompact}`;
   if (metricKey === 'claude_5h') return 'C5h';
   if (metricKey === 'claude_weekly') return `C${wkCompact}`;
   if (quotaSum?.poolPrefix) return quotaSum.poolPrefix;
+  if (metricKey === 'gemini_quota') return 'G5h';
+  if (metricKey === 'claude_quota') return 'C5h';
+  if (metricKey === 'argon_weekly') return `A${wkCompact}`;
   return t('fmt.quotaPrefix');
 }
 
 /**
- * 解析指定模型池（Gemini 或 Claude & GPT）与指定时间窗口（5h 或周额度）的剩余百分比摘要。
+ * 解析指定模型池（Gemini / Claude & GPT / Argon）或动态当前模型槽位的剩余百分比摘要。
  *
  * @param {object|null|undefined} quotas
- * @param {'gemini_5h'|'gemini_weekly'|'claude_5h'|'claude_weekly'} slotKey
- * @returns {{ roundedPct: number, shortText: string } | null}
+ * @param {string} slotKey
+ * @param {'both'|'5h'|'weekly'} [quotaWindow='both']
+ * @returns {{ roundedPct: number, shortText: string, poolPrefix?: string, fullText?: string, compactText?: string } | null}
  */
-export function resolveSpecificQuotaSlotSummary(quotas, slotKey) {
-  const rounded = resolveCapsuleQuotaSlotPct(quotas, slotKey);
+export function resolveSpecificQuotaSlotSummary(quotas, slotKey, quotaWindow = 'both') {
+  if (CAPSULE_QUOTA_WINDOW_SLOT_KEYS.includes(slotKey)) {
+    const pair = resolveQuotaSlotPair(quotas, slotKey, quotaWindow);
+    if (!pair) return null;
+    const wkCompact = t('fmt.weekCompact');
+    const { d5h, dWk, tightestPct } = pair;
+    if (d5h && dWk) {
+      const p5 = d5h.prefixLetter ? `${d5h.prefixLetter}5h` : '5h';
+      const wkLabel =
+        dWk.prefixLetter && dWk.prefixLetter !== d5h.prefixLetter
+          ? `${dWk.prefixLetter}${wkCompact}`
+          : wkCompact;
+      return {
+        roundedPct: tightestPct,
+        shortText: t('capsule.quotaLeft', { pct: tightestPct }),
+        poolPrefix: p5,
+        fullText: `${d5h.roundedPct}% · ${wkLabel} ${dWk.roundedPct}%`,
+        compactText: `${d5h.roundedPct}/${dWk.roundedPct}`,
+      };
+    }
+    const single = d5h || dWk;
+    const winTag = single.windowTag === '5h' ? '5h' : wkCompact;
+    const poolPrefix = single.prefixLetter ? `${single.prefixLetter}${winTag}` : winTag;
+    return {
+      roundedPct: single.roundedPct,
+      shortText: t('capsule.quotaLeft', { pct: single.roundedPct }),
+      poolPrefix,
+      fullText: `${single.roundedPct}%`,
+      compactText: String(single.roundedPct),
+    };
+  }
+  const rounded = resolveCapsuleQuotaSlotPct(quotas, slotKey, quotaWindow);
   if (rounded == null) return null;
   return {
     roundedPct: rounded,
@@ -766,6 +824,60 @@ export function resolveCapsuleMetricPresentation(
     };
   }
 
+  if (metricKey === 'cache_ttl') {
+    const extraSegCls = isCompact ? ' is-slot-compact' : '';
+    const ev = slotCtx.hasTelemetry
+      ? evaluatePromptCacheStatus(slotCtx.promptCache, effSettings)
+      : null;
+    let text = '--';
+    let prefix = isCompact ? '' : t('fmt.capsuleCacheTtlPrefix');
+    let toneClass = '';
+    let running = false;
+    let warn = false;
+    let danger = false;
+    if (ev && ev.enabled) {
+      if (ev.state === 'warm') {
+        text = formatPromptCacheCountdown(ev.remainingSec);
+        toneClass = 'tone-good';
+      } else if (ev.state === 'expiring') {
+        text = formatPromptCacheCountdown(ev.remainingSec);
+        prefix = isCompact ? '' : t('fmt.capsuleCacheExpiringPrefix');
+        toneClass = 'tone-warn';
+        warn = true;
+      } else if (ev.state === 'expired') {
+        text = t('capsule.cacheExpired');
+        prefix = '';
+        toneClass = 'tone-danger';
+        danger = true;
+      } else if (ev.state === 'running') {
+        text = t('capsule.cacheRunning');
+        prefix = '';
+        toneClass = 'tone-info';
+        running = true;
+      }
+    }
+    return {
+      hidden: false,
+      metric: 'cache_ttl',
+      segClass: `wm-cap-slot wm-seg-cache-ttl${extraSegCls}`,
+      textClass: 'wm-slot-text wm-cache-ttl-text',
+      showRing: false,
+      showBar: false,
+      barPct: 0,
+      hideText: false,
+      isCompact,
+      graphic: 'text',
+      dashOffset: ringCircumference,
+      prefix,
+      text,
+      toneClass,
+      customHex: '',
+      running,
+      warn,
+      danger,
+    };
+  }
+
   if (metricKey === 'session_tokens') {
     const extraSegCls = isCompact ? ' is-slot-compact' : '';
     const tokVal = slotCtx.hasTelemetry ? slotCtx.sessionTokens : null;
@@ -794,7 +906,7 @@ export function resolveCapsuleMetricPresentation(
   const hideUnavailableSpecificPoolSlot =
     slotCtx.hasTelemetry &&
     ((metricKey === 'argon_weekly' && !hasArgonWeeklyQuotaPool(slotCtx.quotas)) ||
-      ((metricKey === 'claude_5h' || metricKey === 'claude_weekly') &&
+      ((metricKey === 'claude_quota' || metricKey === 'claude_5h' || metricKey === 'claude_weekly') &&
         hasAnyAvailableQuotaPool(slotCtx.quotas) &&
         !hasClaudeQuotaPool(slotCtx.quotas)));
   if (hideUnavailableSpecificPoolSlot) {
@@ -827,7 +939,7 @@ export function resolveCapsuleMetricPresentation(
     ? null
     : metricKey === 'quota_auto'
       ? resolveQuotaCapsuleSummary(slotCtx.quotas)
-      : resolveSpecificQuotaSlotSummary(slotCtx.quotas, metricKey);
+      : resolveSpecificQuotaSlotSummary(slotCtx.quotas, metricKey, slotCfg.quotaWindow);
   const hasQuotaPct = Boolean(quotaSum && Number.isFinite(quotaSum.roundedPct));
   const clampedPct = hasQuotaPct ? Math.max(0, Math.min(100, quotaSum.roundedPct)) : 0;
   const quotaDashOffset = hasQuotaPct
@@ -852,7 +964,13 @@ export function resolveCapsuleMetricPresentation(
     graphic,
     dashOffset: quotaDashOffset,
     prefix: isCompact ? '' : resolveQuotaCapsulePrefix(metricKey, quotaSum),
-    text: hasQuotaPct ? (isCompact ? String(clampedPct) : `${clampedPct}%`) : isCompact ? '--' : '--%',
+    text: hasQuotaPct
+      ? isCompact
+        ? quotaSum.compactText || String(clampedPct)
+        : quotaSum.fullText || `${clampedPct}%`
+      : isCompact
+        ? '--'
+        : '--%',
     toneClass,
     customHex: stage?.customHex || '',
     running: false,

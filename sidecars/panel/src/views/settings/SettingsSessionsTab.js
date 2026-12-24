@@ -24,6 +24,7 @@ export const SettingsSessionsTab = defineComponent({
     let activeMode = 'manage'; // 'manage' | 'migrate'
     let migrationStatus = 'loading';
     let migrationError = '';
+    let sharedLoadOutcome = 'idle'; // 'idle' | 'loaded' | 'missing_migration_catalog' | 'legacy_endpoint_missing' | 'error'
 
     // --- 顶部三级子导航栏（与「结构」页保持一致，固定于 SettingsView 顶部不随内容滚动） ---
     const thirdNavBtnMap = new Map();
@@ -138,14 +139,33 @@ export const SettingsSessionsTab = defineComponent({
       },
     });
 
+    function isLegacyListEndpointMissing(err) {
+      const status = Number(err?.httpStatus || err?.status || 0);
+      return status === 404 || status === 405 || status === 501;
+    }
+
+    function shouldFallbackToLegacyMigrationCatalog() {
+      return (
+        sharedLoadOutcome === 'missing_migration_catalog' ||
+        sharedLoadOutcome === 'legacy_endpoint_missing'
+      );
+    }
+
     const sessionManagerCard = SessionManagerCard({
       onLayoutChange: () => {
         getProps()?.onLayoutChange?.();
       },
+      onCatalogPreview: (previewMigrationCatalog) => {
+        if (previewMigrationCatalog?.available) {
+          sessionMigrationCard.refs.applyCatalog(previewMigrationCatalog, { partial: true });
+        }
+      },
       onCatalogLoaded: (res) => {
         if (res?.migrationCatalog && typeof res.migrationCatalog === 'object') {
+          sharedLoadOutcome = 'loaded';
           sessionMigrationCard.refs.applyCatalog(res.migrationCatalog);
         } else if (res?.error === 'unsupported_remote') {
+          sharedLoadOutcome = 'loaded';
           sessionMigrationCard.refs.applyCatalog({
             available: false,
             sqliteSupported: false,
@@ -154,30 +174,42 @@ export const SettingsSessionsTab = defineComponent({
             desktopProjects: [],
             error: 'unsupported_remote',
           });
+        } else {
+          sharedLoadOutcome = 'missing_migration_catalog';
         }
       },
-      onCatalogError: (errMsg) => {
+      onCatalogError: (errMsg, err) => {
+        sharedLoadOutcome = isLegacyListEndpointMissing(err) ? 'legacy_endpoint_missing' : 'error';
         sessionMigrationCard.refs.reportError?.(errMsg);
       },
     });
 
     async function ensureSharedLoaded() {
-      if (!sessionManagerCard.refs.isLoaded()) {
+      if (!sessionManagerCard.refs.isLoaded() && sharedLoadOutcome !== 'error') {
         await sessionManagerCard.refs.ensureLoaded();
       }
-      if (activeMode === 'migrate' && !sessionMigrationCard.refs.hasCatalog()) {
+      if (
+        activeMode === 'migrate' &&
+        !sessionMigrationCard.refs.hasCatalog() &&
+        shouldFallbackToLegacyMigrationCatalog()
+      ) {
         await sessionMigrationCard.refs.ensureLoaded();
       }
     }
 
     async function reloadSharedCatalog() {
+      sharedLoadOutcome = 'idle';
       if (migrationStatus === 'error') {
         migrationStatus = 'loading';
         migrationError = '';
         syncEmptyFallback();
       }
-      await sessionManagerCard.refs.reload();
-      if (activeMode === 'migrate' && !sessionMigrationCard.refs.hasCatalog()) {
+      await sessionManagerCard.refs.reload({ force: true });
+      if (
+        activeMode === 'migrate' &&
+        !sessionMigrationCard.refs.hasCatalog() &&
+        shouldFallbackToLegacyMigrationCatalog()
+      ) {
         await sessionMigrationCard.refs.reload(false);
       }
     }
@@ -254,6 +286,7 @@ export const SettingsSessionsTab = defineComponent({
         markStale: () => {
           migrationStatus = 'loading';
           migrationError = '';
+          sharedLoadOutcome = 'idle';
           syncEmptyFallback();
           sessionManagerCard.refs.markStale?.();
           sessionMigrationCard.refs.markStale?.();

@@ -377,5 +377,92 @@ export function createWindowContextSync({
     return { targets: scannedTargets, items };
   }
 
-  return { resolveFallbackRulesForEndpoint, syncContextWindows, syncHostI18n, collectHostI18nUntranslatedFromTargets };
+  async function probeHostDomTopologyFromTargets() {
+    const cdpPorts = findActiveDevToolsPorts();
+    if (!cdpPorts.length) {
+      return { targets: 0, hasTopbar: false, hasComposer: false, hasOverlay: false, dockKinds: [], mountedZones: [], hostVersion: '' };
+    }
+    const { targets, hostI18nExtraWsUrls } = await collectAllMainWindowTargets(cdpPorts).catch(
+      () => ({ targets: [], hostI18nExtraWsUrls: [] })
+    );
+    const wsUrls = collectHostI18nTargetWsUrls(targets, hostI18nExtraWsUrls);
+    if (wsUrls.size === 0) {
+      return { targets: 0, hasTopbar: false, hasComposer: false, hasOverlay: false, dockKinds: [], mountedZones: [], hostVersion: '' };
+    }
+    const probeExpr = `(() => {
+      try {
+        const ov = window.__AGUsageMonitorOverlay;
+        const dockKind = typeof ov?.getDockKind === 'function' ? String(ov.getDockKind() || '') : '';
+        const hasOverlay = Boolean(ov && typeof ov.ensureAlive === 'function' && ov.ensureAlive());
+        const hosts = document.querySelectorAll('.wm-capsule-host');
+        const zones = [];
+        for (let i = 0; i < hosts.length; i += 1) {
+          const z = hosts[i].getAttribute('data-zone') || hosts[i].getAttribute('data-dock') || 'topbar';
+          if (z && !zones.includes(z)) zones.push(z);
+        }
+        const hasTopbar = Boolean(
+          document.querySelector('header, [data-testid*="titlebar"], [class*="titlebar"]') ||
+          zones.includes('topbar')
+        );
+        const hasComposer = Boolean(
+          document.querySelector('[contenteditable="true"], textarea') ||
+          zones.some((z) => z.startsWith('composer'))
+        );
+        const uaMatch = (navigator.userAgent || '').match(/Antigravity\\/([\\d.]+)/i);
+        return {
+          hasOverlay,
+          dockKind,
+          mountedZones: zones.sort(),
+          hasTopbar,
+          hasComposer,
+          hostVersion: uaMatch ? uaMatch[1] : '',
+        };
+      } catch {
+        return null;
+      }
+    })()`;
+    const settled = await Promise.allSettled(
+      Array.from(wsUrls).map((wsUrl) => evaluateOnTarget(wsUrl, probeExpr, 2200))
+    );
+    let scannedTargets = 0;
+    let hasTopbar = false;
+    let hasComposer = false;
+    let hasOverlay = false;
+    let hostVersion = '';
+    const dockKinds = new Set();
+    const mountedZones = new Set();
+    for (const res of settled) {
+      if (res.status !== 'fulfilled') continue;
+      const val = res.value?.result?.result?.value;
+      if (!val || typeof val !== 'object') continue;
+      scannedTargets += 1;
+      if (val.hasTopbar) hasTopbar = true;
+      if (val.hasComposer) hasComposer = true;
+      if (val.hasOverlay) hasOverlay = true;
+      if (val.dockKind) dockKinds.add(String(val.dockKind));
+      if (!hostVersion && val.hostVersion) hostVersion = String(val.hostVersion);
+      if (Array.isArray(val.mountedZones)) {
+        for (const z of val.mountedZones) {
+          if (z) mountedZones.add(String(z));
+        }
+      }
+    }
+    return {
+      targets: scannedTargets,
+      hasTopbar,
+      hasComposer,
+      hasOverlay,
+      dockKinds: Array.from(dockKinds).sort(),
+      mountedZones: Array.from(mountedZones).sort(),
+      hostVersion,
+    };
+  }
+
+  return {
+    resolveFallbackRulesForEndpoint,
+    syncContextWindows,
+    syncHostI18n,
+    collectHostI18nUntranslatedFromTargets,
+    probeHostDomTopologyFromTargets,
+  };
 }

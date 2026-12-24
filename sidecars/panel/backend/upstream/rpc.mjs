@@ -11,7 +11,11 @@
  */
 
 
+import { statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { CLI_QUOTA_FALLBACK_CACHE_FILE, lsRuntimeEndpoint } from '../core/environment.mjs';
+import { resolveSharedGeminiBaseDir } from '../core/paths.mjs';
 import { loadJson, saveJson } from '../storage/cache/json-files.mjs';
 import {
   getEndpointQuotaCache,
@@ -311,6 +315,21 @@ async function callRemoteEndpointLsRpc(endpoint, method, body, timeoutMs) {
   throw new Error(`Remote LS transport unavailable for endpoint ${endpoint.id}`);
 }
 
+function isRpcTimeoutError(err) {
+  if (!err || typeof err !== 'object') return false;
+  const name = String(err.name || '');
+  const code = String(err.code || err.cause?.code || '');
+  const msg = String(err.message || '');
+  return (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    code === 'ABORT_ERR' ||
+    code === 'UND_ERR_HEADERS_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT' ||
+    /\b(?:timed?\s*out|timeout|aborted due to timeout)\b/i.test(msg)
+  );
+}
+
 /**
  * 调用本地或远端 SSH `LanguageServerService` 的指定 RPC 方法（本地支持按需发现与宿主重启重连）。
  *
@@ -344,7 +363,7 @@ export async function callLsRpc(method, body = {}, timeoutMs = 5000, endpoint = 
       timeoutMs
     );
   } catch (netErr) {
-    if (lsRuntimeEndpoint.addr !== 'test.invalid') {
+    if (lsRuntimeEndpoint.addr !== 'test.invalid' && !isRpcTimeoutError(netErr)) {
       const refreshed = await ensureLsEndpointDiscovered({ force: true });
       if (
         refreshed &&
@@ -396,6 +415,61 @@ export async function callLsRpc(method, body = {}, timeoutMs = 5000, endpoint = 
  * @param {object|null} [endpoint=null] 可选远端端点对象
  * @returns {Promise<{data: object|null, fetchedAtMs: number, isStale: boolean, refreshFailed: boolean, error: string|null, fromCache: boolean}>}
  */
+const RPC_CLI_BILLING_CACHE = {
+  checkedAtMs: 0,
+  filePath: '',
+  mtimeMs: -1,
+  providerMode: '',
+};
+
+/**
+ * 读取 Antigravity CLI (`~/.gemini/antigravity-cli/settings.json`) 显式声明的计费提供商模式：
+ * 仅认配置文件中的显式 `modelProvider`（绝不读取全局环境变量 `GEMINI_API_KEY` / `GOOGLE_GENAI_USE_VERTEXAI`，
+ * 避免系统给其他工具配置的环境变量误触发桌面端外部通道提示）。
+ * 返回 `'vertex_ai'` | `'gemini_api'` | `''`（带 5s mtime 轻量缓存，零阻塞轮询）。
+ */
+export function readCliBillingProviderMode(env = process.env) {
+  const nowMs = Date.now();
+  const baseDir = resolveSharedGeminiBaseDir(env, homedir());
+  const cliSettingsPath = join(baseDir, 'antigravity-cli', 'settings.json');
+  if (
+    RPC_CLI_BILLING_CACHE.filePath === cliSettingsPath &&
+    nowMs - RPC_CLI_BILLING_CACHE.checkedAtMs < 5000
+  ) {
+    return RPC_CLI_BILLING_CACHE.providerMode || '';
+  }
+
+  RPC_CLI_BILLING_CACHE.checkedAtMs = nowMs;
+  RPC_CLI_BILLING_CACHE.filePath = cliSettingsPath;
+  let mtimeMs = 0;
+  try {
+    mtimeMs = Number(statSync(cliSettingsPath).mtimeMs || 0);
+  } catch {
+    mtimeMs = 0;
+  }
+  if (mtimeMs <= 0) {
+    RPC_CLI_BILLING_CACHE.mtimeMs = 0;
+    RPC_CLI_BILLING_CACHE.providerMode = '';
+    return '';
+  }
+  if (mtimeMs !== RPC_CLI_BILLING_CACHE.mtimeMs) {
+    RPC_CLI_BILLING_CACHE.mtimeMs = mtimeMs;
+    const raw = loadJson(cliSettingsPath, null);
+    const mp = String(
+      raw?.modelProvider || raw?.security?.auth?.selectedType || raw?.auth?.type || ''
+    )
+      .trim()
+      .toLowerCase();
+    RPC_CLI_BILLING_CACHE.providerMode =
+      mp === 'vertex' || mp === 'vertex-ai' || mp === 'vertexai'
+        ? 'vertex_ai'
+        : mp === 'gemini' || mp === 'gemini-api-key' || mp === 'api-key'
+          ? 'gemini_api'
+          : '';
+  }
+  return RPC_CLI_BILLING_CACHE.providerMode || '';
+}
+
 export async function getOfficialQuotaSummary(forceRefresh = false, accountName = '', endpoint = null) {
   const qCache = getEndpointQuotaCache(endpoint);
   if (qCache.accountName !== accountName) {
@@ -405,6 +479,8 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
       ts: 0,
       lastAttemptTs: 0,
       data: null,
+      geminiApiKeyStatus: null,
+      vertexAdcActive: false,
       error: null,
       inFlight: null,
     });
@@ -414,6 +490,8 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
   if (!forceRefresh && qCache.data && now - qCache.ts < QUOTA_CACHE_TTL_MS) {
     return {
       data: qCache.data,
+      geminiApiKeyStatus: qCache.geminiApiKeyStatus || null,
+      vertexAdcActive: Boolean(qCache.vertexAdcActive),
       fetchedAtMs: qCache.ts,
       isStale: false,
       refreshFailed: false,
@@ -429,6 +507,8 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
   ) {
     return {
       data: qCache.data,
+      geminiApiKeyStatus: qCache.geminiApiKeyStatus || null,
+      vertexAdcActive: Boolean(qCache.vertexAdcActive),
       fetchedAtMs: qCache.ts || 0,
       isStale: Boolean(qCache.data),
       refreshFailed: true,
@@ -441,13 +521,31 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
   }
 
   qCache.lastAttemptTs = now;
+  const isRemoteEp = Boolean(endpoint && endpoint.isRemote);
   const flight = { generation, promise: null };
   flight.promise = (async () => {
     try {
-      const res = await callLsRpc('RetrieveUserQuotaSummary', { forceRefresh: true }, 6000, endpoint);
-      const { userStatus } = await callLsRpc('GetUserStatus', {}, 2500, endpoint);
+      const [res, statusWrap, keyRes] = await Promise.all([
+        callLsRpc('RetrieveUserQuotaSummary', { forceRefresh: true }, 6000, endpoint),
+        callLsRpc('GetUserStatus', {}, 2500, endpoint),
+        isRemoteEp
+          ? Promise.resolve(null)
+          : callLsRpc('GetGeminiApiKeyStatus', {}, 1500, endpoint).catch(() => null),
+      ]);
+      const userStatus = statusWrap?.userStatus;
       if ((userStatus?.email || userStatus?.name || '') !== accountName) return {};
       if (generation !== qCache.accountGeneration) return {};
+      const keyPayload = keyRes?.response !== undefined ? keyRes.response : keyRes;
+      // 查询失败时保留未知状态，不能把超时当作用户停用了密钥。
+      const geminiApiKeyStatus = keyPayload == null ? null : {
+        active: Boolean(keyPayload?.active || userStatus?.isUsingLocalGeminiApiKey),
+        hasSavedKey: Boolean(keyPayload?.hasSavedKey || userStatus?.isUsingLocalGeminiApiKey),
+        savedKeySuffix: String(keyPayload?.savedKeySuffix || '').trim(),
+        savedKeyLength: Math.max(0, Number(keyPayload?.savedKeyLength || 0)),
+      };
+      const vertexAdcActive = Boolean(userStatus?.isAdc);
+      qCache.geminiApiKeyStatus = geminiApiKeyStatus;
+      qCache.vertexAdcActive = vertexAdcActive;
       const payload = res?.response !== undefined ? res.response : res;
       if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
         const normalized =
@@ -459,6 +557,8 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
         qCache.error = null;
         return {
           data: normalized,
+          geminiApiKeyStatus,
+          vertexAdcActive,
           fetchedAtMs: now,
           isStale: false,
           refreshFailed: false,
@@ -474,6 +574,8 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
     }
     return {
       data: qCache.data,
+      geminiApiKeyStatus: qCache.geminiApiKeyStatus || null,
+      vertexAdcActive: Boolean(qCache.vertexAdcActive),
       fetchedAtMs: qCache.ts || 0,
       isStale: Boolean(qCache.data),
       refreshFailed: true,
@@ -489,7 +591,14 @@ export async function getOfficialQuotaSummary(forceRefresh = false, accountName 
 
 const CLI_QUOTA_FALLBACK_TTL_MS = 5 * 60 * 1000;
 const CLI_QUOTA_FALLBACK_DISK_MAX_AGE_MS = 24 * 3600 * 1000;
-const CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS = 2 * 60 * 1000;
+const CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS = [
+  2 * 60 * 1000,
+  5 * 60 * 1000,
+  15 * 60 * 1000,
+  30 * 60 * 1000,
+  60 * 60 * 1000,
+];
+const CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS = CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS[0];
 const CLI_QUOTA_FALLBACK_MISSING_COOLDOWN_MS = 5 * 60 * 1000;
 const CLI_QUOTA_FALLBACK_FORCE_MIN_INTERVAL_MS = 15 * 1000;
 
@@ -498,6 +607,8 @@ const cliFallbackQuotaCache = {
   ts: 0,
   lastAttemptTs: 0,
   lastErrorCooldownMs: CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS,
+  consecutiveFailures: 0,
+  autoRetryPaused: false,
   data: null,
   error: null,
   inFlight: null,
@@ -541,6 +652,8 @@ export function resetCliFallbackQuotaCache() {
   cliFallbackQuotaCache.ts = 0;
   cliFallbackQuotaCache.lastAttemptTs = 0;
   cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
+  cliFallbackQuotaCache.consecutiveFailures = 0;
+  cliFallbackQuotaCache.autoRetryPaused = false;
   cliFallbackQuotaCache.data = null;
   cliFallbackQuotaCache.error = null;
   cliFallbackQuotaCache.inFlight = null;
@@ -548,15 +661,69 @@ export function resetCliFallbackQuotaCache() {
 }
 
 /**
+ * 判断当前运行环境是否允许启用无头/WSL 纯 CLI 配额回退（`agy -p "/usage"`）：
+ * - 只要已连接本地 Desktop/IDE Language Server（`lsEndpoint.baseUrl` 非空），或处于宿主 Sidecar 注入环境
+ *   （`ANTIGRAVITY_EXECUTABLE_DATA_DIR` / `ANTIGRAVITY_LS_ADDRESS` 非空），一律禁止回退到 `agy -p "/usage"`，
+ *   防止桌面端断网波动期间后台反复唤醒 `agy` 触发交互式 OAuth 弹窗。
+ *
+ * @param {{ env?: Record<string, string|undefined>, lsEndpoint?: { addr?: string, baseUrl?: string } }} [options]
+ * @returns {boolean}
+ */
+export function canUseCliQuotaFallback({
+  env = process.env,
+  lsEndpoint = lsRuntimeEndpoint,
+} = {}) {
+  if (String(lsEndpoint?.addr || '').trim() === 'test.invalid') return false;
+  if (String(lsEndpoint?.baseUrl || '').trim()) return false;
+  if (String(env?.ANTIGRAVITY_EXECUTABLE_DATA_DIR || '').trim()) return false;
+  if (String(env?.ANTIGRAVITY_LS_ADDRESS || '').trim()) return false;
+  return true;
+}
+
+function recordCliFallbackProbeFailure(resOrErr) {
+  const isNotInstalled = Boolean(resOrErr?.notInstalled);
+  cliFallbackQuotaCache.notInstalled = isNotInstalled;
+  cliFallbackQuotaCache.error = resOrErr?.error || resOrErr?.message || 'agy /usage probe failed';
+  if (isNotInstalled) {
+    cliFallbackQuotaCache.consecutiveFailures = 0;
+    cliFallbackQuotaCache.autoRetryPaused = false;
+    cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_MISSING_COOLDOWN_MS;
+    return;
+  }
+  cliFallbackQuotaCache.consecutiveFailures += 1;
+  const msg = String(cliFallbackQuotaCache.error || '');
+  const isTimeoutOrAuth = Boolean(
+    resOrErr?.timedOut ||
+      resOrErr?.authRequired ||
+      resOrErr?.killed ||
+      resOrErr?.code === 'ETIMEDOUT' ||
+      /timed?\s*out|oauth|not authenticated|login required|sign in|unauthorized|unauthenticated/i.test(msg)
+  );
+  if (isTimeoutOrAuth) {
+    // 进程超时或未认证极易在无人值守时触发 agy 交互式 OAuth 弹浏览器，熔断后台自动重试（仅手动强刷恢复）
+    cliFallbackQuotaCache.autoRetryPaused = true;
+    cliFallbackQuotaCache.lastErrorCooldownMs =
+      CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS[CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS.length - 1];
+    return;
+  }
+  const backoffIdx = Math.min(
+    cliFallbackQuotaCache.consecutiveFailures - 1,
+    CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS.length - 1
+  );
+  cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_BACKOFF_MS[backoffIdx];
+}
+
+/**
  * 无头/WSL 纯 CLI 环境的非阻塞 SWR 官方配额回退器。
  * - 优先秒返内存或磁盘持久化缓存（300s TTL），绝不阻塞 `/api/telemetry` 轮询；
  * - 缓存缺失、过期或手动强制刷新时在后台单飞触发 `agy -p "/usage" --output-format json`；
+ * - 连续失败采用指数退避（2m -> 5m -> 15m -> 30m -> 60m），超时或认证失败则熔断自动重试直至手动强刷；
  * - 刷新完成后落盘并回调 `onUpdate` 失效遥测快路径缓存，下一次轮询立即呈现最新配额。
  *
  * @param {boolean} [forceRefresh=false]
  * @param {{
  *   onUpdate?: (() => void) | null,
- *   probeFn?: (opts?: object) => Promise<{ ok: boolean, data?: object, notInstalled?: boolean, error?: string }>,
+ *   probeFn?: (opts?: object) => Promise<{ ok: boolean, data?: object, notInstalled?: boolean, timedOut?: boolean, authRequired?: boolean, error?: string }>,
  *   cacheFilePath?: string,
  *   nowMs?: number,
  *   waitForRefresh?: boolean,
@@ -600,8 +767,9 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
       : Infinity;
   const inErrorCooldown =
     !forceRefresh &&
-    Boolean(cliFallbackQuotaCache.error) &&
-    sinceLastAttemptMs < cliFallbackQuotaCache.lastErrorCooldownMs;
+    (cliFallbackQuotaCache.autoRetryPaused ||
+      (Boolean(cliFallbackQuotaCache.error) &&
+        sinceLastAttemptMs < cliFallbackQuotaCache.lastErrorCooldownMs));
   const inForceThrottle =
     forceRefresh && sinceLastAttemptMs < CLI_QUOTA_FALLBACK_FORCE_MIN_INTERVAL_MS;
 
@@ -616,6 +784,8 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
           cliFallbackQuotaCache.data = res.data;
           cliFallbackQuotaCache.error = null;
           cliFallbackQuotaCache.notInstalled = false;
+          cliFallbackQuotaCache.consecutiveFailures = 0;
+          cliFallbackQuotaCache.autoRetryPaused = false;
           cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
           if (cacheFilePath) {
             try {
@@ -637,15 +807,10 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
           }
           return;
         }
-        cliFallbackQuotaCache.notInstalled = Boolean(res?.notInstalled);
-        cliFallbackQuotaCache.error = res?.error || 'agy /usage probe failed';
-        cliFallbackQuotaCache.lastErrorCooldownMs = res?.notInstalled
-          ? CLI_QUOTA_FALLBACK_MISSING_COOLDOWN_MS
-          : CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
+        recordCliFallbackProbeFailure(res);
       })
       .catch((err) => {
-        cliFallbackQuotaCache.error = err?.message || 'agy /usage probe failed';
-        cliFallbackQuotaCache.lastErrorCooldownMs = CLI_QUOTA_FALLBACK_FAIL_COOLDOWN_MS;
+        recordCliFallbackProbeFailure(err);
       })
       .finally(() => {
         if (cliFallbackQuotaCache.inFlight === flight) {
@@ -689,11 +854,251 @@ export async function getCliFallbackQuotaSummary(forceRefresh = false, options =
 }
 
 /**
+ * 本机 `GetUserStatus` 缺失时的配额回退入口：
+ * - Desktop/IDE 或已存在本地 LS 端点时绝不拉起 `agy -p "/usage"`，有已缓存官方配额则返回陈旧快照；
+ * - 仅在无本地 LS 的纯无头/WSL CLI 环境下才走 `getCliFallbackQuotaSummary`。
+ *
+ * @param {boolean} [forceRefresh=false]
+ * @param {object} [options]
+ * @returns {Promise<object|null>}
+ */
+export async function getLocalQuotaFallbackWhenUserStatusMissing(forceRefresh = false, options = {}) {
+  const env = options?.env || process.env;
+  const lsEndpoint = options?.lsEndpoint || lsRuntimeEndpoint;
+  if (!canUseCliQuotaFallback({ env, lsEndpoint })) {
+    if (String(lsEndpoint?.addr || '').trim() === 'test.invalid') {
+      return null;
+    }
+    const qCache = getEndpointQuotaCache(null);
+    if (qCache?.data) {
+      return {
+        data: qCache.data,
+        geminiApiKeyStatus: qCache.geminiApiKeyStatus || null,
+        vertexAdcActive: Boolean(qCache.vertexAdcActive),
+        fetchedAtMs: qCache.ts || 0,
+        isStale: true,
+        refreshFailed: true,
+        error: qCache.error || 'User status RPC unavailable',
+        fromCache: true,
+      };
+    }
+    return null;
+  }
+  return getCliFallbackQuotaSummary(forceRefresh, options);
+}
+
+/**
  * 独立 WebUI 启动预热：无头/WSL 环境下若启动时未探测到 LS 端点，立即后台触发一次单飞 `/usage` 预热。
  */
 export function warmCliFallbackQuotaSummary(options = {}) {
-  if (lsRuntimeEndpoint.addr === 'test.invalid' && !options?.probeFn) {
+  if (!options?.probeFn && !canUseCliQuotaFallback()) {
     return null;
   }
   return getCliFallbackQuotaSummary(false, options).catch(() => null);
+}
+
+function isLsRunStatusBusy(rawStatus) {
+  const s = String(rawStatus || '').trim().toUpperCase();
+  return s === 'CASCADE_RUN_STATUS_RUNNING' || s === 'CASCADE_RUN_STATUS_CANCELING' || s === 'RUN_STATE_RUNNING' || s === 'RUN_STATE_CANCELLING';
+}
+
+function isStepWaitingOrRunning(step) {
+  const st = String(step?.status || '').trim().toUpperCase();
+  return st.includes('RUNNING') || st.includes('WAITING') || st.includes('PENDING');
+}
+
+function isCompactUserInputStep(step) {
+  const ui = step?.userInput;
+  if (!ui || typeof ui !== 'object') return false;
+  const items = Array.isArray(ui.items) ? ui.items : [];
+  for (const entry of items) {
+    const sc = entry?.item?.slashCommand?.info || entry?.slashCommand?.info;
+    if (String(sc?.name || '').trim().toLowerCase() === 'compact') return true;
+    if (/^\s*\/compact\b/i.test(String(entry?.text || ''))) return true;
+  }
+  return /^\s*\/compact\b/i.test(String(ui.userResponse || ''));
+}
+
+function findSummaryParentId(summary) {
+  return String(
+    summary?.rootConversationId ||
+      summary?.parentConversationId ||
+      summary?.trajectoryMetadata?.rootConversationId ||
+      summary?.trajectoryMetadata?.parentConversationId ||
+      ''
+  ).trim();
+}
+
+/**
+ * 面向本机直连 Language Server 执行主会话原生 `/compact` 压缩（高风险扩展、不修改 `app.asar`）。
+ *
+ * 在下发 `SendUserCascadeMessage` 前执行实时原子复核：
+ * 1. 严格拒绝远端端点（不放开 `REMOTE_ALLOWED_LS_METHODS`）；
+ * 2. 经 `GetAllCascadeTrajectories` 确认目标为主会话、空闲且无运行中子代理；
+ * 3. 经 `GetCascadeTrajectorySteps(stepOffset)` 确认末步非压缩/非等待审批，并原样提取末轮 `userConfig` 和 `userAgentSpec` 保持 Prompt Cache 前缀一致；
+ * 4. 经 `GetSlashCommands` 确认宿主启用系统 `compact` 命令后再下发，避免退化为普通聊天文本。
+ */
+export async function dispatchLocalPromptCacheCompactViaLsRpc({
+  cascadeId,
+  endpoint = null,
+  callLsRpcFn = callLsRpc,
+  timeoutMs = 8000,
+} = {}) {
+  if (endpoint && endpoint.isRemote) {
+    return { ok: false, status: 'unsupported', reason: 'remote_endpoint_readonly' };
+  }
+  const cleanId = String(cascadeId || '').trim();
+  if (!cleanId) {
+    return { ok: false, status: 'skipped', reason: 'missing_cascade_id' };
+  }
+  const isDefaultRpc = callLsRpcFn === callLsRpc;
+  if (isDefaultRpc) {
+    if (!lsRuntimeEndpoint.baseUrl && lsRuntimeEndpoint.addr !== 'test.invalid') {
+      await ensureLsEndpointDiscovered({ force: false }).catch(() => false);
+    }
+    if (!lsRuntimeEndpoint.baseUrl) {
+      return { ok: false, status: 'unsupported', reason: 'ls_unavailable' };
+    }
+  }
+
+  let allTraj;
+  try {
+    allTraj = await callLsRpcFn('GetAllCascadeTrajectories', {}, 4000, null);
+  } catch (err) {
+    return { ok: false, status: 'failed', reason: `list_failed:${String(err?.message || err).slice(0, 100)}` };
+  }
+  const summaries =
+    allTraj?.trajectorySummaries && typeof allTraj.trajectorySummaries === 'object'
+      ? allTraj.trajectorySummaries
+      : {};
+  const targetLower = cleanId.toLowerCase();
+  let matchedId = '';
+  let targetSummary = null;
+  for (const [id, sum] of Object.entries(summaries)) {
+    if (String(id).toLowerCase() === targetLower) {
+      matchedId = id;
+      targetSummary = sum;
+      break;
+    }
+  }
+  if (!matchedId || !targetSummary) {
+    return { ok: false, status: 'skipped', reason: 'conversation_not_found' };
+  }
+  const ownParent = findSummaryParentId(targetSummary).toLowerCase();
+  if (ownParent && ownParent !== targetLower) {
+    return { ok: false, status: 'skipped', reason: 'not_main_conversation' };
+  }
+  if (isLsRunStatusBusy(targetSummary.status)) {
+    return { ok: false, status: 'skipped', reason: 'main_running' };
+  }
+  for (const [id, sum] of Object.entries(summaries)) {
+    if (String(id).toLowerCase() === targetLower) continue;
+    const pId = findSummaryParentId(sum).toLowerCase();
+    if (pId === targetLower && isLsRunStatusBusy(sum?.status)) {
+      return { ok: false, status: 'skipped', reason: 'subagent_running' };
+    }
+  }
+
+  let cascadeConfig = null;
+  let customAgentSpec = null;
+  const stepCount = Math.max(0, Number(targetSummary.stepCount || 0));
+  const rawLastUiIdx = Number(targetSummary.lastUserInputStepIndex);
+  const stepOffset = Number.isFinite(rawLastUiIdx) && rawLastUiIdx >= 0
+    ? Math.floor(rawLastUiIdx)
+    : Math.max(0, stepCount - 30);
+  if (stepCount > 0) {
+    try {
+      const stepsRes = await callLsRpcFn(
+        'GetCascadeTrajectorySteps',
+        {
+          cascadeId: matchedId,
+          stepOffset,
+          verbosity: 'CLIENT_TRAJECTORY_VERBOSITY_PROD_UI',
+        },
+        5000,
+        null
+      );
+      const steps = Array.isArray(stepsRes?.steps) ? stepsRes.steps : [];
+      let lastLiveStep = null;
+      let lastUserInputStep = null;
+      for (let i = steps.length - 1; i >= 0; i -= 1) {
+        const st = steps[i];
+        if (!st || String(st.status || '').toUpperCase().includes('REVERTED')) continue;
+        if (isStepWaitingOrRunning(st)) {
+          return { ok: false, status: 'skipped', reason: 'step_busy_or_waiting' };
+        }
+        if (!lastLiveStep) lastLiveStep = st;
+        if (!lastUserInputStep && st.type === 'CORTEX_STEP_TYPE_USER_INPUT') {
+          lastUserInputStep = st;
+        }
+      }
+      if (lastLiveStep?.type === 'CORTEX_STEP_TYPE_CHECKPOINT') {
+        return { ok: false, status: 'skipped', reason: 'already_compacted' };
+      }
+      if (lastUserInputStep) {
+        if (isCompactUserInputStep(lastUserInputStep) && lastLiveStep === lastUserInputStep) {
+          return { ok: false, status: 'skipped', reason: 'compact_already_queued' };
+        }
+        cascadeConfig =
+          lastUserInputStep.userInput?.userConfig ||
+          lastUserInputStep.userInput?.lastUserConfig ||
+          null;
+        customAgentSpec = lastUserInputStep.userInput?.userAgentSpec || null;
+      }
+    } catch (err) {
+      return { ok: false, status: 'failed', reason: `steps_failed:${String(err?.message || err).slice(0, 100)}` };
+    }
+  }
+
+  let compactCmd = null;
+  try {
+    const slashRes = await callLsRpcFn('GetSlashCommands', { cascadeId: matchedId }, 4000, null);
+    const commands = Array.isArray(slashRes?.commands) ? slashRes.commands : [];
+    compactCmd = commands.find((cmd) => {
+      const info = cmd?.info || cmd;
+      const name = String(info?.name || '').trim().toLowerCase();
+      const type = info?.type;
+      const isSystem =
+        type === undefined ||
+        type === null ||
+        type === 1 ||
+        String(type).toUpperCase() === 'SLASH_COMMAND_TYPE_SYSTEM';
+      return name === 'compact' && isSystem;
+    }) || null;
+  } catch {
+    return { ok: false, status: 'unsupported', reason: 'slash_commands_unavailable' };
+  }
+  if (!compactCmd) {
+    return { ok: false, status: 'unsupported', reason: 'compact_command_unavailable' };
+  }
+
+  const slashInfo = compactCmd.info && typeof compactCmd.info === 'object'
+    ? compactCmd.info
+    : { name: 'compact', type: 'SLASH_COMMAND_TYPE_SYSTEM' };
+  const sendBody = {
+    cascadeId: matchedId,
+    items: [
+      {
+        item: {
+          slashCommand: {
+            info: slashInfo,
+          },
+        },
+      },
+    ],
+    ...(cascadeConfig ? { cascadeConfig } : {}),
+    ...(customAgentSpec ? { customAgentSpec } : {}),
+  };
+  try {
+    await callLsRpcFn('SendUserCascadeMessage', sendBody, Math.max(2000, Number(timeoutMs) || 8000), null);
+    return {
+      ok: true,
+      status: 'triggered',
+      reason: 'dispatched',
+      cascadeId: matchedId,
+      hasPreservedConfig: Boolean(cascadeConfig),
+    };
+  } catch (err) {
+    return { ok: false, status: 'failed', reason: String(err?.message || err || 'rpc_failed').slice(0, 160) };
+  }
 }

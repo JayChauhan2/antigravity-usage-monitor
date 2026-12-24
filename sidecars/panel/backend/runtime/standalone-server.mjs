@@ -818,7 +818,10 @@ export function createStandaloneWebServer(options = {}) {
       return;
     }
     if (
-      (pathname === '/api/network-proxy' || pathname === '/api/bridge/relaunch') &&
+      (pathname === '/api/network-proxy' ||
+        pathname === '/api/bridge/relaunch' ||
+        pathname === '/api/developer-radar' ||
+        pathname === '/api/prompt-cache/auto-compact') &&
       !isLoopbackClient
     ) {
       sendResponse(
@@ -827,7 +830,7 @@ export function createStandaloneWebServer(options = {}) {
         'application/json; charset=utf-8',
         JSON.stringify({
           ok: false,
-          error: 'Host network proxy and relaunch controls are only allowed from loopback clients',
+          error: 'Host network proxy, developer radar, and relaunch controls are only allowed from loopback clients',
         })
       );
       return;
@@ -895,7 +898,8 @@ export function createStandaloneWebServer(options = {}) {
         data &&
         typeof data === 'object' &&
         (typeof data.__networkProxyAction === 'string' ||
-          typeof data.__bridgeAction === 'string') &&
+          typeof data.__bridgeAction === 'string' ||
+          typeof data.__developerRadarAction === 'string') &&
         !isLoopbackClient
       ) {
         sendResponse(
@@ -1038,10 +1042,16 @@ export function createStandaloneWebServer(options = {}) {
   async function stop() {
     const [
       { stopLocalBackgroundCacheRebuild },
+      { flushAccountQuotaHistoryNow },
+      { flushQuotaReservationStateNow },
+      { flushSafetyMonitorStateNow },
       { flushAllEndpointCachesNow },
       { shutdownSessionPages },
     ] = await Promise.all([
       import('../scanner/background-drain.mjs'),
+      import('../quota/account-history.mjs'),
+      import('../quota/reservation-tracker.mjs'),
+      import('../safety/scanner.mjs'),
       import('../upstream/endpoints.mjs'),
       import('../sessions/pages.mjs'),
     ]);
@@ -1055,7 +1065,18 @@ export function createStandaloneWebServer(options = {}) {
     } catch {
       // Ignore session scan worker termination errors during shutdown
     }
-    flushAllEndpointCachesNow();
+    for (const flushFn of [
+      flushAccountQuotaHistoryNow,
+      flushQuotaReservationStateNow,
+      flushSafetyMonitorStateNow,
+      flushAllEndpointCachesNow,
+    ]) {
+      try {
+        flushFn();
+      } catch {
+        // Ignore cache flush errors during shutdown
+      }
+    }
     const srv = server;
     server = null;
     boundPort = 0;

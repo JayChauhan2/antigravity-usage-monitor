@@ -59,6 +59,7 @@ export const SessionMigrationCard = defineComponent({
     let catalog = null;
     let hasLoadedOnce = false;
     let isLoading = false;
+    let isPartial = false;
     let isMigrating = false;
     let destroyed = false;
     let migrationEpoch = 0;
@@ -411,7 +412,7 @@ export const SessionMigrationCard = defineComponent({
       }
       ensureBodyMounted();
       syncModeControls();
-      patchAttr(refreshBtn, 'disabled', isLoading || isMigrating);
+      patchAttr(refreshBtn, 'disabled', isLoading || isPartial || isMigrating);
 
       const detected = getDetectedClients();
       const sourceOptions = detected
@@ -547,7 +548,9 @@ export const SessionMigrationCard = defineComponent({
       };
 
       const metaParts = [t('settings.oth.migStepsUnit', { count: item.stepCount })];
-      if (item.sizeTruncated || Number(item.sizeBytes || 0) > 0) {
+      if (item.sizePending) {
+        metaParts.push('…');
+      } else if (item.sizeTruncated || Number(item.sizeBytes || 0) > 0) {
         metaParts.push((item.sizeTruncated ? '≥ ' : '') + formatCompactBytes(item.sizeBytes));
       }
       const age = smigFormatAge(item.lastModifiedMs);
@@ -716,17 +719,21 @@ export const SessionMigrationCard = defineComponent({
 
     let catalogLoadSeq = 0;
 
-    function applyCatalog(nextCatalog) {
+    function applyCatalog(nextCatalog, options = undefined) {
       if (destroyed) return;
-      catalogLoadSeq += 1;
-      hasLoadedOnce = true;
-      isLoading = false;
-      if (refreshBtn) patchAttr(refreshBtn, 'disabled', false);
+      const partial = Boolean(options?.partial);
+      if (!partial) {
+        catalogLoadSeq += 1;
+        hasLoadedOnce = true;
+        isLoading = false;
+      }
+      isPartial = partial;
+      if (refreshBtn) patchAttr(refreshBtn, 'disabled', isLoading || isPartial || isMigrating);
       if (nextCatalog && typeof nextCatalog === 'object') {
         catalog = nextCatalog;
         ensureValidSelectionDefaults();
         syncControlsAndList();
-      } else {
+      } else if (!partial) {
         catalog = null;
         patchAttr(rootEl, 'hidden', true);
         props?.onStateChange?.({ status: 'unavailable' });
@@ -785,9 +792,11 @@ export const SessionMigrationCard = defineComponent({
       if (destroyed) return;
       catalogLoadSeq += 1;
       isLoading = false;
+      isPartial = false;
       if (refreshBtn) patchAttr(refreshBtn, 'disabled', false);
       const reason = String(errMsg || 'scan_failed');
-      if (!catalog) {
+      if (!catalog || catalog.partial) {
+        catalog = null;
         patchAttr(rootEl, 'hidden', true);
         props?.onStateChange?.({ status: 'error', error: reason });
       } else {
@@ -801,6 +810,7 @@ export const SessionMigrationCard = defineComponent({
       isMigrating = false;
       catalogLoadSeq += 1;
       isLoading = false;
+      isPartial = false;
       hasLoadedOnce = false;
       catalog = null;
       selectedIds.clear();

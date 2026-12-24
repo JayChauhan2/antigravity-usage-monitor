@@ -18,7 +18,10 @@ import {
   tcsRekeyBackup,
 } from './json-files.mjs';
 import { hasBuiltinNodeSqlite } from '../sqlite/client.mjs';
+import { existsSync } from 'node:fs';
 import { createTrajectorySqliteLedger } from '../ledger/store.mjs';
+import { searchInMemoryTrajectoryEntries } from '../ledger/search.mjs';
+import { tslReadLedgerVersionMeta } from '../ledger/read.mjs';
 import { DEFAULT_REDACTED_SESSION_TITLE, computePrecomputedStepFlags, redactLedgerMetaObject, redactLedgerStepDetailObject } from '../ledger/codec.mjs';
 import { isPlainObject } from '../../core/http-helpers.mjs';
 
@@ -67,6 +70,9 @@ function tcsAssignNextAccountingRev(entry) {
  *   writeCacheFn?: (filePath: string, cacheObj: Record<string, any>) => boolean,
  *   shouldBypassThrottleFn?: (allowThrottleInTest: boolean) => boolean,
  *   registerExitHook?: boolean,
+ *   brainDirs?: string[] | null,
+ *   reuseWriteConnection?: boolean,
+ *   writeConnIdleMs?: number,
  * }} options
  */
 export function createTrajectoryCacheStore({
@@ -78,6 +84,9 @@ export function createTrajectoryCacheStore({
   writeCacheFn = null,
   shouldBypassThrottleFn = () => false,
   registerExitHook = false,
+  brainDirs = null,
+  reuseWriteConnection = false,
+  writeConnIdleMs = 120_000,
 }) {
   let maxHotSessions = Math.max(1, Math.floor(Number(hotSessionLimit) || DEFAULT_HOT_SESSION_LRU_LIMIT));
   const useSqlite =
@@ -96,6 +105,9 @@ export function createTrajectoryCacheStore({
         sqliteFilePath,
         legacyJsonPath: cacheFilePath,
         loadJsonFn,
+        brainDirs,
+        reuseWriteConnection,
+        writeConnIdleMs,
       })
     : null;
 
@@ -458,6 +470,7 @@ export function createTrajectoryCacheStore({
     }
 
     cancelFlushTimer();
+    cancelSearchBackfill();
     loadedOnce = true;
     cacheObj = retainedEntries;
     sharedEntries = null;
@@ -480,10 +493,42 @@ export function createTrajectoryCacheStore({
     return true;
   }
 
+  let searchTimer = null;
+  function cancelSearchBackfill() {
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+
+  // 每轮只构建少量文档，在事务之间让出事件循环。失败时由下一次搜索恢复。
+  function scheduleSearchBackfill(progress, dirs, geminiDir) {
+    if (!progress?.remaining || !progress.indexed || searchTimer || typeof setTimeout !== 'function') return;
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      try {
+        const batch = sqliteLedger.backfillSearchIndex({ maxBatch: 8, budgetMs: 10, brainDirs: dirs, geminiDir });
+        scheduleSearchBackfill(batch, dirs, geminiDir);
+      } catch { /* retry on demand */ }
+    }, 40);
+    searchTimer.unref?.();
+  }
+
+  function closeSqliteConnection() {
+    cancelSearchBackfill();
+    try {
+      sqliteLedger?.close?.();
+    } catch {
+      // Ignore close error
+    }
+  }
+
   if (registerExitHook && typeof process !== 'undefined' && typeof process?.once === 'function') {
     process.once('exit', () => {
-      if (loadedOnce && state.needsSave) {
-        flushTrajectoryCacheNow();
+      try {
+        if (loadedOnce && state.needsSave) {
+          flushTrajectoryCacheNow();
+        }
+      } finally {
+        closeSqliteConnection();
       }
     });
   }
@@ -505,6 +550,8 @@ export function createTrajectoryCacheStore({
     cacheFilePath,
     sqliteFilePath: useSqlite ? sqliteFilePath : '',
     isSqliteBacked: useSqlite,
+    isLoaded: () => loadedOnce,
+    getSqliteFilePath: () => (useSqlite ? sqliteFilePath : ''),
     cacheState: state,
     cancelFlushTimer,
     syncExternalChangesNow,
@@ -514,6 +561,17 @@ export function createTrajectoryCacheStore({
     getSessionScanOverlay() {
       if (!loadedOnce) return null;
       if (!useSqlite) return { replace: true, entries: Object.entries(cacheObj) };
+      const localVer = sqliteLedger?.getLocalVersion?.();
+      const diskVer = localVer ? tslReadLedgerVersionMeta(sqliteFilePath) : null;
+      const diskSynced = Boolean(
+        diskVer &&
+          localVer &&
+          diskVer.epoch === localVer.epoch &&
+          diskVer.writeSeq === localVer.writeSeq
+      );
+      if (diskSynced && !pendingEpochBump) {
+        return { replace: true, entries: Object.entries(cacheObj) };
+      }
       const entries = [];
       for (const id of dirtyUpserts) entries.push([id, cacheObj[byLower.get(id)]]);
       for (const id of dirtyRemovals) entries.push([id, null]);
@@ -848,8 +906,46 @@ export function createTrajectoryCacheStore({
         pairs: movedPairs,
       };
     },
+    backfillSearchIndex(options = {}) {
+      ensureLoaded();
+      if (useSqlite && sqliteLedger) {
+        if (dirtyUpserts.size > 0 || dirtyRemovals.size > 0 || pendingEpochBump) {
+          flushTrajectoryCacheNow();
+        }
+        return sqliteLedger.backfillSearchIndex(options);
+      }
+      return { indexed: 0, remaining: 0 };
+    },
+    searchSessions(options = {}) {
+      if (useSqlite && sqliteLedger) {
+        // 已有账本可直接查索引；首次迁移和异常恢复仍走正常初始化。
+        if (!loadedOnce && (!existsSync(sqliteFilePath) || (cacheFilePath && existsSync(cacheFilePath)))) ensureLoaded();
+        if (loadedOnce) syncExternalIfDue();
+        if (dirtyUpserts.size > 0 || dirtyRemovals.size > 0 || pendingEpochBump) {
+          flushTrajectoryCacheNow();
+        }
+        let result;
+        try {
+          result = sqliteLedger.searchSessions(options);
+        } catch (err) {
+          if (loadedOnce) throw err;
+          ensureLoaded();
+          result = sqliteLedger.searchSessions(options);
+        }
+        if (!options.readOnly && options.allowWriteBackfill !== false && options.maxBackfill == null) {
+          scheduleSearchBackfill(result.backfill, options.brainDirs, options.geminiDir);
+        }
+        return result;
+      }
+      ensureLoaded();
+      return searchInMemoryTrajectoryEntries(Object.entries(cacheObj), {
+        ...options,
+        brainDirs: options.brainDirs || brainDirs,
+      });
+    },
     persistTrajectoryCacheIfNeeded,
     flushTrajectoryCacheNow,
+    closeSqliteConnection,
     clearCache,
   };
 }

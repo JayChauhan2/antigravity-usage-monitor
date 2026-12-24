@@ -71,8 +71,99 @@ test('accepts a shared OAuth credential or refresh token, and rejects other cred
   })));
   assert.equal(saved.token.access_token, 'example-access');
   assert.equal(saved.token.expiry, '2027-01-15T08:00:00.000Z');
+
+  // CLIProxyAPI exported Antigravity JSON (`type: "antigravity"`, `expired`, CPA hints)
+  const cpaSaved = JSON.parse(normalizeAccountCredential(JSON.stringify({
+    access_token: 'ya29.synthetic-cpa-access',
+    antigravity_capability_hints: { endpoint: 'https://daily-cloudcode-pa.googleapis.com', model_ids: ['gemini-3-flash'] },
+    cpa_signature_cache_grant: 'grant:synthetic-grant',
+    cpa_signature_cache_grant_binding: 'grant:synthetic-binding',
+    disabled: false,
+    email: 'synthetic-cpa@example.com',
+    expired: '2026-12-08T14:28:02+08:00',
+    expires_in: 3599,
+    priority: -10,
+    project_id: 'aicode-consumers',
+    refresh_token: refreshToken,
+    timestamp: 1796707683252,
+    type: 'antigravity',
+  })));
+  assert.deepEqual(cpaSaved, {
+    auth_method: 'consumer',
+    token: {
+      access_token: 'ya29.synthetic-cpa-access',
+      refresh_token: refreshToken,
+      token_type: 'Bearer',
+      expiry: '2026-12-08T06:28:02.000Z',
+    },
+  });
+  assert.equal(
+    normalizeAccountCredential(JSON.stringify({ type: 'antigravity', refresh_token: refreshToken, expired: 'not-a-date' })),
+    null
+  );
+  assert.equal(
+    normalizeAccountCredential(JSON.stringify({
+      type: 'antigravity',
+      client_id: 'evil-third-party.apps.googleusercontent.com',
+      refresh_token: refreshToken,
+    })),
+    null
+  );
+
   assert.equal(normalizeAccountCredential(JSON.stringify({ auth_method: 'enterprise', refresh_token: refreshToken })), null);
   assert.equal(normalizeAccountCredential('example-api-key'), null);
+});
+
+test('importing CPA Antigravity JSON verifies real OAuth email and strips CPA metadata before vault save', async () => {
+  const cpaJson = JSON.stringify({
+    access_token: 'ya29.synthetic-cpa-access',
+    antigravity_capability_hints: { endpoint: 'https://daily-cloudcode-pa.googleapis.com' },
+    cpa_signature_cache_grant: 'grant:synthetic-grant',
+    email: 'spoofed-cpa@example.com',
+    expired: '2026-12-08T14:28:02+08:00',
+    refresh_token: '1//synthetic-cpa-refresh-token',
+    type: 'antigravity',
+  });
+  let storedReq = null;
+  const res = await handleAccountCredentialAction(
+    { action: 'save', credential: cpaJson },
+    {
+      platform: 'win32',
+      resolveCredential: async (cred, opts) => {
+        assert.equal(opts.refresh, true);
+        assert.equal(cred.token.refresh_token, '1//synthetic-cpa-refresh-token');
+        assert.equal(cred.token.expiry, '2026-12-08T06:28:02.000Z');
+        return {
+          email: 'Verified-Owner@example.com',
+          credential: {
+            token: {
+              access_token: 'ya29.fresh-access',
+              refresh_token: '1//synthetic-cpa-refresh-token',
+              token_type: 'Bearer',
+              expiry: new Date(Date.now() + 3600_000).toISOString(),
+            },
+            auth_method: 'consumer',
+          },
+        };
+      },
+      store: async (req) => {
+        storedReq = req;
+        return { accounts: [req.email], selectedEmail: '', quotas: {} };
+      },
+    }
+  );
+  assert.deepEqual(res, {
+    supported: true,
+    accounts: ['verified-owner@example.com'],
+    selectedEmail: '',
+    quotas: {},
+  });
+  assert.equal(storedReq.action, 'save');
+  assert.equal(storedReq.email, 'verified-owner@example.com');
+  assert.deepEqual(JSON.parse(storedReq.credential), {
+    token: { refresh_token: '1//synthetic-cpa-refresh-token', token_type: 'Bearer' },
+    auth_method: 'consumer',
+  });
 });
 
 test('import uses the verified email and switches only after checking the credential identity', async () => {
@@ -448,13 +539,18 @@ test('enforces OAuth client_id allowlist, minimizes at-rest vault payload, and v
   assert.equal(verifyAccountActionNonce(nonce, 1_700_000_000_000 + 45 * 60_000), false);
 
   // Default risk gate blocks mutations until accepted, and list returns riskLocked without vault access
-  const riskBlockedRes = await executeAccountCredentialAction({
-    action: 'remove',
-    email: 'a@example.com',
-  });
+  const riskBlockedRes = await executeAccountCredentialAction(
+    {
+      action: 'remove',
+      email: 'a@example.com',
+    },
+    { loadSettingsFn: () => ({}) }
+  );
   assert.equal(JSON.parse(riskBlockedRes.body).error, 'riskNotAccepted');
 
-  const riskLockedList = JSON.parse((await executeAccountCredentialAction(undefined)).body);
+  const riskLockedList = JSON.parse(
+    (await executeAccountCredentialAction(undefined, { loadSettingsFn: () => ({}) })).body
+  );
   assert.equal(riskLockedList.riskLocked, true);
   assert.deepEqual(riskLockedList.accounts, []);
 
@@ -2472,23 +2568,15 @@ function assertNoCaseInsensitiveDuplicateKeys(value, path = '$') {
   }
 }
 
-test('Issue #125: win32 switch strips proxyProfile.envSet to avoid PowerShell 5.1 duplicate keys while preserving POSIX envSet', async () => {
+test('Account switch omits host proxyProfile across platforms and account-credentials.ps1 parses cleanly on Windows', async () => {
   const savedCred = normalizeAccountCredential('1//issue125-refresh-token-1234567890');
-  const manualProxySettings = {
-    networkProxyMode: 'manual',
-    networkProxyUrl: 'http://127.0.0.1:7890',
-    networkProxyBypass: 'localhost,127.0.0.1,::1,*.corp.local',
-    networkProxyForceHttp1: true,
-  };
 
-  async function captureSwitchRequest(platform, settings, env = {}) {
+  async function captureSwitchRequest(platform) {
     let captured = null;
     const res = await handleAccountCredentialAction(
       { action: 'switch', email: 'proxy-user@example.com' },
       {
         platform,
-        getSettings: () => settings,
-        env,
         resolveCredential: async (cred) => ({ email: 'proxy-user@example.com', credential: cred }),
         store: async (req) => {
           if (req.action === 'read') return { credential: savedCred };
@@ -2505,54 +2593,17 @@ test('Issue #125: win32 switch strips proxyProfile.envSet to avoid PowerShell 5.
     return captured;
   }
 
-  // 1. win32 with active manual proxy omits envSet, keeps all PS1 proxy fields, and has zero case-insensitive key collisions
-  const winActiveReq = await captureSwitchRequest('win32', manualProxySettings);
-  assert.equal(Object.hasOwn(winActiveReq.proxyProfile, 'envSet'), false);
-  assert.deepEqual(Object.keys(winActiveReq.proxyProfile).sort(), [
-    'active',
-    'bypass',
-    'chromiumBypass',
-    'chromiumServer',
-    'clearManaged',
-    'forceHttp1',
-    'specKey',
-    'url',
-  ]);
-  assert.equal(winActiveReq.proxyProfile.active, true);
-  assert.equal(winActiveReq.proxyProfile.clearManaged, false);
-  assert.equal(winActiveReq.proxyProfile.url, 'http://127.0.0.1:7890');
-  assert.equal(winActiveReq.proxyProfile.bypass, 'localhost,127.0.0.1,::1,*.corp.local');
-  assert.ok(winActiveReq.proxyProfile.specKey.startsWith('manual|'));
-  assert.equal(winActiveReq.proxyProfile.forceHttp1, true);
-  assert.equal(winActiveReq.proxyProfile.chromiumServer, 'http://127.0.0.1:7890');
-  assert.equal(winActiveReq.proxyProfile.chromiumBypass, 'localhost;127.0.0.1;[::1];*.corp.local');
-  assertNoCaseInsensitiveDuplicateKeys(winActiveReq);
-
-  // 2. win32 disabling proxy while previously managed still forwards clearManaged=true without envSet
-  const winClearReq = await captureSwitchRequest(
-    'win32',
-    { networkProxyMode: 'off' },
-    { USAGE_MONITOR_PROXY_SPEC: 'manual|deadbeef|localhost|auto' }
-  );
-  assert.equal(Object.hasOwn(winClearReq.proxyProfile, 'envSet'), false);
-  assert.equal(winClearReq.proxyProfile.active, false);
-  assert.equal(winClearReq.proxyProfile.clearManaged, true);
-  assertNoCaseInsensitiveDuplicateKeys(winClearReq);
-
-  // 3. Non-win32 platforms (darwin & linux) preserve full proxyProfile including envSet & chromiumArgs
-  for (const posixPlatform of ['darwin', 'linux']) {
-    const posixReq = await captureSwitchRequest(posixPlatform, manualProxySettings);
-    assert.equal(posixReq.proxyProfile.active, true);
-    assert.equal(posixReq.proxyProfile.envSet?.HTTP_PROXY, 'http://127.0.0.1:7890');
-    assert.equal(posixReq.proxyProfile.envSet?.http_proxy, 'http://127.0.0.1:7890');
-    assert.equal(posixReq.proxyProfile.envSet?.HTTPS_PROXY, 'http://127.0.0.1:7890');
-    assert.equal(posixReq.proxyProfile.envSet?.https_proxy, 'http://127.0.0.1:7890');
-    assert.ok(Array.isArray(posixReq.proxyProfile.chromiumArgs) && posixReq.proxyProfile.chromiumArgs.length === 2);
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const req = await captureSwitchRequest(platform);
+    assert.equal(Object.hasOwn(req, 'proxyProfile'), false, `scheduleSwitch on ${platform} must not attach host proxyProfile`);
+    assertNoCaseInsensitiveDuplicateKeys(req);
   }
 
-  // 4. On Windows, verify PowerShell 5.1 AST parse, live ConvertFrom-Json round-trip, and runWindowsCredentialStore defense-in-depth
+  const ps1Path = fileURLToPath(new URL('../backend/accounts/account-credentials.ps1', import.meta.url));
+  const ps1Source = await readFile(ps1Path, 'utf8');
+  assert.doesNotMatch(ps1Source, /USAGE_MONITOR_PROXY_SPEC|--proxy-server|proxyProfile/);
+
   if (process.platform === 'win32') {
-    const ps1Path = fileURLToPath(new URL('../backend/accounts/account-credentials.ps1', import.meta.url));
     const psExe = join(
       process.env.SystemRoot || 'C:\\Windows',
       'System32',
@@ -2573,48 +2624,12 @@ test('Issue #125: win32 switch strips proxyProfile.envSet to avoid PowerShell 5.
     );
     assert.equal(parseCheck.status, 0, `account-credentials.ps1 failed PowerShell ParseFile: ${parseCheck.stderr}`);
 
-    const jsonRoundTrip = spawnSync(
-      psExe,
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '$obj = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()); ConvertTo-Json -InputObject $obj.proxyProfile -Compress',
-      ],
-      { input: JSON.stringify(winActiveReq), encoding: 'utf8', windowsHide: true, timeout: 10000 }
-    );
-    assert.equal(jsonRoundTrip.status, 0, `Windows PowerShell ConvertFrom-Json failed: ${jsonRoundTrip.stderr}`);
-    const parsedProxy = JSON.parse(jsonRoundTrip.stdout.trim());
-    assert.equal(parsedProxy.active, true);
-    assert.equal(parsedProxy.clearManaged, false);
-    assert.equal(parsedProxy.url, 'http://127.0.0.1:7890');
-    assert.equal(parsedProxy.bypass, 'localhost,127.0.0.1,::1,*.corp.local');
-    assert.equal(parsedProxy.forceHttp1, true);
-    assert.equal(parsedProxy.chromiumServer, 'http://127.0.0.1:7890');
-    assert.equal(parsedProxy.chromiumBypass, 'localhost;127.0.0.1;[::1];*.corp.local');
-
-    // Negative check: raw unprojected POSIX payload with envSet triggers the exact PS 5.1 duplicate-key crash
-    const darwinReq = await captureSwitchRequest('darwin', manualProxySettings);
-    const rawFailCheck = spawnSync(
-      psExe,
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '$ErrorActionPreference = "Stop"; [void](ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()))',
-      ],
-      { input: JSON.stringify(darwinReq), encoding: 'utf8', windowsHide: true, timeout: 10000 }
-    );
-    assert.notEqual(rawFailCheck.status, 0, 'Unprojected envSet payload must fail PowerShell 5.1 ConvertFrom-Json');
-
-    // Defense-in-depth: runWindowsCredentialStore sanitizes raw proxyProfile even if called directly
     const dir = await mkdtemp(fileURLToPath(new URL('../.account-proxy-test-', import.meta.url)));
     const vault = join(dir, 'test.dpapi');
     try {
       const listRes = await runWindowsCredentialStore({
         action: 'list',
         vault,
-        proxyProfile: darwinReq.proxyProfile,
       });
       assert.deepEqual(listRes, { accounts: [], selectedEmail: '', quotas: {} });
     } finally {
@@ -2670,4 +2685,490 @@ test('Issue #125: account-credentials.ps1 enforces hub-first multi-round Stop-Ac
     /Invoke-CimMethod\s+-ClassName\s+Win32_Process\s+-MethodName\s+Create\s+-Arguments\s+@\{\s*CommandLine\s*=/,
     'Schedule-AccountSwitch must never call Win32_Process.Create without ProcessStartupInformation(ShowWindow=0)'
   );
+});
+
+test('account-quota-history throttles active writes to 30s, keeps idle small reset drifts silent, and flushes via trailing timer', async () => {
+  const T0 = Date.parse('2026-12-13T10:00:00.000Z');
+  const RESET_5H = new Date(T0 + 3 * 3600_000).toISOString();
+  const RESET_WK = new Date(T0 + 5 * 24 * 3600_000).toISOString();
+  let saveCount = 0;
+  let lastSaved = null;
+  const tracker = createAccountQuotaHistoryTracker({
+    loadState: () => null,
+    saveState: (payload) => {
+      saveCount += 1;
+      lastSaved = JSON.parse(JSON.stringify(payload));
+    },
+    persistMinIntervalMs: 30_000,
+    enableTrailingTimer: false,
+  });
+
+  // Initial snapshot persists immediately
+  tracker.recordSnapshot(
+    'io@example.com',
+    [{ poolKey: 'Gemini', remainingPct: 90.0, weeklyRemainingPct: 80.0, resetTime: RESET_5H, weeklyResetTime: RESET_WK }],
+    T0,
+    { isActiveHost: true }
+  );
+  assert.equal(saveCount, 1);
+
+  // Small resetTime drift on idle unused pool stays silent even after >30s
+  tracker.recordSnapshot(
+    'io@example.com',
+    [{
+      poolKey: 'Gemini',
+      remainingPct: 90.0,
+      weeklyRemainingPct: 80.0,
+      resetTime: new Date(T0 + 3 * 3600_000 + 60_000).toISOString(),
+      weeklyResetTime: RESET_WK,
+    }],
+    T0 + 45_000,
+    { isActiveHost: true }
+  );
+  assert.equal(saveCount, 1, 'small reset drift without quota change does not trigger periodic disk writes');
+
+  // Real quota drop after >= 30s persists, then another drop 10s later is deferred
+  tracker.recordSnapshot(
+    'io@example.com',
+    [{ poolKey: 'Gemini', remainingPct: 89.2, weeklyRemainingPct: 79.8, resetTime: RESET_5H, weeklyResetTime: RESET_WK }],
+    T0 + 50_000,
+    { isActiveHost: true }
+  );
+  assert.equal(saveCount, 2);
+  tracker.recordSnapshot(
+    'io@example.com',
+    [{ poolKey: 'Gemini', remainingPct: 88.5, weeklyRemainingPct: 79.5, resetTime: RESET_5H, weeklyResetTime: RESET_WK }],
+    T0 + 60_000,
+    { isActiveHost: true }
+  );
+  assert.equal(saveCount, 2, 'quota drop inside 30s throttle window defers disk rewrite');
+  tracker.flush(T0 + 61_000);
+  assert.equal(saveCount, 3, 'explicit flush persists deferred point immediately');
+  assert.equal(lastSaved.accounts['io@example.com'].pools.Gemini.points.at(-1)[1], 88.5);
+
+  // Trailing timer flushes deferred update automatically when enabled
+  let timerSaves = 0;
+  const timerTracker = createAccountQuotaHistoryTracker({
+    loadState: () => null,
+    saveState: () => {
+      timerSaves += 1;
+    },
+    persistMinIntervalMs: 40,
+    enableTrailingTimer: true,
+  });
+  timerTracker.recordSnapshot('io@example.com', [{ poolKey: 'Gemini', remainingPct: 95.0 }], T0);
+  timerTracker.recordSnapshot('io@example.com', [{ poolKey: 'Gemini', remainingPct: 94.0 }], T0 + 10);
+  assert.equal(timerSaves, 1);
+  await new Promise((r) => setTimeout(r, 90));
+  assert.equal(timerSaves, 2, 'trailing timer persisted deferred quota history point');
+  timerTracker.reset();
+});
+
+test('unified session credentials preserve unified flag through normalize, vault minimization, and OAuth resolution', async () => {
+  const rt = '1//synthetic-unified-refresh-token-2420';
+  const normalized = JSON.parse(
+    normalizeAccountCredential(
+      JSON.stringify({
+        token: { refresh_token: rt, access_token: 'ya29.short-lived', token_type: 'Bearer' },
+        auth_method: 'consumer',
+        unified: true,
+        id_token_email: 'unified@example.com',
+        writer_id: 'synthetic-writer',
+      })
+    )
+  );
+  assert.equal(normalized.unified, true);
+  assert.equal(normalized.token.refresh_token, rt);
+
+  const minimized = JSON.parse(serializeVaultCredential(normalized));
+  assert.deepEqual(minimized, {
+    token: { refresh_token: rt, token_type: 'Bearer' },
+    auth_method: 'consumer',
+    unified: true,
+  });
+
+  const resolved = await resolveGoogleCredential(normalized, {
+    refresh: true,
+    getClients: async () => [
+      { id: '1234567890-synthetic-test.apps.googleusercontent.com', secret: 'GOCSPX-synthetic-test-secret' },
+    ],
+    fetchFn: async (url) => {
+      if (String(url).includes('/token')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ access_token: 'ya29.fresh-unified', expires_in: 3600 }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ email: 'unified@example.com', verified_email: true }),
+      };
+    },
+  });
+  assert.equal(resolved.email, 'unified@example.com');
+  assert.equal(resolved.credential.unified, true);
+});
+
+test('POSIX capture and switch handle Antigravity 2.42+ unified session slot, legacy cleanup, and rollback', async (t) => {
+  const dir = await mkdtemp(fileURLToPath(new URL('../.account-unified-posix-', import.meta.url)));
+  t.after(async () => {
+    clearAccountVaultRuntimeState();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const keychain = new Map();
+  let failUnifiedDelete = false;
+  const runSpawn = (cmd, args, opts = {}) => {
+    assert.equal(cmd, '/usr/bin/security');
+    if (args[0] === 'find-generic-password') {
+      const key = `${args[2]}:${args[4]}`;
+      if (!keychain.has(key)) return { status: 44, stdout: '', stderr: 'SecKeychainSearchCopyNext: could not be found' };
+      return { status: 0, stdout: Buffer.from(keychain.get(key), 'utf8').toString('hex') + '\n', stderr: '' };
+    }
+    if (args[0] === '-i') {
+      const m = String(opts.input || '').match(/-s\s+"([^"]+)"\s+-a\s+"([^"]+)"\s+-X\s+([0-9a-f]+)/i);
+      assert.ok(m);
+      keychain.set(`${m[1]}:${m[2]}`, Buffer.from(m[3], 'hex').toString('utf8'));
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    if (args[0] === 'delete-generic-password') {
+      const key = `${args[2]}:${args[4]}`;
+      if (failUnifiedDelete && key === 'gemini:antigravity-unified') {
+        return { status: 1, stdout: '', stderr: 'simulated delete failure' };
+      }
+      const existed = keychain.delete(key);
+      return { status: existed ? 0 : 44, stdout: '', stderr: '' };
+    }
+    return { status: 1, stdout: '', stderr: 'unexpected' };
+  };
+
+  const geminiDir = join(dir, '.gemini');
+  await mkdir(geminiDir, { recursive: true });
+  const legacyFallback = join(geminiDir, 'jetski-standalone-oauth-token');
+  const unifiedFallback = join(geminiDir, 'jetski-standalone-oauth-token-unified');
+  const unifiedFlag = join(geminiDir, 'antigravity-unified-session');
+  const vaultPath = join(dir, 'vault', 'accounts.vault.json');
+  const statusFile = join(dir, 'vault', 'switch-state.json');
+
+  const unifiedHostCred = JSON.stringify({
+    token: { refresh_token: '1//unified-host-refresh-token-123456', token_type: 'Bearer' },
+    auth_method: 'consumer',
+    unified: true,
+    id_token_email: 'unified-user@example.com',
+  });
+  const staleLegacyHostCred = JSON.stringify({
+    token: { refresh_token: '1//stale-legacy-refresh-token-123456', token_type: 'Bearer' },
+    auth_method: 'consumer',
+    id_token_email: 'stale-legacy@example.com',
+  });
+  keychain.set('gemini:antigravity-unified', unifiedHostCred);
+  keychain.set('gemini:antigravity', staleLegacyHostCred);
+  await writeFile(unifiedFlag, '', 'utf8');
+  await writeFile(unifiedFallback, unifiedHostCred, 'utf8');
+  await writeFile(legacyFallback, staleLegacyHostCred, 'utf8');
+
+  let workerJob = null;
+  const store = (req) =>
+    runPosixCredentialStore(
+      {
+        ...req,
+        vault: vaultPath,
+        statusFile,
+        fallbacks: [legacyFallback],
+        unifiedFlagFile: unifiedFlag,
+        unifiedFallbacks: [unifiedFallback],
+      },
+      {
+        platform: 'darwin',
+        homeDir: dir,
+        env: {},
+        runSpawn,
+        spawnBackgroundWorker: async (job) => {
+          workerJob = job;
+        },
+      }
+    );
+
+  const options = {
+    platform: 'darwin',
+    store,
+    rpc: async () => ({ userStatus: { email: 'unified-user@example.com' } }),
+    resolveCredential: async (cred) => {
+      const rt = cred.token.refresh_token;
+      const isUni = cred.unified === true || rt.includes('unified-host');
+      const email = isUni ? 'unified-user@example.com' : 'legacy-target@example.com';
+      return {
+        email,
+        credential: {
+          token: {
+            access_token: `access-${email}`,
+            refresh_token: rt,
+            token_type: 'Bearer',
+            expiry: new Date(Date.now() + 3600_000).toISOString(),
+          },
+          auth_method: 'consumer',
+          id_token_email: email,
+          ...(isUni ? { unified: true } : {}),
+        },
+      };
+    },
+  };
+
+  // 1. Capture reads active unified slot (ignoring stale legacy slot) and preserves unified: true
+  const captured = await handleAccountCredentialAction({ action: 'capture' }, options);
+  assert.deepEqual(captured.accounts, ['unified-user@example.com']);
+
+  // 2. Save a legacy target account into vault
+  await handleAccountCredentialAction(
+    { action: 'save', credential: '1//legacy-target-refresh-token-123456' },
+    options
+  );
+
+  // 3. Schedule switch to legacy target; rollback restores unified flag & keychain on failure
+  const swLegacy = await handleAccountCredentialAction(
+    { action: 'switch', email: 'legacy-target@example.com' },
+    options
+  );
+  assert.equal(swLegacy.restarting, true);
+  assert.equal(workerJob.unified, false);
+
+  failUnifiedDelete = true;
+  const failedCommit = await runPosixCredentialStore(
+    { ...workerJob, action: 'switch' },
+    { platform: 'darwin', homeDir: dir, env: {}, runSpawn }
+  );
+  assert.ok(failedCommit.error);
+  assert.equal(existsSync(unifiedFlag), true, 'rollback must restore unified session flag');
+  assert.equal(
+    extractHostCredentialEmail(keychain.get('gemini:antigravity-unified')),
+    'unified-user@example.com'
+  );
+  assert.equal(
+    extractHostCredentialEmail(keychain.get('gemini:antigravity')),
+    'stale-legacy@example.com'
+  );
+  failUnifiedDelete = false;
+
+  // 4. Successful legacy switch writes legacy slot and clears unified flag, keyring, and unified fallback
+  const legacyCommit = await runPosixCredentialStore(
+    { ...workerJob, action: 'switch' },
+    { platform: 'darwin', homeDir: dir, env: {}, runSpawn }
+  );
+  assert.equal(legacyCommit.selectedEmail, 'legacy-target@example.com');
+  assert.equal(existsSync(unifiedFlag), false, 'legacy switch must remove unified session flag');
+  assert.equal(keychain.has('gemini:antigravity-unified'), false, 'legacy switch must remove unified keyring entry');
+  assert.equal(existsSync(unifiedFallback), false, 'legacy switch must remove unified fallback file');
+  assert.equal(extractHostCredentialEmail(keychain.get('gemini:antigravity')), 'legacy-target@example.com');
+
+  // 5. Switching back to unified account writes unified keyring + fallback and recreates unified flag
+  workerJob = null;
+  const swUnified = await handleAccountCredentialAction(
+    { action: 'switch', email: 'unified-user@example.com' },
+    options
+  );
+  assert.equal(swUnified.restarting, true);
+  assert.equal(workerJob.unified, true);
+
+  const unifiedCommit = await runPosixCredentialStore(
+    { ...workerJob, action: 'switch' },
+    { platform: 'darwin', homeDir: dir, env: {}, runSpawn }
+  );
+  assert.equal(unifiedCommit.selectedEmail, 'unified-user@example.com');
+  assert.equal(existsSync(unifiedFlag), true, 'unified switch must create unified session flag');
+  assert.equal(
+    extractHostCredentialEmail(keychain.get('gemini:antigravity-unified')),
+    'unified-user@example.com'
+  );
+  assert.equal(JSON.parse(keychain.get('gemini:antigravity-unified')).unified, true);
+  assert.equal(existsSync(unifiedFallback), true);
+});
+
+test(
+  'Windows account-credentials.ps1 reads unified slot first when flag exists and switches cleanly between legacy and unified slots',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const dir = await mkdtemp(fileURLToPath(new URL('../.account-unified-win-', import.meta.url)));
+    const suffix = `${process.pid}-${Date.now()}`;
+    const legacyTarget = `gemini:antigravity-test-${suffix}`;
+    const unifiedTarget = `gemini:antigravity-unified-test-${suffix}`;
+    const vault = join(dir, 'test.dpapi');
+    const legacyFallback = join(dir, 'jetski-standalone-oauth-token');
+    const unifiedFallback = join(dir, 'jetski-standalone-oauth-token-unified');
+    const unifiedFlag = join(dir, 'antigravity-unified-session');
+
+    t.after(async () => {
+      // Clean up isolated synthetic CredMan test targets
+      spawnSync(
+        'cmdkey.exe',
+        [`/delete:${legacyTarget}`],
+        { windowsHide: true, stdio: 'ignore' }
+      );
+      spawnSync(
+        'cmdkey.exe',
+        [`/delete:${unifiedTarget}`],
+        { windowsHide: true, stdio: 'ignore' }
+      );
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    const unifiedCred = JSON.stringify({
+      token: { refresh_token: '1//win-unified-refresh-token-123456', token_type: 'Bearer', access_token: '', expiry: '1970-01-01T00:00:00.000Z' },
+      auth_method: 'consumer',
+      unified: true,
+      id_token_email: 'win-unified@example.com',
+    });
+    const legacyCred = JSON.stringify({
+      token: { refresh_token: '1//win-legacy-refresh-token-123456', token_type: 'Bearer', access_token: '', expiry: '1970-01-01T00:00:00.000Z' },
+      auth_method: 'consumer',
+      id_token_email: 'win-legacy@example.com',
+    });
+
+    const baseReq = {
+      vault,
+      target: legacyTarget,
+      unifiedTarget,
+      unifiedFlagFile: unifiedFlag,
+      fallbacks: [legacyFallback],
+      unifiedFallbacks: [unifiedFallback],
+    };
+
+    // When both slots are absent, readCurrent must return noCurrentCredential cleanly
+    const emptyRead = await runWindowsCredentialStore({ ...baseReq, action: 'readCurrent', email: '' });
+    assert.deepEqual(emptyRead, { error: 'noCurrentCredential' });
+
+    await runWindowsCredentialStore({ ...baseReq, action: 'save', email: 'win-unified@example.com', credential: unifiedCred });
+    await runWindowsCredentialStore({ ...baseReq, action: 'save', email: 'win-legacy@example.com', credential: legacyCred });
+
+    // Switch to unified -> writes unifiedTarget, unifiedFallback, creates unifiedFlag
+    const toUnified = await runWindowsCredentialStore({
+      ...baseReq,
+      action: 'switch',
+      email: 'win-unified@example.com',
+      unified: true,
+      credential: unifiedCred,
+      restartClients: false,
+    });
+    assert.equal(toUnified.selectedEmail, 'win-unified@example.com');
+    assert.equal(existsSync(unifiedFlag), true);
+    assert.equal(existsSync(unifiedFallback), true);
+
+    // Seed stale legacy fallback too; readCurrent must still prefer unified slot while flag exists
+    await writeFile(legacyFallback, legacyCred, 'utf8');
+    const curUnified = await runWindowsCredentialStore({ ...baseReq, action: 'readCurrent', email: 'win-unified@example.com' });
+    assert.equal(extractHostCredentialEmail(curUnified.credential), 'win-unified@example.com');
+    assert.equal(JSON.parse(curUnified.credential).unified, true);
+
+    // Switch to legacy -> writes legacyTarget & legacyFallback, clears unifiedFlag, unifiedTarget, unifiedFallback
+    const toLegacy = await runWindowsCredentialStore({
+      ...baseReq,
+      action: 'switch',
+      email: 'win-legacy@example.com',
+      unified: false,
+      credential: legacyCred,
+      restartClients: false,
+    });
+    assert.equal(toLegacy.selectedEmail, 'win-legacy@example.com');
+    assert.equal(existsSync(unifiedFlag), false);
+    assert.equal(existsSync(unifiedFallback), false);
+    assert.equal(existsSync(legacyFallback), true);
+
+    const curLegacy = await runWindowsCredentialStore({ ...baseReq, action: 'readCurrent', email: 'win-legacy@example.com' });
+    assert.equal(extractHostCredentialEmail(curLegacy.credential), 'win-legacy@example.com');
+  }
+);
+
+test('WSL2 wsl-wincred aligns Windows unified session flag during readCurrent and switch', async (t) => {
+  const dir = await mkdtemp(fileURLToPath(new URL('../.account-unified-wsl-', import.meta.url)));
+  t.after(async () => {
+    clearAccountVaultRuntimeState();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const linuxGemini = join(dir, 'linux-home', '.gemini');
+  const winHome = join(dir, 'win-home');
+  const winGemini = join(winHome, '.gemini');
+  const winAppData = join(winHome, 'AppData', 'Roaming');
+  await mkdir(linuxGemini, { recursive: true });
+  await mkdir(winGemini, { recursive: true });
+  await mkdir(winAppData, { recursive: true });
+
+  const winUnifiedFlag = join(winGemini, 'antigravity-unified-session');
+  const linuxUnifiedFlag = join(linuxGemini, 'antigravity-unified-session');
+  const vaultPath = join(dir, 'vault', 'accounts.vault.json');
+  const statusFile = join(dir, 'vault', 'switch-state.json');
+
+  const credStore = new Map();
+  const unifiedHostCred = JSON.stringify({
+    token: { refresh_token: '1//wsl-unified-refresh-token-123456', token_type: 'Bearer' },
+    auth_method: 'consumer',
+    unified: true,
+    id_token_email: 'wsl-unified@example.com',
+  });
+  const legacyHostCred = JSON.stringify({
+    token: { refresh_token: '1//wsl-legacy-refresh-token-123456', token_type: 'Bearer' },
+    auth_method: 'consumer',
+    id_token_email: 'wsl-legacy@example.com',
+  });
+  credStore.set('gemini:antigravity-unified', unifiedHostCred);
+  credStore.set('gemini:antigravity', legacyHostCred);
+  // Only Windows side has unified flag (Linux ~/.gemini does NOT)
+  await writeFile(winUnifiedFlag, '', 'utf8');
+
+  const runSpawn = (cmd, args, opts = {}) => {
+    if (cmd === 'cmd.exe' && args.includes('echo %APPDATA%')) {
+      return { status: 0, stdout: 'C:\\Users\\Alice\\AppData\\Roaming\r\n', stderr: '' };
+    }
+    if (cmd === 'wslpath') {
+      return { status: 0, stdout: `${winAppData}\n`, stderr: '' };
+    }
+    if (cmd === 'powershell.exe') {
+      const op = opts.env?.UM_CRED_OP;
+      const target = opts.env?.UM_CRED_TARGET;
+      if (op === 'probe') return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      if (op === 'read') {
+        const val = credStore.get(target);
+        if (!val) return { status: 0, stdout: '{"ok":true,"exists":false}\n', stderr: '' };
+        return { status: 0, stdout: JSON.stringify({ ok: true, exists: true, data: Buffer.from(val, 'utf8').toString('base64') }) + '\n', stderr: '' };
+      }
+      if (op === 'write') {
+        const b64 = String(opts.input || '').trim();
+        credStore.set(target, Buffer.from(b64, 'base64').toString('utf8'));
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+      if (op === 'delete') {
+        credStore.delete(target);
+        return { status: 0, stdout: '{"ok":true}\n', stderr: '' };
+      }
+    }
+    return { status: 1, stdout: '', stderr: 'unexpected' };
+  };
+
+  const wslEnv = { WSL_DISTRO_NAME: 'Ubuntu', ANTIGRAVITY_GEMINI_DIR: linuxGemini };
+  const storeOpts = { platform: 'linux', homeDir: join(dir, 'linux-home'), env: wslEnv, runSpawn };
+  const baseReq = {
+    vault: vaultPath,
+    statusFile,
+    fallbacks: [join(linuxGemini, 'jetski-standalone-oauth-token')],
+    unifiedFlagFile: linuxUnifiedFlag,
+    unifiedFallbacks: [join(linuxGemini, 'jetski-standalone-oauth-token-unified')],
+  };
+
+  // 1. readCurrent prefers unified slot because Windows-side unified flag exists
+  const cur = await runPosixCredentialStore({ ...baseReq, action: 'readCurrent', email: '' }, storeOpts);
+  assert.equal(extractHostCredentialEmail(cur.credential), 'wsl-unified@example.com');
+
+  // 2. Save legacy & switch to legacy -> must remove Windows-side unified flag too
+  await runPosixCredentialStore({ ...baseReq, action: 'save', email: 'wsl-legacy@example.com', credential: legacyHostCred }, storeOpts);
+  await runPosixCredentialStore({ ...baseReq, action: 'save', email: 'wsl-unified@example.com', credential: unifiedHostCred }, storeOpts);
+  const swLegacy = await runPosixCredentialStore({ ...baseReq, action: 'switch', email: 'wsl-legacy@example.com', unified: false, credential: legacyHostCred }, storeOpts);
+  assert.equal(swLegacy.selectedEmail, 'wsl-legacy@example.com');
+  assert.equal(existsSync(winUnifiedFlag), false, 'legacy switch on WSL2 must clear Windows unified session flag');
+
+  // 3. Switch back to unified -> recreates both Linux and Windows unified flags
+  const swUnified = await runPosixCredentialStore({ ...baseReq, action: 'switch', email: 'wsl-unified@example.com', unified: true, credential: unifiedHostCred }, storeOpts);
+  assert.equal(swUnified.selectedEmail, 'wsl-unified@example.com');
+  assert.equal(existsSync(linuxUnifiedFlag), true);
+  assert.equal(existsSync(winUnifiedFlag), true, 'unified switch on WSL2 must recreate Windows unified session flag');
 });

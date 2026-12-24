@@ -23,6 +23,7 @@ import {
   formatSecondaryCostApprox,
   formatTokens,
   formatUsd,
+  getEffectiveTokenUnitSig,
   resolveMetricStageStyle,
 } from '../../core/formatters.js';
 import { CustomScrollbar } from '../ui/CustomScrollbar.js';
@@ -314,6 +315,14 @@ function buildQuotaHoverContent(meta) {
     if (meta.fullRef) {
       nodes.push(h('div', { className: 'quota-seg-tip-sub text-mono', text: meta.fullRef }));
     }
+    return nodes;
+  }
+  if (meta.kind === 'extChannel') {
+    const nodes = [h('div', { className: 'quota-seg-tip-line', text: meta.lineTotal })];
+    if (meta.modelsLine) {
+      nodes.push(h('div', { className: 'quota-seg-tip-sub text-mono', text: meta.modelsLine }));
+    }
+    nodes.push(h('div', { className: 'quota-seg-tip-sub', text: t('quota.extChannelTipNote') }));
     return nodes;
   }
   return null;
@@ -1245,7 +1254,124 @@ export function quotaPoolRowSig(item, idx) {
   const fw = item.fallbackWeekly;
   const qCfg = item.quotaCfg || {};
   const qStageSig = JSON.stringify(item.settings?.metricStageRules?.quota || null);
-  return `${getEffectiveLocale()}:${idx}:${item.poolLabel}:${item.isActivePool}:${Boolean(item.isPending)}:${Boolean(item.showReserved)}:${Boolean(item.showExternal)}:${item.quotaDisplayMode || 'used'}:${item.quotaResetTimeFormat || 'relative'}:${item.quotaPaceMarker || 'off'}:${qCfg.rowStyle || 'bar'}:${qCfg.showUsage !== false}:${qCfg.showResetTime !== false}:${qCfg.showPct !== false}:${qCfg.showReservedBar !== false}:${(qCfg.hiddenWindows || []).join(',')}:${qStageSig}:${item.displayCurrency || 'auto'}:${item.fxStatus?.source || ''}:${Number(item.fxStatus?.fetchedAtMs || 0)}:${item.minuteTick}:${item.poolData?.usedPct}:${item.poolData?.remainingPct}:${item.poolData?.reservedPct}:${item.poolData?.reservedLeaseCount}:${item.poolData?.externalUsedPct}:${item.poolData?.safetyReviewUsedPct}:${item.poolData?.resetTime}:${item.poolData?.weeklyUsedPct}:${item.poolData?.weeklyRemainingPct}:${item.poolData?.weeklyReservedPct}:${item.poolData?.weeklyReservedLeaseCount}:${item.poolData?.weeklyExternalUsedPct}:${item.poolData?.weeklySafetyReviewUsedPct}:${item.poolData?.weeklyResetTime}:${c5h?.tokens}:${c5h?.costUsd}:${c5h?.calls}:${cWk?.tokens}:${cWk?.costUsd}:${cWk?.calls}:${est?.eqFull5hUsd}:${est?.eqFull5hTokens}:${est?.eqFullWeeklyUsd}:${est?.eqFullWeeklyTokens}:${fw?.isOfficial}:${fw?.usedPct}:${fw?.remainingPct}:${fw?.resetTime}:${fw?.title}:${fw?.tokens}:${fw?.costUsd}:${fw?.calls}`;
+  return `${getEffectiveLocale()}:${getEffectiveTokenUnitSig()}:${idx}:${item.poolLabel}:${item.isActivePool}:${Boolean(item.isPending)}:${Boolean(item.showReserved)}:${Boolean(item.showExternal)}:${item.quotaDisplayMode || 'used'}:${item.quotaResetTimeFormat || 'relative'}:${item.quotaPaceMarker || 'off'}:${qCfg.rowStyle || 'bar'}:${qCfg.showUsage !== false}:${qCfg.showResetTime !== false}:${qCfg.showPct !== false}:${qCfg.showReservedBar !== false}:${(qCfg.hiddenWindows || []).join(',')}:${qStageSig}:${item.displayCurrency || 'auto'}:${item.fxStatus?.source || ''}:${Number(item.fxStatus?.fetchedAtMs || 0)}:${item.minuteTick}:${item.poolData?.usedPct}:${item.poolData?.remainingPct}:${item.poolData?.reservedPct}:${item.poolData?.reservedLeaseCount}:${item.poolData?.externalUsedPct}:${item.poolData?.safetyReviewUsedPct}:${item.poolData?.resetTime}:${item.poolData?.weeklyUsedPct}:${item.poolData?.weeklyRemainingPct}:${item.poolData?.weeklyReservedPct}:${item.poolData?.weeklyReservedLeaseCount}:${item.poolData?.weeklyExternalUsedPct}:${item.poolData?.weeklySafetyReviewUsedPct}:${item.poolData?.weeklyResetTime}:${c5h?.tokens}:${c5h?.costUsd}:${c5h?.calls}:${cWk?.tokens}:${cWk?.costUsd}:${cWk?.calls}:${est?.eqFull5hUsd}:${est?.eqFull5hTokens}:${est?.eqFullWeeklyUsd}:${est?.eqFullWeeklyTokens}:${fw?.isOfficial}:${fw?.usedPct}:${fw?.remainingPct}:${fw?.resetTime}:${fw?.title}:${fw?.tokens}:${fw?.costUsd}:${fw?.calls}`;
+}
+
+export function buildExternalChannelItems(
+  quotas,
+  { showUsage = true, displayCurrency = 'auto', fxStatus = null } = {}
+) {
+  const rawList = Array.isArray(quotas?.externalChannels) ? quotas.externalChannels : [];
+  if (rawList.length === 0) return [];
+  const effCurrency = normalizeDisplayCurrency(displayCurrency);
+  return rawList.map((ch) => {
+    const channelKey = String(ch?.channelKey || 'external_custom');
+    const label =
+      channelKey === 'gemini_api'
+        ? t('quota.extChannelGeminiApi')
+        : channelKey === 'vertex_ai'
+          ? t('quota.extChannelVertexAi')
+          : t('quota.extChannelCustom');
+    const sources = Array.isArray(ch?.sources) ? ch.sources.filter(Boolean) : [];
+    const models = Array.isArray(ch?.models) ? ch.models.filter(Boolean) : [];
+    const subTag =
+      channelKey === 'gemini_api'
+        ? ch?.keySuffix
+          ? `···${String(ch.keySuffix)}`
+          : ''
+        : channelKey === 'vertex_ai'
+          ? ch?.isAdc
+            ? 'ADC'
+            : sources[0] || ''
+          : sources.length > 1
+            ? `${sources[0]} +${sources.length - 1}`
+            : sources[0] || '';
+    const tot = ch?.total || ch?.cycleWeekly || {};
+    const hasActivity = Boolean(ch?.hasActivity || Number(tot.calls || 0) > 0);
+    const tokTotal = formatTokens(tot.tokens || 0);
+    const costNum = Number(tot.costUsd || 0);
+    const summaryText = hasActivity
+      ? showUsage && costNum > 0
+        ? t('quota.extChannelTotalCost', { tok: tokTotal, cost: formatUsd(costNum) })
+        : t('quota.extChannelTotalOnly', { tok: tokTotal })
+      : t('quota.extChannelActiveIdle');
+    return {
+      key: channelKey,
+      channelKey,
+      label,
+      subText: subTag ? `· ${subTag}` : '',
+      runtimeActive: Boolean(ch?.runtimeActive),
+      hasActivity,
+      summaryText,
+      models,
+      sources,
+      total: tot,
+      displayCurrency: effCurrency,
+      fxStatus,
+    };
+  });
+}
+
+export function externalChannelRowSig(item, idx) {
+  const tot = item.total || {};
+  return `${getEffectiveLocale()}:${getEffectiveTokenUnitSig()}:${idx}:${item.channelKey}:${item.label}:${item.subText}:${Boolean(item.runtimeActive)}:${Boolean(item.hasActivity)}:${item.summaryText}:${tot.tokens || 0}:${tot.costUsd || 0}:${tot.calls || 0}:${(item.models || []).join(',')}:${item.displayCurrency || 'auto'}:${item.fxStatus?.source || ''}`;
+}
+
+function createExternalChannelRow(hoverHandlers = null) {
+  const titleEl = h('span', { className: 'quota-win-title quota-ext-title' });
+  const subEl = h('span', { className: 'quota-win-usage quota-ext-sub', hidden: true });
+  subEl.hidden = true;
+  const leftEl = h('span', { className: 'quota-win-left' }, [titleEl, subEl]);
+  const rightEl = h('span', { className: 'panel-meta quota-win-meta quota-ext-right text-mono' });
+  const rowEl = h('div', { className: 'panel-header quota-win-head quota-ext-channel-row' }, [
+    leftEl,
+    rightEl,
+  ]);
+  bindQuotaHoverTarget(rowEl, hoverHandlers);
+  return {
+    el: rowEl,
+    refs: {
+      rowEl,
+      titleEl,
+      subEl,
+      rightEl,
+      hasRichHover: Boolean(hoverHandlers),
+    },
+  };
+}
+
+function syncExternalChannelRow(refs, item) {
+  patchAttr(refs.rowEl, 'data-channel', item.channelKey);
+  patchText(refs.titleEl, item.label);
+  const hasSub = Boolean(item.subText);
+  refs.subEl.hidden = !hasSub;
+  patchAttr(refs.subEl, 'hidden', !hasSub);
+  patchText(refs.subEl, item.subText || '');
+  patchClasses(refs.rightEl, { 'is-idle': !item.hasActivity });
+  patchText(refs.rightEl, item.summaryText);
+
+  const tot = item.total || {};
+  const lineTotal = t('quota.extChannelTipTotal', {
+    tok: formatTokens(tot.tokens || 0),
+    cost: formatUsd(tot.costUsd || 0),
+    calls: Number(tot.calls || 0),
+  });
+  const modelsLine = Array.isArray(item.models) && item.models.length > 0 ? item.models.join(' · ') : '';
+  if (refs.hasRichHover) {
+    patchAttr(refs.rowEl, 'title', null);
+    quotaHoverMetaMap.set(refs.rowEl, {
+      kind: 'extChannel',
+      lineTotal,
+      modelsLine,
+    });
+  } else {
+    quotaHoverMetaMap.delete(refs.rowEl);
+    patchAttr(
+      refs.rowEl,
+      'title',
+      [lineTotal, modelsLine, t('quota.extChannelTipNote')].filter(Boolean).join('\n')
+    );
+  }
 }
 
 /**
@@ -1757,6 +1883,8 @@ export const QuotaPoolsWidget = defineComponent({
         ? { className: 'wm-hover-quota-pools' }
         : { className: 'quota-pools-list' }
     );
+    const extChannelsListEl = h('div', { className: 'quota-ext-channels', hidden: true });
+    extChannelsListEl.hidden = true;
 
     let quotaPanel = null;
     const hoverPopover = enableRichHover
@@ -1811,6 +1939,7 @@ export const QuotaPoolsWidget = defineComponent({
         ? { onClickSub: (partKey, anchorEl, extra) => onClickSubElement(partKey, anchorEl, extra) }
         : null;
     const createRowBound = () => createPoolQuotaRow(rowHoverHandlers, editHandlers);
+    const createExtRowBound = () => createExternalChannelRow(rowHoverHandlers);
 
     if (compactHover) {
       patchKeyedList(poolsListEl, buildQuotaPoolItems(null, 0, { isPending: true }), {
@@ -1881,7 +2010,13 @@ export const QuotaPoolsWidget = defineComponent({
       ? h('div', { className: 'canvas-sub-restore-bar', hidden: true })
       : null;
 
-    const quotaPanelChildren = [panelHeaderEl, poolsListEl, reserveLegendEl, ratePopoverEl];
+    const quotaPanelChildren = [
+      panelHeaderEl,
+      poolsListEl,
+      extChannelsListEl,
+      reserveLegendEl,
+      ratePopoverEl,
+    ];
     if (restoreBarEl) {
       quotaPanelChildren.push(restoreBarEl);
     }
@@ -1939,6 +2074,14 @@ export const QuotaPoolsWidget = defineComponent({
       syncRatePopoverContent(data);
       if (!data) {
         hoverPopover?.hide();
+        extChannelsListEl.hidden = true;
+        patchAttr(extChannelsListEl, 'hidden', true);
+        patchKeyedList(extChannelsListEl, [], {
+          keyFn: (it) => it.key,
+          sigFn: externalChannelRowSig,
+          createRow: createExtRowBound,
+          updateRow: syncExternalChannelRow,
+        });
         reserveLegendEl.hidden = true;
         patchAttr(reserveLegendEl, 'hidden', true);
         legendSafetyItemEl.hidden = true;
@@ -2033,6 +2176,22 @@ export const QuotaPoolsWidget = defineComponent({
         sigFn: quotaPoolRowSig,
         createRow: createRowBound,
         updateRow: syncPoolQuotaRow,
+      });
+      const extChannelItems = filterPoolFamily
+        ? []
+        : buildExternalChannelItems(quotas, {
+            showUsage: quotaCfg.showUsage !== false,
+            displayCurrency,
+            fxStatus,
+          });
+      const showExtChannels = extChannelItems.length > 0;
+      extChannelsListEl.hidden = !showExtChannels;
+      patchAttr(extChannelsListEl, 'hidden', !showExtChannels);
+      patchKeyedList(extChannelsListEl, extChannelItems, {
+        keyFn: (it) => it.key,
+        sigFn: externalChannelRowSig,
+        createRow: createExtRowBound,
+        updateRow: syncExternalChannelRow,
       });
       if (hoverPopover?.isOpen()) {
         const activeAnchor = hoverPopover.getAnchorEl();
@@ -2139,6 +2298,7 @@ export const QuotaPoolsWidget = defineComponent({
         update,
         setFilterPoolFamily,
         poolsListEl,
+        extChannelsListEl,
         rateHelpBtn,
         ratePopoverEl,
         ...(hoverPopover ? { hoverPopoverEl: hoverPopover.el } : {}),

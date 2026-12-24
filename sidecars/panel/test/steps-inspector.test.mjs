@@ -8,7 +8,7 @@ import {
 } from '../src/features/steps/StepInspector.js';
 import {
   createStepCardList,
-  groupStepsByTurn,
+  groupStepCardsByTurn,
   pickVisibleTurnSteps,
 } from '../src/features/steps/StepCardList.js';
 import { resolveModelDisplayInfo } from '../src/domain/modelPresentation.js';
@@ -410,7 +410,7 @@ test('StepCardList: groups steps by turn (newest first) and folds long turns dow
     makeStep(8, { turnIndex: 2 }),
     makeStep(9, { turnIndex: null }),
   ];
-  const groups = groupStepsByTurn(steps);
+  const groups = groupStepCardsByTurn(steps);
   assert.deepEqual(
     groups.map((g) => g.key),
     ['turn:none', 'turn:2', 'turn:1']
@@ -606,7 +606,7 @@ test('StepCardList: reverted branches, live state, root prompts and display sett
     const done = makeStep(2, { turnIndex: 1, costUsd: 0.05 });
     const all = [done, revA, live];
     assert.deepEqual(
-      groupStepsByTurn(all).map((g) => g.key),
+      groupStepCardsByTurn(all).map((g) => g.key),
       ['turn:2', 'rev:turn:2', 'turn:1']
     );
     assert.equal(summarizeStepTurn(all, live).costUsd, 0.27);

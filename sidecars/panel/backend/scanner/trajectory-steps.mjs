@@ -2,6 +2,10 @@
 
 import { extractLatestTaskSteps } from '../metrics/tool-summary.mjs';
 import { parseIsoMs } from '../metrics/measurement.mjs';
+import {
+  alignContextChannelsToPrompt,
+  isReliableApiContextPrompt,
+} from '../../shared/telemetry-display-rules.mjs';
 
 export function normalizeScannerOwnerAccount(value) {
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -49,7 +53,7 @@ export function hasStaticContextBreakdownWithoutDetails(cached) {
   return false;
 }
 
-function extractStaticContextFromStep(st) {
+function extractStaticContextFromStep(st, prevPromptTokens = 0, preferredStaticScale = 0) {
   const bd = st?.contextBreakdown;
   if (!bd || typeof bd !== 'object') return null;
   const sysPrompt = Math.max(0, Number(bd.systemPromptTokens || 0));
@@ -60,28 +64,69 @@ function extractStaticContextFromStep(st) {
   const staticSum = sysPrompt + sysTools + mcpTools + skills + userRules;
   if (staticSum <= 0) return null;
 
-  const rawTotal =
-    Number(bd.totalTokens || 0) ||
-    staticSum +
-      Math.max(0, Number(bd.messagesTokens || 0)) ||
-    staticSum +
-      Math.max(0, Number(bd.userInputTokens || 0)) +
-      Math.max(0, Number(bd.assistantTokens || 0)) +
-      Math.max(0, Number(bd.toolResultsTokens || 0)) +
-      Math.max(0, Number(bd.subagentTokens || 0)) +
-      Math.max(0, Number(bd.checkpointTokens || 0));
+  const rawMessages = Math.max(0, Number(bd.messagesTokens || 0));
+  const hasGranularMsg = Object.prototype.hasOwnProperty.call(bd, 'toolResultsTokens');
+  let userInput = hasGranularMsg ? Math.max(0, Number(bd.userInputTokens || 0)) : rawMessages;
+  const assistant = Math.max(0, Number(bd.assistantTokens || 0));
+  const toolResults = Math.max(0, Number(bd.toolResultsTokens || 0));
+  const subagent = Math.max(0, Number(bd.subagentTokens || 0));
+  const checkpoint = Math.max(0, Number(bd.checkpointTokens || 0));
+  const msgSubtotal = userInput + assistant + toolResults + subagent + checkpoint;
+  if (rawMessages > msgSubtotal) {
+    userInput += rawMessages - msgSubtotal;
+  }
+  const rawTotal = staticSum + userInput + assistant + toolResults + subagent + checkpoint;
   const promptTokens =
     Math.max(0, Number(st?.inputTokens || 0)) + Math.max(0, Number(st?.cacheReadTokens || 0));
-  const scale =
-    rawTotal > 0 && promptTokens >= rawTotal * 0.5 ? promptTokens / rawTotal : 1;
+  const canAlign = isReliableApiContextPrompt({
+    promptTokens,
+    cacheReadTokens: st?.cacheReadTokens,
+    rawBreakdownTotal: rawTotal,
+    nonEvictableRawTotal: staticSum + checkpoint,
+    prevPromptTokens,
+  });
+  if (!canAlign) {
+    const details = scaleStaticChannelDetails(bd.details, 1);
+    return {
+      systemPromptTokens: Math.round(sysPrompt),
+      systemToolsTokens: Math.round(sysTools),
+      mcpToolsTokens: Math.round(mcpTools),
+      skillsTokens: Math.round(skills),
+      userRulesTokens: Math.round(userRules),
+      ...(details ? { details } : {}),
+    };
+  }
+  const aligned = alignContextChannelsToPrompt(
+    {
+      systemPrompt: sysPrompt,
+      systemTools: sysTools,
+      mcpTools: mcpTools,
+      skills,
+      userRules,
+      checkpoint,
+      userInput,
+      assistant,
+      toolResults,
+      subagent,
+    },
+    promptTokens,
+    { preferredStaticScale }
+  );
+  const alignedStaticSum =
+    aligned.systemPrompt +
+    aligned.systemTools +
+    aligned.mcpTools +
+    aligned.skills +
+    aligned.userRules;
+  const scale = staticSum > 0 ? alignedStaticSum / staticSum : 1;
   const details = scaleStaticChannelDetails(bd.details, scale);
 
   return {
-    systemPromptTokens: Math.round(sysPrompt * scale),
-    systemToolsTokens: Math.round(sysTools * scale),
-    mcpToolsTokens: Math.round(mcpTools * scale),
-    skillsTokens: Math.round(skills * scale),
-    userRulesTokens: Math.round(userRules * scale),
+    systemPromptTokens: aligned.systemPrompt,
+    systemToolsTokens: aligned.systemTools,
+    mcpToolsTokens: aligned.mcpTools,
+    skillsTokens: aligned.skills,
+    userRulesTokens: aligned.userRules,
     ...(details ? { details } : {}),
   };
 }
@@ -275,7 +320,47 @@ export function preserveCachedContextTelemetry(steps, prev) {
 
   let lastKnownStaticContext = null;
   for (let i = preservedSteps.length - 1; i >= 0; i -= 1) {
-    const extracted = extractStaticContextFromStep(preservedSteps[i]);
+    const cand = preservedSteps[i];
+    if (!cand?.contextBreakdown || cand.isReverted) continue;
+    const cb = cand.contextBreakdown;
+    const rawStaticCheck =
+      Math.max(0, Number(cb.systemToolsTokens || 0)) +
+      Math.max(0, Number(cb.mcpToolsTokens || 0)) +
+      Math.max(0, Number(cb.skillsTokens || 0)) +
+      Math.max(0, Number(cb.systemPromptTokens || 0)) +
+      Math.max(0, Number(cb.userRulesTokens || 0));
+    if (rawStaticCheck <= 0) continue;
+    let prevPrompt = 0;
+    let compBoundary = -1;
+    for (let p = i - 1; p >= 0; p -= 1) {
+      const prevSt = preservedSteps[p];
+      if (!prevSt || prevSt.isCompactionStep) {
+        compBoundary = p;
+        break;
+      }
+      if (prevSt.isImageGenStep || prevSt.isFailedAttemptStep || prevSt.isReverted) continue;
+      if (prevPrompt === 0) {
+        const pt = Number(prevSt.inputTokens || 0) + Number(prevSt.cacheReadTokens || 0);
+        if (pt > 0) prevPrompt = pt;
+      }
+    }
+    let observedScale = 0;
+    for (let s = compBoundary + 1; s < i; s += 1) {
+      const stS = preservedSteps[s];
+      if (!stS?.contextBreakdown || stS.isCompactionStep || stS.isImageGenStep || stS.isFailedAttemptStep || stS.isReverted) {
+        continue;
+      }
+      const sRaw = Number(stS.contextBreakdown.totalTokens || 0);
+      const sPrompt = Number(stS.inputTokens || 0) + Number(stS.cacheReadTokens || 0);
+      if (sRaw > 0 && sPrompt > 0) {
+        const r = sPrompt / sRaw;
+        if (r >= 0.65 && r <= 1.05) {
+          observedScale = r;
+          break;
+        }
+      }
+    }
+    const extracted = extractStaticContextFromStep(cand, prevPrompt, observedScale);
     if (extracted) {
       lastKnownStaticContext = extracted;
       break;
@@ -288,17 +373,44 @@ export function preserveCachedContextTelemetry(steps, prev) {
   return { steps: preservedSteps, lastKnownStaticContext };
 }
 
-export function attachStepAccountOwners(steps, prev, currentAccountName, entryAccountName) {
+const TS_LIVE_CHANNEL_STAMP_MAX_AGE_MS = 10 * 60 * 1000;
+
+export function attachStepAccountOwners(
+  steps,
+  prev,
+  currentAccountName,
+  entryAccountName,
+  activeBillingChannel = ''
+) {
   if (!Array.isArray(steps) || steps.length === 0) return steps;
   const activeOwner = normalizeScannerOwnerAccount(currentAccountName);
   const entryOwner = normalizeScannerOwnerAccount(entryAccountName);
   const prevOwner = normalizeScannerOwnerAccount(prev?.accountName);
   const prevSteps = Array.isArray(prev?.steps) ? prev.steps : [];
+  const validLiveChannel =
+    activeBillingChannel === 'gemini_api' || activeBillingChannel === 'vertex_ai'
+      ? activeBillingChannel
+      : '';
+  const nowMs = Date.now();
 
   if (prevSteps.length === 0) {
     const initialOwner = prevOwner || activeOwner || entryOwner;
-    if (!initialOwner || initialOwner === entryOwner) return steps;
-    return steps.map((s) => ({ ...s, accountName: initialOwner }));
+    const needOwner = Boolean(initialOwner && initialOwner !== entryOwner);
+    if (!needOwner && !validLiveChannel) return steps;
+    let changed = false;
+    const mapped = steps.map((s) => {
+      const cMs = Number(s?.createdAtMs || 0);
+      const isFreshLiveStep =
+        validLiveChannel && !s?.billingChannel && cMs > 0 && nowMs - cMs <= TS_LIVE_CHANNEL_STAMP_MAX_AGE_MS;
+      if (!needOwner && !isFreshLiveStep) return s;
+      changed = true;
+      return {
+        ...s,
+        ...(needOwner ? { accountName: initialOwner } : {}),
+        ...(isFreshLiveStep ? { billingChannel: validLiveChannel } : {}),
+      };
+    });
+    return changed ? mapped : steps;
   }
 
   const prevByIndex = new Map();
@@ -323,8 +435,12 @@ export function attachStepAccountOwners(steps, prev, currentAccountName, entryAc
     const candidatePrev = Number.isFinite(idx) ? prevByIndex.get(idx) : null;
     const matchedPrev = candidatePrev && isSameStepSlot(s, candidatePrev) ? candidatePrev : null;
     let stepOwner = '';
+    let stepChannel = s?.billingChannel || undefined;
     if (matchedPrev) {
       stepOwner = normalizeScannerOwnerAccount(matchedPrev.accountName) || prevOwner;
+      if (!stepChannel && matchedPrev.billingChannel) {
+        stepChannel = matchedPrev.billingChannel;
+      }
     } else {
       const cMs = Number(s?.createdAtMs || 0);
       const hasComparableTs = cMs > 0 && maxPrevCreatedAtMs > 0;
@@ -332,15 +448,19 @@ export function attachStepAccountOwners(steps, prev, currentAccountName, entryAc
         ? cMs <= maxPrevCreatedAtMs
         : !candidatePrev && Number.isFinite(idx) && maxPrevStepIndex >= 0 && idx <= maxPrevStepIndex;
       stepOwner = isHistoricalBackfill ? prevOwner || activeOwner : activeOwner || prevOwner;
+      if (!isHistoricalBackfill && !stepChannel && validLiveChannel) {
+        stepChannel = validLiveChannel;
+      }
     }
     const storedAccount = stepOwner && stepOwner !== entryOwner ? stepOwner : undefined;
-    if (s?.accountName === storedAccount) return s;
+    if (s?.accountName === storedAccount && s?.billingChannel === stepChannel) return s;
     mutated = true;
-    if (storedAccount) {
-      return { ...s, accountName: storedAccount };
-    }
-    const { accountName: _removed, ...rest } = s;
-    return rest;
+    const nextStep = { ...s };
+    if (storedAccount) nextStep.accountName = storedAccount;
+    else delete nextStep.accountName;
+    if (stepChannel) nextStep.billingChannel = stepChannel;
+    else delete nextStep.billingChannel;
+    return nextStep;
   });
   return mutated ? out : steps;
 }

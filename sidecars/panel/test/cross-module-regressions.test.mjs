@@ -1168,12 +1168,15 @@ test('P1 audit fixes: shared third-party pool & route single-source, pure frozen
 
   assert.equal(normalizeI18nLanguage('system'), 'auto');
   assert.equal(typeof isEquivalentTelemetry, 'function');
-  assert.equal(BRIDGE_API_ROUTE_DEFS.length, 26);
+  assert.equal(BRIDGE_API_ROUTE_DEFS.length, 30);
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/sessions/list' && r.method === 'POST'));
+  assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/sessions/search' && r.method === 'GET'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/fx-sync' && r.method === 'POST'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/bridge/relaunch'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/network-proxy' && r.method === 'GET'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/network-proxy' && r.method === 'POST'));
+  assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/developer-radar' && r.method === 'GET'));
+  assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/developer-radar' && r.method === 'POST'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/session-migration/catalog'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/session-migration/migrate'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/export-file'));
@@ -1186,6 +1189,7 @@ test('P1 audit fixes: shared third-party pool & route single-source, pure frozen
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/sessions/delete' && r.method === 'POST'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/sessions/redact-ledger' && r.method === 'POST'));
   assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/sessions/reveal' && r.method === 'POST'));
+  assert.ok(BRIDGE_API_ROUTE_DEFS.some((r) => r.path === '/api/prompt-cache/auto-compact' && r.method === 'POST'));
 
   // 1. Third-party pool parity across backend, CLI statusline, and frontend metricRegistry
   const h = backendHarness();
@@ -1846,38 +1850,38 @@ const { buildStepsCsv, buildStepsMarkdownReport, buildStepsXlsx } = await import
       },
     ];
     const stepsCsvEn = buildStepsCsv(backendLikeSteps, { locale: 'en-US', includeBom: false });
-    assert.match(stepsCsvEn, /,Main,carbon-4-high·compact,/);
-    assert.match(stepsCsvEn, /,Subagent #1,flash-3\.8,/);
+    assert.match(stepsCsvEn, /,Main,Gemini 4 Carbon \(High\)·compact,/);
+    assert.match(stepsCsvEn, /,Subagent #1,Gemini 3\.8 Flash,/);
     assert.doesNotMatch(stepsCsvEn, /[\u4e00-\u9fff]/);
 
     const stepsMdEn = buildStepsMarkdownReport(backendLikeSteps, {
       title: 'Session Audit',
       locale: 'en-US',
     });
-    assert.match(stepsMdEn, /carbon-4-high·compact/);
+    assert.match(stepsMdEn, /Gemini 4 Carbon \(High\)·compact/);
     assert.doesNotMatch(stepsMdEn, /[\u4e00-\u9fff]/);
 
     const stepsXlsxEnBytes = buildStepsXlsx(backendLikeSteps, { locale: 'en-US' });
     const stepsXlsxEnRaw = Buffer.from(stepsXlsxEnBytes).toString('utf8');
-    assert.match(stepsXlsxEnRaw, /carbon-4-high·compact/);
+    assert.match(stepsXlsxEnRaw, /Gemini 4 Carbon \(High\)·compact/);
     assert.match(stepsXlsxEnRaw, />Main</);
     assert.match(stepsXlsxEnRaw, />Subagent #1</);
     assert.doesNotMatch(stepsXlsxEnRaw, /[\u4e00-\u9fff]/);
 
     // Non-binary locales (ja-JP / ko-KR / de-DE / fr-FR / zh-TW) export cleanly with localized labels
     const stepsCsvJa = buildStepsCsv(backendLikeSteps, { locale: 'ja-JP', includeBom: false });
-    assert.match(stepsCsvJa, /carbon-4-high·圧縮/);
+    assert.match(stepsCsvJa, /Gemini 4 Carbon \(High\)·圧縮/);
     const stepsCsvDe = buildStepsCsv(backendLikeSteps, { locale: 'de-DE', includeBom: false });
-    assert.match(stepsCsvDe, /carbon-4-high·komp\./);
+    assert.match(stepsCsvDe, /Gemini 4 Carbon \(High\)·komp\./);
     assert.doesNotMatch(stepsCsvDe, /[\u4e00-\u9fff]/);
     const stepsCsvFr = buildStepsCsv(backendLikeSteps, { locale: 'fr-FR', includeBom: false });
-    assert.match(stepsCsvFr, /carbon-4-high·comp\./);
+    assert.match(stepsCsvFr, /Gemini 4 Carbon \(High\)·comp\./);
     assert.doesNotMatch(stepsCsvFr, /[\u4e00-\u9fff]/);
     const stepsCsvKo = buildStepsCsv(backendLikeSteps, { locale: 'ko-KR', includeBom: false });
-    assert.match(stepsCsvKo, /carbon-4-high·압축/);
+    assert.match(stepsCsvKo, /Gemini 4 Carbon \(High\)·압축/);
     assert.doesNotMatch(stepsCsvKo, /[\u4e00-\u9fff]/);
     const stepsCsvTw = buildStepsCsv(backendLikeSteps, { locale: 'zh-TW', includeBom: false });
-    assert.match(stepsCsvTw, /carbon-4-high·壓縮/);
+    assert.match(stepsCsvTw, /Gemini 4 Carbon \(High\)·壓縮/);
 
     // Every registered locale exports cleanly without leaking raw Chinese in non-CJK locales
     for (const loc of SUPPORTED_LOCALES) {
@@ -2893,7 +2897,17 @@ test('Background task tracking: SQLite not_fully_idle + RUNNING task_details pre
         updSumDb.close();
 
         const t3 = await buildTelemetryPayloadInternal(cid, { range: 'all', forceRefresh: false });
+        const staleDb = new DatabaseSync(${JSON.stringify(sumDbPath)});
+        staleDb.prepare("UPDATE conversation_summaries SET status = 'CASCADE_RUN_STATUS_RUNNING', not_fully_idle = 1, last_modified_time = ? WHERE conversation_id = ?")
+          .run(new Date().toISOString(), cid);
+        staleDb.close();
+        const fresh = await buildTelemetryPayloadInternal(cid, { range: 'all', forceRefresh: true });
+        const now = Date.now();
+        Date.now = () => now + 20 * 60_000;
+        const expired = await buildTelemetryPayloadInternal(cid, { range: 'all', forceRefresh: true });
         console.log(JSON.stringify({
+          fresh: fresh.runningConversations.length,
+          expired: expired.runningConversations.length,
           rc1: t1.runningConversations,
           rc2: t2.runningConversations,
           rc3: t3.runningConversations,
@@ -2940,6 +2954,9 @@ test('Background task tracking: SQLite not_fully_idle + RUNNING task_details pre
 
     // Once task-2 finishes (status -> 3 DONE, not_fully_idle -> 0), session immediately exits runningConversations
     assert.equal(parsed.rc3.length, 0, 'Completed background task clears runningConversations');
+
+    assert.equal(parsed.fresh, 1, 'fresh local RUNNING remains live');
+    assert.equal(parsed.expired, 0, 'stale local RUNNING expires after disk activity stops');
 
     // 4. Verify localized label for background_task
     setI18nLanguage('zh-CN');
@@ -3026,4 +3043,629 @@ test('frontend:F03: failed immediate subscriptions are removed and cancellation 
   store.setState({ value: 1 }, { sync: true });
   assert.equal(failedCalls, 1);
   assert.equal(laterCalls, 0);
+});
+
+test('SQLite stale background task reconciliation handles manage_task(kill), pre/post-task restarts, partial kills, and root systemMessage decoding', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { execFileSync } = await import('node:child_process');
+  const { mkdirSync, mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { readLocalSqliteActiveTasks, readLocalSqliteLiveTail } = await import(
+    '../backend/storage/sqlite/native-live.mjs'
+  );
+  const { readLocalSqliteTrajectory, readLocalSqliteTrajectoryIncremental } = await import(
+    '../backend/storage/sqlite/native-trajectory.mjs'
+  );
+  const { extractActiveBackgroundTasks } = await import('../backend/metrics/activity.mjs');
+
+  const encodeVarint = (val) => {
+    let v = BigInt(val);
+    const out = [];
+    do {
+      let b = Number(v & 0x7fn);
+      v >>= 7n;
+      if (v > 0n) b |= 0x80;
+      out.push(b);
+    } while (v > 0n);
+    return Buffer.from(out);
+  };
+  const encodeLen = (fieldNum, bytes) => {
+    const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes), 'utf8');
+    return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+  };
+  const encodeTs = (sec) =>
+    Buffer.concat([encodeVarint((1 << 3) | 0), encodeVarint(sec)]);
+  const encodeToolCall = (name, argsObj) =>
+    Buffer.concat([encodeLen(2, name), encodeLen(3, JSON.stringify(argsObj))]);
+  const encodeStepMeta = ({ createdSec, finishedSec, completedSec, toolCall, stepIndex, cascadeId }) =>
+    Buffer.concat([
+      ...(createdSec ? [encodeLen(1, encodeTs(createdSec))] : []),
+      ...(toolCall ? [encodeLen(4, toolCall)] : []),
+      ...(finishedSec ? [encodeLen(7, encodeTs(finishedSec))] : []),
+      ...(completedSec ? [encodeLen(8, encodeTs(completedSec))] : []),
+      encodeLen(
+        20,
+        Buffer.concat([
+          encodeVarint((2 << 3) | 0),
+          encodeVarint(stepIndex),
+          ...(cascadeId ? [encodeLen(4, cascadeId)] : []),
+        ])
+      ),
+    ]);
+  const encodeTaskDetails = ({ id, title, description, movedSec }) =>
+    Buffer.concat([
+      ...(id ? [encodeLen(1, id)] : []),
+      ...(description ? [encodeLen(4, description)] : []),
+      ...(title ? [encodeLen(7, title)] : []),
+      ...(movedSec ? [encodeLen(8, encodeTs(movedSec))] : []),
+    ]);
+  const encodeSystemMessagePayload = (message) => encodeLen(114, encodeLen(1, message));
+
+  const cid = 'c1d2e3f4-1111-4222-8333-444455556666';
+  const baseSec = Math.floor(Date.now() / 1000) - 7200;
+  const root = mkdtempSync(join(tmpdir(), 'ag-bg-reconcile-'));
+  const geminiDir = join(root, '.gemini');
+  const agyDir = join(geminiDir, 'antigravity');
+  const convDir = join(agyDir, 'conversations');
+  mkdirSync(convDir, { recursive: true });
+
+  try {
+    const sumDbPath = join(agyDir, 'conversation_summaries.db');
+    const sumDb = new DatabaseSync(sumDbPath);
+    sumDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT, preview TEXT, status TEXT, source TEXT,
+        parent_conversation_id TEXT, nesting_depth INTEGER, agent_name TEXT,
+        not_fully_idle INTEGER, killed INTEGER, step_count INTEGER,
+        last_modified_time TEXT, app_data_dir TEXT, raw_summary BLOB
+      );
+      CREATE TABLE conversation_parents (conversation_id TEXT, parent_id TEXT);
+    `);
+    sumDb
+      .prepare(
+        `INSERT INTO conversation_summaries
+         (conversation_id, title, preview, status, source, parent_conversation_id, nesting_depth, agent_name, not_fully_idle, killed, step_count, last_modified_time, app_data_dir)
+         VALUES (?, 'Project build check', '', 'CASCADE_RUN_STATUS_IDLE', 'CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE', '', 0, '', 1, 0, 5, ?, 'antigravity')`
+      )
+      .run(cid, new Date((baseSec + 100) * 1000).toISOString());
+    sumDb.close();
+
+    const convDbPath = join(convDir, `${cid}.db`);
+    const convDb = new DatabaseSync(convDbPath);
+    convDb.exec(`
+      CREATE TABLE trajectory_meta (trajectory_id TEXT PRIMARY KEY, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+      CREATE TABLE steps (
+        idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER,
+        metadata BLOB, task_details BLOB, step_payload BLOB
+      );
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+    `);
+    convDb.prepare('INSERT INTO trajectory_meta VALUES (?, ?, 4, 12)').run(cid, cid);
+    const insStep = convDb.prepare(
+      'INSERT INTO steps (idx, step_type, status, metadata, task_details, step_payload) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+
+    // idx 0: USER_INPUT
+    insStep.run(
+      0,
+      14,
+      3,
+      encodeStepMeta({ createdSec: baseSec - 120, stepIndex: 0, cascadeId: cid }),
+      null,
+      encodeLen(1, 'Build project artifact')
+    );
+    // idx 1: PRE-task server restart SYSTEM_MESSAGE (must NOT hide idx 2 started later)
+    insStep.run(
+      1,
+      101,
+      3,
+      encodeStepMeta({ createdSec: baseSec - 60, stepIndex: 1, cascadeId: cid }),
+      null,
+      encodeSystemMessagePayload('[Notice] All your background tasks have been stopped due to server restart.')
+    );
+    // idx 2: genuine 2-hour RUNNING background task + idx 3 manage_task(status)
+    insStep.run(
+      2,
+      132,
+      2,
+      encodeStepMeta({
+        createdSec: baseSec,
+        stepIndex: 2,
+        cascadeId: cid,
+        toolCall: encodeToolCall('run_command', {
+          CommandLine: 'npm run build',
+          toolSummary: 'Build project artifact',
+        }),
+      }),
+      encodeTaskDetails({
+        id: `${cid}/task-131`,
+        title: 'Build project artifact',
+        description: 'npm run build',
+        movedSec: baseSec + 5,
+      }),
+      null
+    );
+    insStep.run(
+      3,
+      132,
+      3,
+      encodeStepMeta({
+        createdSec: baseSec + 30,
+        completedSec: baseSec + 31,
+        stepIndex: 3,
+        cascadeId: cid,
+        toolCall: encodeToolCall('manage_task', {
+          Action: 'status',
+          TaskId: `${cid}/task-131`,
+        }),
+      }),
+      null,
+      null
+    );
+    // idx 4: second concurrent RUNNING background task
+    insStep.run(
+      4,
+      132,
+      2,
+      encodeStepMeta({
+        createdSec: baseSec + 40,
+        stepIndex: 4,
+        cascadeId: cid,
+        toolCall: encodeToolCall('run_command', {
+          CommandLine: 'npm run worker',
+          toolSummary: 'Background worker job',
+        }),
+      }),
+      encodeTaskDetails({
+        id: `${cid}/task-140`,
+        title: 'Background worker job',
+        description: 'npm run worker',
+        movedSec: baseSec + 42,
+      }),
+      null
+    );
+
+    // Pre-task restart + status check keep both long-running tasks active
+    assert.deepEqual(
+      readLocalSqliteActiveTasks(convDbPath).map((t) => t.taskDetails?.id),
+      [`${cid}/task-131`, `${cid}/task-140`]
+    );
+
+    // Negative SQLite guards: errored/canceled kills and cloned foreign-origin kill/restart rows (field 4) must NOT suppress
+    const foreignCid = '99999999-1111-4222-8333-444455556666';
+    insStep.run(
+      5,
+      132,
+      7, // CORTEX_STEP_STATUS_ERROR
+      encodeStepMeta({
+        createdSec: baseSec + 60,
+        completedSec: baseSec + 61,
+        stepIndex: 5,
+        cascadeId: cid,
+        toolCall: encodeToolCall('manage_task', {
+          Action: 'kill',
+          TaskId: `${cid}/task-131`,
+        }),
+      }),
+      null,
+      null
+    );
+    insStep.run(
+      6,
+      132,
+      6, // CORTEX_STEP_STATUS_CANCELED
+      encodeStepMeta({
+        createdSec: baseSec + 65,
+        completedSec: baseSec + 66,
+        stepIndex: 6,
+        cascadeId: cid,
+        toolCall: encodeToolCall('manage_task', {
+          Action: 'kill',
+          TaskId: `${cid}/task-131`,
+        }),
+      }),
+      null,
+      null
+    );
+    insStep.run(
+      7,
+      132,
+      3,
+      encodeStepMeta({
+        createdSec: baseSec + 70,
+        completedSec: baseSec + 71,
+        stepIndex: 7,
+        cascadeId: foreignCid,
+        toolCall: encodeToolCall('manage_task', {
+          Action: 'kill',
+          TaskId: `${cid}/task-131`,
+        }),
+      }),
+      null,
+      null
+    );
+    insStep.run(
+      8,
+      132,
+      3,
+      encodeStepMeta({
+        createdSec: baseSec + 75,
+        completedSec: baseSec + 76,
+        stepIndex: 8,
+        cascadeId: foreignCid,
+        toolCall: encodeToolCall('manage_task', {
+          Action: 'kill',
+          TaskId: 'task-131',
+        }),
+      }),
+      null,
+      null
+    );
+    insStep.run(
+      9,
+      101,
+      3,
+      encodeStepMeta({ createdSec: baseSec + 80, stepIndex: 9, cascadeId: foreignCid }),
+      null,
+      encodeSystemMessagePayload('[Notice] All your background tasks have been stopped due to server restart.')
+    );
+    assert.deepEqual(
+      readLocalSqliteActiveTasks(convDbPath).map((t) => t.taskDetails?.id),
+      [`${cid}/task-131`, `${cid}/task-140`]
+    );
+
+    // Append completed manage_task(kill) for task-131 while host leaves steps[2].status=2 and not_fully_idle=1
+    insStep.run(
+      10,
+      132,
+      3,
+      encodeStepMeta({
+        createdSec: baseSec + 120,
+        completedSec: baseSec + 121,
+        stepIndex: 10,
+        cascadeId: cid,
+        toolCall: encodeToolCall('manage_task', {
+          Action: 'kill',
+          TaskId: `${cid}/task-131`,
+        }),
+      }),
+      null,
+      null
+    );
+
+    // Multi-task partial kill removes task-131 while preserving task-140
+    assert.deepEqual(
+      readLocalSqliteActiveTasks(convDbPath).map((t) => t.taskDetails?.id),
+      [`${cid}/task-140`]
+    );
+
+    // Non-system step_type=101 payloads (unrelated subagent report & task output quoting restart phrase) must NOT suppress task-140 or get decoded unnecessarily
+    insStep.run(
+      11,
+      101,
+      3,
+      encodeStepMeta({ createdSec: baseSec + 140, stepIndex: 11, cascadeId: cid }),
+      null,
+      encodeSystemMessagePayload(
+        `[Message] timestamp=${new Date((baseSec + 140) * 1000).toISOString()} sender=aaaaaaaa-1111-4222-8333-444455556666 priority=MESSAGE_PRIORITY_HIGH content=# Subagent Audit Report\nEverything looks healthy.`
+      )
+    );
+    insStep.run(
+      12,
+      101,
+      3,
+      encodeStepMeta({ createdSec: baseSec + 150, stepIndex: 12, cascadeId: cid }),
+      null,
+      encodeSystemMessagePayload(
+        `[Message] timestamp=${new Date((baseSec + 150) * 1000).toISOString()} sender=${cid}/task-99 priority=MESSAGE_PRIORITY_HIGH content=Task id "${cid}/task-99" finished with result:\n[Notice] All your subagents and background tasks have been stopped due to server restart.`
+      )
+    );
+    assert.deepEqual(
+      readLocalSqliteActiveTasks(convDbPath).map((t) => t.taskDetails?.id),
+      [`${cid}/task-140`]
+    );
+
+    // Post-task server restart ("subagents and background tasks" variant, using completedAt metadata fallback) clears task-140 across all SQLite readers
+    insStep.run(
+      13,
+      101,
+      3,
+      encodeStepMeta({ completedSec: baseSec + 200, stepIndex: 13, cascadeId: cid }),
+      null,
+      encodeSystemMessagePayload(
+        `[Message] timestamp=${new Date((baseSec + 200) * 1000).toISOString()} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived.`
+      )
+    );
+    assert.deepEqual(readLocalSqliteActiveTasks(convDbPath), []);
+
+    const tail = readLocalSqliteLiveTail(convDbPath, 16);
+    const tailSys = tail?.steps?.find((s) => s.idx === 13);
+    const tailUnrelatedSubagent = tail?.steps?.find((s) => s.idx === 11);
+    assert.equal(Boolean(tailSys?.systemMessage?.message), true);
+    assert.equal(Boolean(tailUnrelatedSubagent?.systemMessage), false);
+    assert.deepEqual(extractActiveBackgroundTasks(tail.steps), []);
+
+    const fullTraj = readLocalSqliteTrajectory(convDbPath, { cascadeId: cid, isRunning: true });
+    const fullSys = fullTraj?.steps?.find((s) => s.idx === 13);
+    const fullUnrelatedSubagent = fullTraj?.steps?.find((s) => s.idx === 11);
+    assert.equal(Boolean(fullSys?.systemMessage?.message), true);
+    assert.equal(Boolean(fullUnrelatedSubagent?.systemMessage), false);
+    assert.deepEqual(extractActiveBackgroundTasks(fullTraj.steps), []);
+
+    // Foreign-origin rows (7..9) trigger full-scan fallback (null) in incremental trajectory reader
+    assert.equal(
+      readLocalSqliteTrajectoryIncremental(
+        convDbPath,
+        { stableRawIdx: 3, stableRawRowCount: 4, stableMaxGenIdx: -1 },
+        { cascadeId: cid, isRunning: true }
+      ),
+      null
+    );
+
+    // Without foreign-origin rows in the tail, incremental trajectory reader decodes root restart systemMessage when active taskDetails exist, skipping unrelated 101 payloads
+    convDb.exec('DELETE FROM steps WHERE idx IN (7, 8, 9)');
+    const incTraj = readLocalSqliteTrajectoryIncremental(
+      convDbPath,
+      { stableRawIdx: 3, stableRawRowCount: 4, stableMaxGenIdx: -1 },
+      { cascadeId: cid, isRunning: true }
+    );
+    const incSys = incTraj?.steps?.find((s) => s.idx === 13);
+    const incUnrelatedSubagent = incTraj?.steps?.find((s) => s.idx === 11);
+    assert.equal(Boolean(incSys?.systemMessage?.message), true);
+    assert.equal(Boolean(incUnrelatedSubagent?.systemMessage), false);
+    assert.deepEqual(extractActiveBackgroundTasks(incTraj.steps), []);
+
+    // Running root trajectory WITHOUT task_details (e.g. normal streaming planner step status=8) must NOT decode step_type=101 payloads at all
+    const noBgDbPath = join(convDir, 'd2e3f4a5-1111-4222-8333-444455556666.db');
+    const noBgDb = new DatabaseSync(noBgDbPath);
+    noBgDb.exec(`
+      CREATE TABLE trajectory_meta (trajectory_id TEXT PRIMARY KEY, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);
+      CREATE TABLE steps (
+        idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER,
+        metadata BLOB, task_details BLOB, step_payload BLOB
+      );
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+    `);
+    const noBgCid = 'd2e3f4a5-1111-4222-8333-444455556666';
+    noBgDb.prepare('INSERT INTO trajectory_meta VALUES (?, ?, 4, 12)').run(noBgCid, noBgCid);
+    const insNoBg = noBgDb.prepare(
+      'INSERT INTO steps (idx, step_type, status, metadata, task_details, step_payload) VALUES (?, ?, ?, ?, ?, ?)'
+    );
+    insNoBg.run(0, 14, 3, encodeStepMeta({ createdSec: baseSec, stepIndex: 0, cascadeId: noBgCid }), null, encodeLen(1, 'Hello'));
+    insNoBg.run(
+      1,
+      101,
+      3,
+      encodeStepMeta({ createdSec: baseSec + 10, stepIndex: 1, cascadeId: noBgCid }),
+      null,
+      encodeSystemMessagePayload(
+        `[Message] timestamp=${new Date((baseSec + 10) * 1000).toISOString()} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart.`
+      )
+    );
+    insNoBg.run(2, 15, 8, encodeStepMeta({ createdSec: baseSec + 20, stepIndex: 2, cascadeId: noBgCid }), null, null);
+    noBgDb.close();
+    const noBgTraj = readLocalSqliteTrajectory(noBgDbPath, { cascadeId: noBgCid, isRunning: true });
+    assert.equal(Boolean(noBgTraj?.steps?.find((s) => s.idx === 1)?.systemMessage), false);
+    const noBgInc = readLocalSqliteTrajectoryIncremental(
+      noBgDbPath,
+      { stableRawIdx: 0, stableRawRowCount: 1, stableMaxGenIdx: -1 },
+      { cascadeId: noBgCid, isRunning: true }
+    );
+    assert.equal(Boolean(noBgInc?.steps?.find((s) => s.idx === 1)?.systemMessage), false);
+    rmSync(noBgDbPath, { force: true });
+
+    // Reset convDb to single task-131 + E2E telemetry verification matching host bug (steps[2].status stays 2, not_fully_idle stays 1)
+    convDb.exec('DELETE FROM steps WHERE idx >= 4');
+    convDb.close();
+
+    const dataDir = join(root, 'um-data');
+    mkdirSync(dataDir, { recursive: true });
+    const telUrl = new URL('../backend/telemetry/service.mjs', import.meta.url).href;
+    const cfgUrl = new URL('../backend/', import.meta.url).href;
+    const childScript = `
+      import http from 'node:http';
+      import { buildTelemetryPayloadInternal } from ${JSON.stringify(telUrl)};
+      import { setLsRuntimeEndpoint } from ${JSON.stringify(new URL('./core/environment.mjs', cfgUrl).href)};
+      const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+
+      const cid = ${JSON.stringify(cid)};
+      const baseSec = ${baseSec};
+      const srv = http.createServer((req, res) => {
+        req.resume();
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      setLsRuntimeEndpoint('http://127.0.0.1:' + srv.address().port, 'test-csrf', { isDynamic: false });
+
+      try {
+        const t1 = await buildTelemetryPayloadInternal(cid, { range: 'all', forceRefresh: true });
+
+        // Host returns cancelled from manage_task(kill) but leaves steps[2].status=2 and not_fully_idle=1
+        const updConv = new DatabaseSync(${JSON.stringify(convDbPath)});
+        const metaBytes = Buffer.from(${JSON.stringify(
+          encodeStepMeta({
+            createdSec: baseSec + 180,
+            completedSec: baseSec + 181,
+            stepIndex: 5,
+            cascadeId: cid,
+            toolCall: encodeToolCall('manage_task', {
+              Action: 'kill',
+              TaskId: `${cid}/task-131`,
+            }),
+          }).toString('base64')
+        )}, 'base64');
+        updConv.prepare('INSERT INTO steps (idx, step_type, status, metadata, task_details, step_payload) VALUES (5, 132, 3, ?, NULL, NULL)').run(metaBytes);
+        updConv.close();
+
+        const updSum = new DatabaseSync(${JSON.stringify(sumDbPath)});
+        updSum.prepare('UPDATE conversation_summaries SET step_count = 5, last_modified_time = ? WHERE conversation_id = ?').run(new Date((baseSec + 182) * 1000).toISOString(), cid);
+        updSum.close();
+
+        const t2 = await buildTelemetryPayloadInternal(cid, { range: 'all', forceRefresh: false });
+        console.log(JSON.stringify({ rc1: t1.runningConversations, rc2: t2.runningConversations }));
+      } finally {
+        srv.closeAllConnections?.();
+        srv.close();
+      }
+      process.exit(0);
+    `;
+    const childOut = execFileSync(process.execPath, ['--input-type=module', '-e', childScript], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ANTIGRAVITY_GEMINI_DIR: geminiDir,
+        ANTIGRAVITY_APP_DATA_DIR: '',
+        USAGE_MONITOR_APP_DATA_DIR: '',
+        ANTIGRAVITY_EXECUTABLE_DATA_DIR: dataDir,
+        ANTIGRAVITY_LS_ADDRESS: 'test.invalid',
+      },
+      timeout: 20_000,
+    });
+    const parsed = JSON.parse(childOut.trim().split('\n').pop());
+    assert.equal(parsed.rc1.length, 1);
+    assert.equal(parsed.rc1[0].mainActivity?.actionKey, 'background_task');
+    assert.equal(parsed.rc1[0].mainActivity?.detail, 'Build project artifact');
+    assert.equal(parsed.rc2.length, 0, 'Killed task must clear runningConversations even when not_fully_idle remains 1');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('SessionLineChart & ModelFitChart project directly to target popover morph width, ignore mid-morph ResizeObserver frames, and pool scatter SVG circles across resizes', async () => {
+  const { createMockDom } = await import('./mock-dom.mjs');
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevRO = globalThis.ResizeObserver;
+  const { document: mockDoc, makeElement } = createMockDom();
+  const resizeCallbacks = [];
+  class MockResizeObserver {
+    constructor(cb) {
+      this.cb = cb;
+      resizeCallbacks.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      const idx = resizeCallbacks.indexOf(this.cb);
+      if (idx >= 0) resizeCallbacks.splice(idx, 1);
+    }
+  }
+  globalThis.document = mockDoc;
+  globalThis.window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    document: mockDoc,
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+  };
+  globalThis.ResizeObserver = MockResizeObserver;
+
+  try {
+    const { POPOVER_WIDTH_SETTLED_EVENT } = await import('../src/core/geometry.js');
+    const { createSessionLineChart } = await import('../src/components/charts/SessionLineChart.js');
+    const { createModelFitChart } = await import('../src/components/charts/ModelFitChart.js');
+
+    const popEl = makeElement('div');
+    popEl.classList.add('wm-popover-panel', 'is-width-morphing');
+    popEl.setAttribute('data-target-popover-w', '540');
+    popEl.offsetWidth = 780;
+
+    const lineChart = createSessionLineChart();
+    const fitChart = createModelFitChart();
+    popEl.appendChild(lineChart.el);
+    popEl.appendChild(fitChart.el);
+
+    const lineStage = lineChart.el.querySelector('.sstep-plot-stage');
+    const fitStage = fitChart.el.querySelector('.sstep-plot-stage');
+    const lineSvg = lineChart.el.querySelector('svg');
+    const fitSvg = fitChart.el.querySelector('svg');
+    lineStage.clientWidth = 732;
+    fitStage.clientWidth = 732;
+
+    const steps = Array.from({ length: 240 }, (_, i) => ({
+      stepIndex: i + 1,
+      modelKey: 'gemini-4-carbon',
+      modelShort: '4-carbon',
+      modelLabel: 'Gemini 4 Carbon',
+      inputTokens: 1200 + i * 10,
+      cacheReadTokens: 8000 + i * 25,
+      outputTokens: 320 + (i % 40),
+      contextTokens: 12000 + i * 60,
+      tokPerSec: 65 + (i % 15),
+      ttftSec: 0.9 + (i % 5) * 0.1,
+      cacheHitPct: 86 + (i % 10),
+      costUsd: 0.012,
+      ...(i === 120
+        ? {
+            anomaly: { severity: 'danger', kinds: ['slow_ttft'] },
+            anomalySig: 'slow_ttft:danger',
+          }
+        : {}),
+    }));
+
+    lineChart.update({ steps, metric: 'totalTokens', _skipMorph: true });
+    fitChart.update({ steps, metric: 'tps', _skipMorph: true });
+
+    // Frame 0 projects directly to target width: 732 + (540 - 780) = 492
+    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 106');
+    assert.equal(fitSvg.getAttribute('viewBox'), '0 0 492 136');
+    assert.equal(lineSvg.getAttribute('preserveAspectRatio'), 'none');
+    assert.equal(fitSvg.getAttribute('preserveAspectRatio'), 'none');
+
+    const scatterGroup = fitSvg.querySelector('.sstep-scatter-group');
+    const initialDots = Array.from(scatterGroup.children);
+    assert.ok(initialDots.length > 0, 'ModelFitChart rendered scatter circles');
+
+    // Simulate 8 intermediate CSS transition frames: ResizeObserver must skip all rebuilds mid-morph
+    for (const midW of [710, 680, 650, 620, 590, 560, 530, 505]) {
+      lineStage.clientWidth = midW;
+      fitStage.clientWidth = midW;
+      for (const cb of [...resizeCallbacks]) cb();
+      assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 106');
+      assert.equal(fitSvg.getAttribute('viewBox'), '0 0 492 136');
+    }
+
+    // Settle morph at exact predicted 492px -> removes stretch with zero dot destruction
+    popEl.classList.remove('is-width-morphing');
+    popEl.removeAttribute('data-target-popover-w');
+    popEl.offsetWidth = 540;
+    lineStage.clientWidth = 492;
+    fitStage.clientWidth = 492;
+    popEl.dispatchEvent({ type: POPOVER_WIDTH_SETTLED_EVENT });
+
+    assert.equal(lineSvg.hasAttribute('preserveAspectRatio'), false);
+    assert.equal(fitSvg.hasAttribute('preserveAspectRatio'), false);
+    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 106');
+    assert.equal(fitSvg.getAttribute('viewBox'), '0 0 492 136');
+    assert.strictEqual(scatterGroup.children[0], initialDots[0], 'Settling at predicted width reuses existing dots without rebuild');
+
+    // Non-morph manual resize to 620px updates viewBox cleanly AND pools scatter <circle> DOM nodes
+    lineStage.clientWidth = 620;
+    fitStage.clientWidth = 620;
+    for (const cb of [...resizeCallbacks]) cb();
+    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 620 106');
+    assert.equal(fitSvg.getAttribute('viewBox'), '0 0 620 136');
+    const resizedDots = Array.from(scatterGroup.children);
+    const sharedCount = Math.min(initialDots.length, resizedDots.length);
+    assert.ok(sharedCount > 0);
+    for (let i = 0; i < sharedCount; i += 1) {
+      assert.strictEqual(
+        resizedDots[i],
+        initialDots[i],
+        `Scatter circle #${i} must be pooled and reused across width resizes`
+      );
+    }
+
+    lineChart.destroy();
+    fitChart.destroy();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.ResizeObserver = prevRO;
+  }
 });

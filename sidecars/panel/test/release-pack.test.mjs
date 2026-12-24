@@ -31,6 +31,9 @@ test('pack-release-zip ships only runtime-essential files, excludes dev bloat, a
     'sidecars/panel/mcp-entry.mjs',
     'sidecars/panel/bridge-daemon.mjs',
     'sidecars/panel/standalone.mjs',
+    'sidecars/panel/macos-menubar.mjs',
+    'sidecars/panel/macos-menubar/installer.mjs',
+    'sidecars/panel/macos-menubar/main.swift',
     'sidecars/panel/cli-statusline.mjs',
     'sidecars/panel/cli-usage.mjs',
     'sidecars/panel/cli-usage-hook.mjs',
@@ -62,6 +65,7 @@ test('pack-release-zip ships only runtime-essential files, excludes dev bloat, a
     'sidecars/panel/backend/sources/external-stats.mjs',
     'sidecars/panel/backend/updater/plugin-updater.mjs',
     'sidecars/panel/backend/api/accounts.mjs',
+    'sidecars/panel/backend/api/developer-radar.mjs',
     'sidecars/panel/backend/api/local-files.mjs',
     'sidecars/panel/backend/api/network-proxy.mjs',
     'sidecars/panel/backend/api/router.mjs',
@@ -75,11 +79,11 @@ test('pack-release-zip ships only runtime-essential files, excludes dev bloat, a
     'sidecars/panel/backend/settings/store.mjs',
     'sidecars/panel/backend/proxy/system-proxy.mjs',
     'sidecars/panel/backend/proxy/tunnel.mjs',
-    'sidecars/panel/backend/proxy/host-profile.mjs',
     'sidecars/panel/backend/sidecar-worker.mjs',
     'sidecars/panel/backend/runtime/sidecar-worker.mjs',
     'sidecars/panel/backend/runtime/standalone-server.mjs',
     'sidecars/panel/backend/launcher/windows-shortcut-provision.ps1',
+    'sidecars/panel/backend/host/bundle-fingerprint.mjs',
     'sidecars/panel/backend/host/devtools-port-probe.mjs',
     'sidecars/panel/backend/host/theme-store.mjs',
     'sidecars/panel/backend/cli/install.mjs',
@@ -111,6 +115,7 @@ test('pack-release-zip ships only runtime-essential files, excludes dev bloat, a
     'sidecars/panel/backend/bridge/cloudcode-proxy.mjs',
     'sidecars/panel/backend/bridge/context-sync.mjs',
     'sidecars/panel/backend/bridge/controller.mjs',
+    'sidecars/panel/backend/bridge/hot-update-radar.mjs',
     'sidecars/panel/backend/bridge/overlay-sync.mjs',
     'sidecars/panel/backend/bridge/page-scripts.mjs',
     'sidecars/panel/backend/bridge/targets.mjs',
@@ -239,10 +244,10 @@ test('pack-release-zip ships only runtime-essential files, excludes dev bloat, a
   assert.ok(existsSync(zipPath));
   assert.ok(summary.zipBytes > 100 * 1024, 'ZIP should contain compiled assets and backend');
   assert.ok(
-    summary.zipBytes < 1760 * 1024,
-    `Runtime-only ZIP should stay compact (<1760 KiB), got ${(summary.zipBytes / 1024).toFixed(1)} KiB`
+    summary.zipBytes < 3072 * 1024,
+    `Runtime-only ZIP should stay compact (<3072 KiB / 3 MiB), got ${(summary.zipBytes / 1024).toFixed(1)} KiB`
   );
-  assert.ok(summary.zipBytes - 1_365_255 <= 380 * 1024, `ZIP growth exceeds the b88e3e0 baseline budget: ${summary.zipBytes} B`);
+  assert.ok(summary.zipBytes - 1_365_255 <= 1740 * 1024, `ZIP growth exceeds the b88e3e0 baseline budget: ${summary.zipBytes} B`);
 
   // Extract via OS-native expander (same path used by plugin-updater.mjs, where extractDir already exists)
   mkdirSync(extractDir, { recursive: true });

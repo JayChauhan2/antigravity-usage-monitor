@@ -14,6 +14,7 @@ import {
   readConversationMtime,
   resolveBestSqliteDbInfo,
   stepTitleProbeMemo,
+  UUID_RE,
 } from './local-sources.mjs';
 import {
   hasDroppedContextGroups,
@@ -28,6 +29,20 @@ import { readTranscriptTailSteps } from './transcript-recovery.mjs';
 import { resolveBestLiveActivity, sqliteIncrementalCursorMap } from './incremental-activity.mjs';
 
 const MAX_SUBAGENT_RECONCILE_DEPTH = 4;
+const billableStepCountMemo = new WeakMap();
+
+function countBillableStepsCached(steps) {
+  if (!Array.isArray(steps)) return 0;
+  const cached = billableStepCountMemo.get(steps);
+  if (cached && cached.len === steps.length) return cached.count;
+  let count = 0;
+  for (let i = 0; i < steps.length; i += 1) {
+    const st = steps[i];
+    if (st && !st.isFailedAttemptStep) count += 1;
+  }
+  billableStepCountMemo.set(steps, { len: steps.length, count });
+  return count;
+}
 
 export function createParentSubagentReconciler({
   rawConversations,
@@ -182,10 +197,7 @@ export function createParentSubagentReconciler({
               subConv.spawnOrder = ref.spawnOrder;
             }
             if (Array.isArray(subCached?.steps)) {
-              subConv.stepCount = subCached.steps.reduce(
-                (sum, st) => sum + (st && !st.isFailedAttemptStep ? 1 : 0),
-                0
-              );
+              subConv.stepCount = countBillableStepsCached(subCached.steps);
             }
           }
 
@@ -418,6 +430,9 @@ export async function finalizeScannerConversations({
   const conversations = [];
 
   for (const conv of rawConversations) {
+    if (conv.probedRequestedOnly && !getEntry(conv.cascadeId)) {
+      continue;
+    }
     const cid = conv.cascadeId.toLowerCase();
     const rootId = (conv.rootConversationId || conv.parentConversationId || '').toLowerCase();
     const rootTarget = byId.get(rootId);
@@ -659,14 +674,15 @@ export async function finalizeScannerConversations({
       (b.groupLastModifiedMs || b.lastModifiedMs || 0) -
       (a.groupLastModifiedMs || a.lastModifiedMs || 0)
   );
-  // 选定当前活跃根会话：若指定了有效 requestedConvId（支持根会话 ID 或子代理 ID）则优先使用，否则取最近修改的根会话
+  // 本机新会话的摘要可能尚未就绪，不能把其他会话的步骤显示在当前窗口。
+  const followLocalId = !isRemote && UUID_RE.test(reqLower) && !hiddenArchivedIds.has(reqLower);
   const activeConvSummary =
     (reqLower &&
       (conversations.find((c) => c.cascadeId.toLowerCase() === reqLower) ||
         conversations.find((c) =>
           (c.subagents || []).some((s) => s.cascadeId.toLowerCase() === reqLower)
         ))) ||
-    conversations[0] ||
+    (!followLocalId && conversations[0]) ||
     null;
   const safeReqId =
     requestedConvId && !/[\\/]|\.\./.test(String(requestedConvId)) ? requestedConvId : null;

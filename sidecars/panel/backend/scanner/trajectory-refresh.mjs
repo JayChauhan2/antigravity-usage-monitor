@@ -16,6 +16,8 @@ import {
   buildRemoteIncrementalCursor,
   buildSeedRemoteIncrementalCursorFromCachedEntry,
   buildSqliteIncrementalCursor,
+  continueTruncatedTrajectory,
+  recordSqliteReconciledInputSig,
   remoteIncrementalCursorMap,
   resolveBestLiveActivity,
   serializeRemoteIncMeta,
@@ -122,6 +124,7 @@ export function createTrajectoryBatchFetcher({
   getPollSwarmManifest,
   activeLiveActivityMemo,
   currentAccountName,
+  activeBillingChannel = '',
   setEntry,
   cacheWriteState,
   diskConvMap,
@@ -475,6 +478,26 @@ export function createTrajectoryBatchFetcher({
             if (!Array.isArray(trajRes?.trajectory?.steps)) {
               throw new Error('Trajectory steps unavailable');
             }
+            if (!loadedViaSqlite && !usedIncrementalRemote) {
+              const cont = await continueTruncatedTrajectory({
+                trajRes,
+                cascadeId: conv.cascadeId,
+                isRemote,
+                endpoint,
+                shouldAbort,
+                callRpc: (method, payload) => {
+                  const contTimeoutMs = isRemote
+                    ? Math.min(
+                        REMOTE_TRAJECTORY_RPC_TIMEOUT_MS,
+                        Math.max(REMOTE_MIN_REMAINING_BUDGET_MS, getRemoteRemainingBudgetMs())
+                      )
+                    : 5000;
+                  return callLsRpc(method, payload, contTimeoutMs, endpoint);
+                },
+              });
+              if (cont.aborted) return;
+              trajRes = cont.trajRes;
+            }
             const rawStepsUnfiltered = trajRes.trajectory.steps;
             if (!loadedViaSqlite && !usedIncrementalRemote && Number(trajRes.numTotalSteps) > rawStepsUnfiltered.length) {
               if (rawStepsUnfiltered.length > 0) {
@@ -601,6 +624,10 @@ export function createTrajectoryBatchFetcher({
                 }
               }
             }
+            const preRawCountInputSig =
+              !isRemote && loadedViaSqlite && !conv.inSummaries && conv.dbPath
+                ? buildConvSig(conv)
+                : '';
             if (loadedViaSqlite && Number.isFinite(trajRes?.rawTableStepCount) && !conv.inSummaries) {
               conv.rawStepCount = trajRes.rawTableStepCount;
             }
@@ -644,6 +671,9 @@ export function createTrajectoryBatchFetcher({
             conv.lastModifiedMs = resolvedLastModMs;
             conv.stepCount = steps.length;
             const finalSig = buildConvSig(conv);
+            if (preRawCountInputSig) {
+              recordSqliteReconciledInputSig(cidLower, conv.dbPath, preRawCountInputSig, finalSig);
+            }
 
             const liveStepsForActivity = mergeLiveStepsWithActiveBackgroundTasks(
               rawSteps,
@@ -698,7 +728,8 @@ export function createTrajectoryBatchFetcher({
               contextPreserved.steps,
               prev,
               currentAccountName,
-              entryAccountName
+              entryAccountName,
+              activeBillingChannel
             );
             const mergedSteps = mergeRetainedRevertedSteps(stepsWithOwners, prev);
             const countBillableSteps = (list) =>
@@ -804,7 +835,28 @@ export function createTrajectoryBatchFetcher({
               (!prev?.remoteIncMeta ||
                 prev.remoteIncMeta.stableGenMetaOffset !== cacheEntry.remoteIncMeta.stableGenMetaOffset ||
                 prev.remoteIncMeta.stableRawStepOffset !== cacheEntry.remoteIncMeta.stableRawStepOffset);
-            setEntry(conv.cascadeId, cacheEntry);
+            const isNoopEntryUpdate = () => {
+              if (!prev || prev._coldSteps || stepsContentChanged || stepsChanged || remoteIncMetaChanged) {
+                return false;
+              }
+              if (getEntry(conv.cascadeId) !== prev) return false;
+              const prevKeys = Object.keys(prev);
+              const nextKeys = Object.keys(cacheEntry);
+              if (prevKeys.length !== nextKeys.length) return false;
+              for (let kIdx = 0; kIdx < nextKeys.length; kIdx += 1) {
+                const k = nextKeys[kIdx];
+                if (k === 'steps') continue;
+                if (!Object.prototype.hasOwnProperty.call(prev, k)) return false;
+                const pv = prev[k];
+                const nv = cacheEntry[k];
+                if (pv === nv) continue;
+                if (!isDeepStrictEqual(pv, nv)) return false;
+              }
+              return true;
+            };
+            if (!isNoopEntryUpdate()) {
+              setEntry(conv.cascadeId, cacheEntry);
+            }
             if (!isRemote && loadedViaSqlite) {
               const nextCursor = buildSqliteIncrementalCursor({
                 trajRes,
@@ -918,7 +970,8 @@ export function createTrajectoryBatchFetcher({
                   offlinePreserved.steps,
                   prev,
                   offlineFallback.accountName || currentAccountName,
-                  offlineAccountName
+                  offlineAccountName,
+                  offlineFallback.appSource === 'cli' ? '' : activeBillingChannel
                 );
                 const offlineEntry = {
                   signature: sig,

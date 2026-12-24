@@ -1,13 +1,13 @@
 /**
- * @fileoverview Application Proxy card (`NetworkProxyCard.js`).
+ * @fileoverview Plugin Proxy card (`NetworkProxyCard.js`).
  *
  * Mounted inside `SettingsOtherTab` directly above Runtime Settings.
  * Supports:
- * - Compact dual runtime status pills for both this plugin and the Antigravity host,
- * - Three modes: `off` / `system` (OS auto-detect) / `manual` (protocol + host + port),
- * - Loopback-protected `NO_PROXY` bypass list & optional `GODEBUG=http2client=0` HTTP/1.1 mitigation,
+ * - Compact runtime status pill for the plugin's own outbound proxy,
+ * - Three modes: `off` (direct) / `system` (OS auto-detect) / `manual` (protocol + host + port),
+ * - Loopback-protected `NO_PROXY` bypass list,
  * - Two-stage connectivity diagnostics (TCP port + Google CloudCode tunnel) displayed inline in the header row,
- * - Safe host relaunch with active-turn and port-reachability inline confirmation guards.
+ * - Immediate save & apply with zero host relaunch required.
  */
 
 import {
@@ -19,22 +19,17 @@ import {
   normalizeNetworkProxyMode,
   normalizeNetworkProxyUrl,
 } from '../../../shared/settings-normalization.mjs';
-import { detectCurrentAntigravityHostProduct } from '../../../shared/window-bridge-protocol.mjs';
 import { defineComponent } from '../../core/component.js';
 import { h, patchAttr, patchClasses, patchText } from '../../core/domPatch.js';
-import { isWindowOverlayMode } from '../../core/httpClient.js';
 import { createSvgIcon } from '../../icons/SvgIcon.js';
 import { t } from '../../i18n/index.js';
 import {
   fetchNetworkProxyStatus,
-  relaunchHostWithNetworkProxy,
   testNetworkProxyConnectivity,
 } from '../../store/networkProxyActions.js';
 import { saveSettingsPatch } from '../../store/settingsActions.js';
-import { telemetryStore } from '../../store/telemetryState.js';
 import { CustomSelect } from '../ui/CustomSelect.js';
 import { SegmentedControl } from '../ui/SegmentedControl.js';
-import { ToggleSwitch } from '../ui/ToggleSwitch.js';
 
 function defaultPortForProtocol(proto) {
   if (proto === 'https:') return '443';
@@ -117,7 +112,6 @@ export const NetworkProxyCard = defineComponent({
   setup({ getProps, onCleanup }) {
     let latestSettings = null;
     let latestStatus = null;
-    let latestHostPlatform = 'win32';
     let draftMode = 'system';
     let draftProtocol = 'http:';
     let draftHost = '';
@@ -125,23 +119,15 @@ export const NetworkProxyCard = defineComponent({
     let draftAuth = '';
     let draftAuthHost = '';
     let draftBypass = DEFAULT_NETWORK_PROXY_BYPASS;
-    let draftAutoRelaunch = false;
-    let draftForceHttp1 = false;
     let hasEditedMode = false;
     let hasEditedManual = false;
     let hasEditedBypass = false;
     let loadedInitialStatus = false;
     let isSaving = false;
     let isTesting = false;
-    let isRelaunching = false;
     let isRefreshingSys = false;
     let isForceRefreshingSys = false;
     let lastExplicitStatusAtMs = 0;
-    let confirmMode = ''; // '' | 'running_turn' | 'port_unreachable'
-    let confirmRestoreDirect = false;
-    let feedbackTone = ''; // '' | 'ok' | 'warn' | 'error'
-    let feedbackText = '';
-    let feedbackTimer = null;
     let headerStatusTimer = null;
     let destroyed = false;
 
@@ -157,13 +143,6 @@ export const NetworkProxyCard = defineComponent({
       className: 'text-muted settings-panel-status proxy-header-status',
       text: '',
     });
-
-    function clearFeedbackTimer() {
-      if (feedbackTimer) {
-        clearTimeout(feedbackTimer);
-        feedbackTimer = null;
-      }
-    }
 
     function clearHeaderStatusTimer() {
       if (headerStatusTimer) {
@@ -189,40 +168,6 @@ export const NetworkProxyCard = defineComponent({
             patchText(headerStatusEl, '');
             patchAttr(headerStatusEl, 'title', null);
             patchClasses(headerStatusEl, { 'is-ok': false, 'is-warn': false, 'is-error': false });
-          }
-        }, autoClearMs);
-      }
-    }
-
-    function setFeedback(
-      text,
-      { tone = '', autoClearMs = 0, confirm = '', restoreDirect = false } = {}
-    ) {
-      clearFeedbackTimer();
-      const str = String(text || '');
-      if (!confirm) {
-        feedbackText = '';
-        feedbackTone = '';
-        confirmMode = '';
-        confirmRestoreDirect = false;
-        renderFeedback({ notifyLayout: true });
-        showHeaderStatus(str, autoClearMs, tone);
-        return;
-      }
-      feedbackText = str;
-      feedbackTone = tone;
-      confirmMode = confirm;
-      confirmRestoreDirect = Boolean(confirm && restoreDirect);
-      renderFeedback({ notifyLayout: true });
-      if (feedbackText && autoClearMs > 0) {
-        feedbackTimer = setTimeout(() => {
-          feedbackTimer = null;
-          if (!destroyed) {
-            feedbackText = '';
-            feedbackTone = '';
-            confirmMode = '';
-            confirmRestoreDirect = false;
-            renderFeedback({ notifyLayout: true });
           }
         }, autoClearMs);
       }
@@ -299,52 +244,6 @@ export const NetworkProxyCard = defineComponent({
       return false;
     }
 
-    function hasActiveRunningTurn() {
-      const running = telemetryStore.getState().telemetry?.runningConversations;
-      return Array.isArray(running) && running.length > 0;
-    }
-
-    // --- Dual Runtime Status Strip (Plugin + Antigravity Host) ---
-    const pluginPillDotEl = h('span', { className: 'proxy-status-pill-dot' });
-    const pluginPillTextEl = h('span', { className: 'proxy-status-pill-text' });
-    const pluginPillEl = h('div', { className: 'proxy-status-pill' }, [
-      pluginPillDotEl,
-      pluginPillTextEl,
-    ]);
-
-    const hostPillDotEl = h('span', { className: 'proxy-status-pill-dot' });
-    const hostPillTextEl = h('span', { className: 'proxy-status-pill-text' });
-    const hostPillEl = h('div', { className: 'proxy-status-pill' }, [
-      hostPillDotEl,
-      hostPillTextEl,
-    ]);
-
-    const runtimePillsEl = h('div', { className: 'proxy-runtime-pills' }, [
-      pluginPillEl,
-      hostPillEl,
-    ]);
-
-    // --- Actionable Status Banner (warnings / remote / restore direct) ---
-    const statusDotEl = h('span', { className: 'proxy-status-dot' });
-    const statusBannerTextEl = h('span', { className: 'proxy-status-text' });
-    const restoreDirectBtnText = h('span', { text: t('settings.oth.proxyRestoreBtn') });
-    const restoreDirectBtn = h(
-      'button',
-      {
-        type: 'button',
-        className: 'btn-primary proxy-inline-btn',
-        hidden: true,
-        onClick: () => {
-          void handleRelaunch({ restoreDirect: true, force: false });
-        },
-      },
-      [restoreDirectBtnText]
-    );
-    const statusBannerEl = h('div', { className: 'proxy-status-banner', hidden: true }, [
-      h('div', { className: 'proxy-status-lead' }, [statusDotEl, statusBannerTextEl]),
-      restoreDirectBtn,
-    ]);
-
     // --- Mode Selector ---
     const modeLabelEl = h('span', {
       className: 'form-label',
@@ -355,13 +254,13 @@ export const NetworkProxyCard = defineComponent({
       modelValue: 'system',
       options: getProxyModeOptions(),
       onUpdateModelValue: async (nextVal) => {
-        if (isSaving || isRelaunching || destroyed) return;
+        if (isSaving || destroyed) return;
         const prevMode = draftMode;
         const prevEditedMode = hasEditedMode;
         const nextMode = normalizeNetworkProxyMode(nextVal);
         draftMode = nextMode;
         hasEditedMode = nextMode === 'manual';
-        setFeedback('');
+        showHeaderStatus('');
         syncView();
         if (nextMode === 'system') {
           void refreshRuntimeStatus(true);
@@ -410,7 +309,7 @@ export const NetworkProxyCard = defineComponent({
           draftAuth = '';
           draftAuthHost = '';
           hasEditedManual = true;
-          setFeedback('');
+          showHeaderStatus('');
           syncView();
         },
       },
@@ -424,7 +323,7 @@ export const NetworkProxyCard = defineComponent({
       onUpdateModelValue: (val) => {
         draftProtocol = val || 'http:';
         hasEditedManual = true;
-        setFeedback('');
+        showHeaderStatus('');
         syncView();
       },
     });
@@ -439,7 +338,7 @@ export const NetworkProxyCard = defineComponent({
       const pasted = e?.clipboardData?.getData?.('text') || '';
       if (pasted && applySmartSplitIfComplete(pasted)) {
         e?.preventDefault?.();
-        setFeedback('');
+        showHeaderStatus('');
         syncView();
       }
     });
@@ -447,7 +346,7 @@ export const NetworkProxyCard = defineComponent({
       const raw = String(hostInput.value || '');
       const trimmed = raw.trim();
       hasEditedManual = true;
-      setFeedback('');
+      showHeaderStatus('');
       if (draftAuth && trimmed !== draftAuthHost) {
         draftAuth = '';
         draftAuthHost = '';
@@ -458,7 +357,7 @@ export const NetworkProxyCard = defineComponent({
     hostInput.addEventListener?.('blur', () => {
       const raw = String(hostInput.value || '').trim();
       if (raw && applySmartSplitIfComplete(raw)) {
-        setFeedback('');
+        showHeaderStatus('');
         syncView();
       }
     });
@@ -475,7 +374,7 @@ export const NetworkProxyCard = defineComponent({
       if (portInput.value !== cleaned) portInput.value = cleaned;
       draftPort = cleaned;
       hasEditedManual = true;
-      setFeedback('');
+      showHeaderStatus('');
       syncView();
     });
     const manualGroupEl = h('div', { className: 'proxy-field-group', hidden: true }, [
@@ -486,7 +385,7 @@ export const NetworkProxyCard = defineComponent({
       h('div', { className: 'proxy-server-grid' }, [protocolSelect.el, hostInput, portInput]),
     ]);
 
-    // --- Bypass & Force HTTP/1.1 ---
+    // --- Bypass List ---
     const bypassLabelEl = h('span', {
       className: 'form-label',
       text: t('settings.oth.proxyBypassLabel'),
@@ -501,7 +400,7 @@ export const NetworkProxyCard = defineComponent({
     bypassInput.addEventListener?.('input', () => {
       draftBypass = String(bypassInput.value || '');
       hasEditedBypass = true;
-      setFeedback('');
+      showHeaderStatus('');
       syncView();
     });
     const bypassHintEl = h('span', {
@@ -515,89 +414,6 @@ export const NetworkProxyCard = defineComponent({
       bypassHintEl,
     ]);
 
-    const autoRelaunchLabelEl = h('span', {
-      className: 'settings-action-title',
-      text: t('settings.oth.proxyAutoRelaunchLabel'),
-    });
-    const autoRelaunchDescEl = h('span', {
-      className: 'settings-action-desc',
-      text: t('settings.oth.proxyAutoRelaunchDesc'),
-    });
-    const autoRelaunchToggle = ToggleSwitch({
-      modelValue: 'off',
-      ariaLabelKey: 'settings.oth.proxyAutoRelaunchLabel',
-      preset: 'enable',
-      onUpdateModelValue: async (val) => {
-        if (isSaving || destroyed) return;
-        const nextVal = val === 'on';
-        const prevVal = draftAutoRelaunch;
-        draftAutoRelaunch = nextVal;
-        autoRelaunchToggle.setProps({ modelValue: nextVal ? 'on' : 'off' });
-        isSaving = true;
-        showHeaderStatus(t('settings.saving'), 0);
-        try {
-          const saved = await saveSettingsPatch({ networkProxyAutoRelaunch: nextVal });
-          if (saved && typeof saved === 'object') {
-            latestSettings = { ...(latestSettings || {}), ...saved };
-          }
-          showHeaderStatus(t('settings.saved'), 1500);
-        } catch {
-          draftAutoRelaunch = prevVal;
-          autoRelaunchToggle.setProps({ modelValue: prevVal ? 'on' : 'off' });
-          showHeaderStatus(t('settings.saveFailed'), 2500);
-        } finally {
-          isSaving = false;
-          if (!destroyed) syncView();
-        }
-      },
-    });
-    const autoRelaunchRowEl = h('div', { className: 'settings-action-block proxy-h1-row', hidden: true }, [
-      h('div', { className: 'settings-action-info' }, [autoRelaunchLabelEl, autoRelaunchDescEl]),
-      autoRelaunchToggle.el,
-    ]);
-
-    const forceHttp1LabelEl = h('span', {
-      className: 'settings-action-title',
-      text: t('settings.oth.proxyForceHttp1Label'),
-    });
-    const forceHttp1DescEl = h('span', {
-      className: 'settings-action-desc',
-      text: t('settings.oth.proxyForceHttp1Desc'),
-    });
-    const forceHttp1Toggle = ToggleSwitch({
-      modelValue: 'off',
-      ariaLabelKey: 'settings.oth.proxyForceHttp1Label',
-      preset: 'enable',
-      onUpdateModelValue: async (val) => {
-        if (isSaving || destroyed) return;
-        const nextVal = val === 'on';
-        const prevVal = draftForceHttp1;
-        draftForceHttp1 = nextVal;
-        forceHttp1Toggle.setProps({ modelValue: nextVal ? 'on' : 'off' });
-        isSaving = true;
-        showHeaderStatus(t('settings.saving'), 0);
-        try {
-          const saved = await saveSettingsPatch({ networkProxyForceHttp1: nextVal });
-          if (saved && typeof saved === 'object') {
-            latestSettings = { ...(latestSettings || {}), ...saved };
-          }
-          showHeaderStatus(t('settings.saved'), 1500);
-          void refreshRuntimeStatus(false);
-        } catch {
-          draftForceHttp1 = prevVal;
-          forceHttp1Toggle.setProps({ modelValue: prevVal ? 'on' : 'off' });
-          showHeaderStatus(t('settings.saveFailed'), 2500);
-        } finally {
-          isSaving = false;
-          if (!destroyed) syncView();
-        }
-      },
-    });
-    const forceHttp1RowEl = h('div', { className: 'settings-action-block', hidden: true }, [
-      h('div', { className: 'settings-action-info' }, [forceHttp1LabelEl, forceHttp1DescEl]),
-      forceHttp1Toggle.el,
-    ]);
-
     // --- Actions Row ---
     const testBtnText = h('span', { text: t('settings.oth.proxyTestBtn') });
     const testBtn = h(
@@ -605,6 +421,7 @@ export const NetworkProxyCard = defineComponent({
       {
         type: 'button',
         className: 'btn-secondary',
+        hidden: true,
         onClick: () => {
           void handleTest();
         },
@@ -617,7 +434,7 @@ export const NetworkProxyCard = defineComponent({
       'button',
       {
         type: 'button',
-        className: 'btn-secondary',
+        className: 'btn-primary',
         hidden: true,
         onClick: () => {
           void handleSaveDraft();
@@ -626,65 +443,10 @@ export const NetworkProxyCard = defineComponent({
       [saveBtnText]
     );
 
-    const applyBtnText = h('span', { text: t('settings.oth.proxyApplyBtn') });
-    const applyBtn = h(
-      'button',
-      {
-        type: 'button',
-        className: 'btn-primary',
-        onClick: () => {
-          void handleRelaunch({ force: false, saveFirst: true });
-        },
-      },
-      [applyBtnText]
-    );
-
-    const actionsRowEl = h('div', { className: 'proxy-actions-row', hidden: true }, [
-      h('div', { className: 'proxy-actions-left' }, [testBtn, saveBtn]),
-      applyBtn,
+    const actionsRowEl = h('div', { className: 'proxy-actions-row' }, [
+      testBtn,
+      saveBtn,
     ]);
-
-    // --- Diagnostic & Confirmation Feedback Box ---
-    const feedbackTextEl = h('span', { className: 'proxy-feedback-text' });
-    const forceConfirmBtnText = h('span', { text: t('settings.oth.proxyForceBtn') });
-    const forceConfirmBtn = h(
-      'button',
-      {
-        type: 'button',
-        className: 'btn-secondary btn-danger-confirm proxy-inline-btn',
-        hidden: true,
-        onClick: () => {
-          const isPortForce = confirmMode === 'port_unreachable';
-          const restore = confirmRestoreDirect;
-          void handleRelaunch({
-            restoreDirect: restore,
-            force: isPortForce || restore,
-            skipTurnCheck: true,
-            saveFirst: false,
-          });
-        },
-      },
-      [forceConfirmBtnText]
-    );
-    const feedbackBoxEl = h('div', { className: 'proxy-feedback-box', hidden: true, role: 'status' }, [
-      feedbackTextEl,
-      forceConfirmBtn,
-    ]);
-
-    function renderFeedback({ notifyLayout = true } = {}) {
-      patchAttr(feedbackBoxEl, 'hidden', !feedbackText);
-      patchClasses(feedbackBoxEl, {
-        'is-ok': feedbackTone === 'ok',
-        'is-warn': feedbackTone === 'warn',
-        'is-error': feedbackTone === 'error',
-      });
-      patchText(feedbackTextEl, feedbackText);
-      patchAttr(forceConfirmBtn, 'hidden', !confirmMode);
-      patchText(forceConfirmBtnText, t('settings.oth.proxyForceBtn'));
-      if (notifyLayout) {
-        getProps().onLayoutChange?.();
-      }
-    }
 
     async function refreshRuntimeStatus(forceRefresh = false) {
       if (isRefreshingSys || destroyed) return;
@@ -711,20 +473,18 @@ export const NetworkProxyCard = defineComponent({
     async function handleSaveDraft() {
       if (isSaving || destroyed) return false;
       if (draftMode !== 'off' && !isValidNetworkProxyBypass(draftBypass)) {
-        setFeedback(t('settings.oth.proxyErrInvalidBypass'), { tone: 'error' });
+        showHeaderStatus(t('settings.oth.proxyErrInvalidBypass'), 0, 'error');
         return false;
       }
       const patch = {
         networkProxyMode: draftMode,
         networkProxyBypass: normalizeNetworkProxyBypass(draftBypass),
-        networkProxyAutoRelaunch: Boolean(draftAutoRelaunch),
-        networkProxyForceHttp1: Boolean(draftForceHttp1),
       };
       if (draftMode === 'manual') {
         applySmartSplitIfComplete(hostInput.value);
         const built = composeManualUrl();
         if (built.errorKey || !built.url) {
-          setFeedback(t(built.errorKey || 'settings.oth.proxyErrInvalidHost'), { tone: 'error' });
+          showHeaderStatus(t(built.errorKey || 'settings.oth.proxyErrInvalidHost'), 0, 'error');
           return false;
         }
         patch.networkProxyUrl = built.url;
@@ -740,11 +500,11 @@ export const NetworkProxyCard = defineComponent({
         hasEditedMode = false;
         hasEditedManual = false;
         hasEditedBypass = false;
-        showHeaderStatus(t('settings.saved'), 1800);
+        showHeaderStatus(t('settings.saved'), 1800, 'ok');
         void refreshRuntimeStatus(draftMode === 'system');
         return true;
       } catch {
-        showHeaderStatus(t('settings.saveFailed'), 2500);
+        showHeaderStatus(t('settings.saveFailed'), 2500, 'error');
         return false;
       } finally {
         isSaving = false;
@@ -759,50 +519,54 @@ export const NetworkProxyCard = defineComponent({
         applySmartSplitIfComplete(hostInput.value);
         const built = composeManualUrl();
         if (built.errorKey || !built.url) {
-          setFeedback(t(built.errorKey || 'settings.oth.proxyErrInvalidHost'), { tone: 'error' });
+          showHeaderStatus(t(built.errorKey || 'settings.oth.proxyErrInvalidHost'), 0, 'error');
           return;
         }
         reqPayload.proxyUrl = built.url;
       }
       isTesting = true;
-      setFeedback('');
+      showHeaderStatus('');
       syncView();
       try {
         const res = await testNetworkProxyConnectivity(reqPayload);
         if (destroyed) return;
         if (res?.ok) {
-          setFeedback(
+          showHeaderStatus(
             t('settings.oth.proxyTestOk', {
               tcpMs: Number(res.tcpLatencyMs ?? 0),
               tunnelMs: Number(res.tunnelLatencyMs ?? 0),
             }),
-            { tone: 'ok' }
+            0,
+            'ok'
           );
         } else if (res?.errorCode === 'system_proxy_unavailable') {
-          setFeedback(t('settings.oth.proxySystemMissing'), { tone: 'warn' });
+          showHeaderStatus(t('settings.oth.proxySystemMissing'), 0, 'warn');
         } else if (res?.errorCode === 'auth_required_407') {
-          setFeedback(t('settings.oth.proxyTestAuth407'), { tone: 'error' });
+          showHeaderStatus(t('settings.oth.proxyTestAuth407'), 0, 'error');
         } else if (res?.tcpOk && !res?.tunnelOk) {
-          setFeedback(
+          showHeaderStatus(
             t('settings.oth.proxyTestTunnelFail', {
               tcpMs: Number(res.tcpLatencyMs ?? 0),
               detail: res.error || res.errorCode || 'tunnel failed',
             }),
-            { tone: 'error' }
+            0,
+            'error'
           );
         } else {
-          setFeedback(
+          showHeaderStatus(
             t('settings.oth.proxyTestPortFail', {
               detail: res?.error || res?.errorCode || 'unreachable',
             }),
-            { tone: 'error' }
+            0,
+            'error'
           );
         }
       } catch (err) {
         if (!destroyed) {
-          setFeedback(
+          showHeaderStatus(
             t('settings.oth.proxyTestPortFail', { detail: err?.message || 'error' }),
-            { tone: 'error' }
+            0,
+            'error'
           );
         }
       } finally {
@@ -811,74 +575,8 @@ export const NetworkProxyCard = defineComponent({
       }
     }
 
-    async function handleRelaunch({
-      force = false,
-      saveFirst = false,
-      skipTurnCheck = false,
-      restoreDirect = false,
-    } = {}) {
-      if (isRelaunching || destroyed) return;
-      if (!restoreDirect && saveFirst && isDraftDirty()) {
-        const ok = await handleSaveDraft();
-        if (!ok) return;
-      }
-      if (!force && !skipTurnCheck && hasActiveRunningTurn()) {
-        setFeedback(t('settings.oth.proxyWarnRunningTurn'), {
-          tone: 'warn',
-          confirm: 'running_turn',
-          restoreDirect,
-        });
-        return;
-      }
-      isRelaunching = true;
-      setFeedback('');
-      syncView();
-      try {
-        const currentProduct = isWindowOverlayMode()
-          ? detectCurrentAntigravityHostProduct()
-          : 'auto';
-        const res = await relaunchHostWithNetworkProxy({
-          action: restoreDirect ? 'restore_direct' : 'relaunch',
-          force: Boolean(force),
-          ...(currentProduct === 'desktop' || currentProduct === 'ide'
-            ? { product: currentProduct }
-            : {}),
-        });
-        if (destroyed) return;
-        if (res?.systemProxyUnavailable) {
-          setFeedback(t('settings.oth.proxySystemMissing'), { tone: 'warn' });
-        } else if (res?.portUnreachable) {
-          setFeedback(
-            t('settings.oth.proxyWarnPortDown', {
-              host: res.host || '127.0.0.1',
-              port: res.port || '',
-            }),
-            { tone: 'warn', confirm: 'port_unreachable' }
-          );
-        } else if (res?.errorCode === 'relaunch_cooldown' || res?.error === 'relaunch_cooldown') {
-          setFeedback(t('settings.oth.proxyErrCooldown'), { tone: 'warn', autoClearMs: 3000 });
-        } else if (res?.ok && res?.relaunching) {
-          setFeedback(t('settings.oth.proxyRelaunchSent'), { tone: 'ok' });
-        } else {
-          setFeedback(res?.error || t('settings.oth.proxyRelaunchFailed'), { tone: 'error' });
-        }
-      } catch (err) {
-        if (!destroyed) {
-          const msg =
-            err?.data?.errorCode === 'relaunch_cooldown' || err?.message === 'relaunch_cooldown'
-              ? t('settings.oth.proxyErrCooldown')
-              : err?.message || t('settings.oth.proxyRelaunchFailed');
-          setFeedback(msg, { tone: 'error' });
-        }
-      } finally {
-        isRelaunching = false;
-        if (!destroyed) syncView();
-      }
-    }
-
     function syncView() {
       const st = latestStatus || {};
-      const isRemote = st.state === 'unsupported_remote' || st.supported === false;
       patchAttr(panelEl, 'hidden', false);
 
       const dirty = isDraftDirty();
@@ -910,8 +608,6 @@ export const NetworkProxyCard = defineComponent({
       if (hostInput.value !== draftHost) hostInput.value = draftHost;
       if (portInput.value !== draftPort) portInput.value = draftPort;
       if (bypassInput.value !== draftBypass) bypassInput.value = draftBypass;
-      autoRelaunchToggle.setProps({ modelValue: draftAutoRelaunch ? 'on' : 'off' });
-      forceHttp1Toggle.setProps({ modelValue: draftForceHttp1 ? 'on' : 'off' });
 
       const previewUrl = built.url ? maskNetworkProxyUrl(built.url) : '';
       patchText(serverPreviewEl, previewUrl);
@@ -919,150 +615,34 @@ export const NetworkProxyCard = defineComponent({
       patchAttr(bypassHintEl, 'hidden', !bypassInvalid);
       patchText(bypassHintEl, bypassInvalid ? t('settings.oth.proxyErrInvalidBypass') : '');
 
-      // Dual Runtime Status Pills (Plugin + Antigravity Host)
-      patchAttr(runtimePillsEl, 'hidden', isRemote);
-      if (!isRemote) {
-        const pluginUrl = String(
-          st.pluginUrl ||
-            (st.pluginActive === undefined
-              ? activeMode === 'manual'
-                ? st.configuredUrl || ''
-                : st.systemProxyDetected || ''
-              : '')
-        ).trim();
-        const pluginActive =
-          typeof st.pluginActive === 'boolean' ? st.pluginActive : Boolean(pluginUrl);
-        let pluginTone = 'idle';
-        let pluginLabel = t('settings.oth.proxyPluginDirect');
-        if (pluginActive && pluginUrl) {
-          pluginTone = 'active';
-          pluginLabel = t('settings.oth.proxyPluginActive', { url: pluginUrl });
-        } else if (activeMode === 'system' && st.state === 'system_unavailable') {
-          pluginTone = 'warn';
-          pluginLabel = t('settings.oth.proxyPluginSystemMissing');
-        }
-        patchClasses(pluginPillEl, {
-          'is-active': pluginTone === 'active',
-          'is-warn': pluginTone === 'warn',
-        });
-        patchText(pluginPillTextEl, pluginLabel);
-        patchAttr(pluginPillEl, 'title', pluginLabel);
-
-        const hostState =
-          st.hostState ||
-          (st.state === 'active'
-            ? 'active'
-            : st.state === 'not_applied'
-              ? 'pending_relaunch'
-              : st.state === 'config_changed'
-                ? 'config_changed'
-                : st.state === 'needs_restore'
-                  ? 'needs_restore'
-                  : 'direct');
-        const hostUrl = String(st.hostUrl || st.activeUrl || st.configuredUrl || '').trim();
-        const h1Suffix = st.activeForceHttp1 ? ' · HTTP/1.1' : '';
-        let hostTone = 'idle';
-        let hostLabel = t('settings.oth.proxyHostDirect');
-        if (hostState === 'active' && hostUrl) {
-          hostTone = 'active';
-          hostLabel = t('settings.oth.proxyHostActive', { url: `${hostUrl}${h1Suffix}` });
-        } else if (hostState === 'pending_relaunch') {
-          hostTone = 'warn';
-          hostLabel = t('settings.oth.proxyHostPending');
-        } else if (hostState === 'config_changed') {
-          hostTone = 'warn';
-          hostLabel = t('settings.oth.proxyHostChanged');
-        } else if (hostState === 'needs_restore') {
-          hostTone = 'warn';
-          hostLabel = t('settings.oth.proxyHostNeedsRestore');
-        }
-        patchClasses(hostPillEl, {
-          'is-active': hostTone === 'active',
-          'is-warn': hostTone === 'warn',
-        });
-        patchText(hostPillTextEl, hostLabel);
-        patchAttr(hostPillEl, 'title', hostLabel);
-      }
-
-      // Actionable Status Banner (only when remote or host needs explicit restore-direct button)
-      let bannerMsg = '';
-      let bannerState = 'idle';
-      let showRestore = false;
-      if (isRemote) {
-        bannerMsg = t('settings.oth.proxyStatusRemote');
-        bannerState = 'muted';
-      } else if (st.state === 'needs_restore') {
-        bannerMsg =
-          activeMode === 'system'
-            ? t('settings.oth.proxyStatusSystemLost')
-            : t('settings.oth.proxyStatusNeedsRestore');
-        bannerState = 'warn';
-        showRestore = st.canRelaunch !== false;
-      }
-
-      patchAttr(statusBannerEl, 'hidden', !bannerMsg);
-      patchClasses(statusBannerEl, {
-        'is-active': bannerState === 'active',
-        'is-warn': bannerState === 'warn',
-      });
-      patchText(statusBannerTextEl, bannerMsg);
-      patchAttr(restoreDirectBtn, 'hidden', !showRestore);
-      patchAttr(restoreDirectBtn, 'disabled', isRelaunching);
-      patchText(
-        restoreDirectBtnText,
-        isRelaunching ? t('settings.oth.proxyRelaunchingBtn') : t('settings.oth.proxyRestoreBtn')
-      );
-
-      // Manual / Bypass / HTTP1 / Actions visibility
-      const showManual = !isRemote && activeMode === 'manual';
-      const showSharedConfig = !isRemote && activeMode !== 'off';
-      patchAttr(modeRowEl, 'hidden', isRemote);
+      // Manual / Bypass / Action button visibility
+      const showManual = activeMode === 'manual';
+      const showSharedConfig = activeMode !== 'off';
       patchAttr(manualGroupEl, 'hidden', !showManual);
       patchAttr(bypassGroupEl, 'hidden', !showSharedConfig);
-      patchAttr(autoRelaunchRowEl, 'hidden', !showSharedConfig);
-      patchAttr(forceHttp1RowEl, 'hidden', !showSharedConfig);
       patchAttr(actionsRowEl, 'hidden', !showSharedConfig);
+      patchAttr(testBtn, 'hidden', !showSharedConfig);
+      patchAttr(saveBtn, 'hidden', !showSharedConfig || !dirty);
 
       if (showSharedConfig) {
         const canTest =
-          !isTesting &&
-          !isRelaunching &&
-          (activeMode === 'system' || Boolean(built.url && !built.errorKey));
+          !isTesting && (activeMode === 'system' || Boolean(built.url && !built.errorKey));
         patchAttr(testBtn, 'disabled', !canTest);
         patchText(
           testBtnText,
           isTesting ? t('settings.oth.proxyTestingBtn') : t('settings.oth.proxyTestBtn')
         );
 
-        patchAttr(saveBtn, 'hidden', !dirty);
         patchAttr(
           saveBtn,
           'disabled',
-          isSaving || isRelaunching || bypassInvalid || (activeMode === 'manual' && Boolean(built.errorKey))
-        );
-
-        const hostAlreadySynced = st.state === 'active' && !st.mismatch;
-        const showApplyBtn = isRelaunching || dirty || !hostAlreadySynced;
-        patchAttr(applyBtn, 'hidden', !showApplyBtn);
-        const canApply =
-          !isSaving &&
-          !isRelaunching &&
-          !bypassInvalid &&
-          st.canRelaunch !== false &&
-          (activeMode === 'system' || Boolean(built.url && !built.errorKey));
-        patchAttr(applyBtn, 'disabled', !canApply);
-        patchText(
-          applyBtnText,
-          isRelaunching
-            ? t('settings.oth.proxyRelaunchingBtn')
-            : dirty
-              ? t('settings.oth.proxyApplyBtn')
-              : t('settings.oth.proxyRelaunchBtn')
+          isSaving ||
+            bypassInvalid ||
+            (activeMode === 'manual' && (!built.url || Boolean(built.errorKey)))
         );
       }
 
-      renderFeedback({ notifyLayout: false });
-      const nextLayoutSig = `${isRemote ? 1 : 0}|${activeMode}|${bannerMsg ? 1 : 0}|${showRestore ? 1 : 0}|${showManual ? 1 : 0}|${showSharedConfig ? 1 : 0}|${bypassInvalid ? 1 : 0}|${feedbackText ? 1 : 0}|${confirmMode}`;
+      const nextLayoutSig = `${activeMode}|${showManual ? 1 : 0}|${showSharedConfig ? 1 : 0}|${bypassInvalid ? 1 : 0}|${dirty ? 1 : 0}`;
       if (nextLayoutSig !== lastLayoutSig) {
         lastLayoutSig = nextLayoutSig;
         getProps().onLayoutChange?.();
@@ -1077,19 +657,13 @@ export const NetworkProxyCard = defineComponent({
         ]),
         headerStatusEl,
       ]),
-      runtimePillsEl,
-      statusBannerEl,
       modeRowEl,
       manualGroupEl,
       bypassGroupEl,
-      autoRelaunchRowEl,
-      forceHttp1RowEl,
       actionsRowEl,
-      feedbackBoxEl,
     ]);
 
-    function update({ settings, networkProxy, hostPlatform } = {}) {
-      if (hostPlatform) latestHostPlatform = hostPlatform;
+    function update({ settings, networkProxy } = {}) {
       if (networkProxy !== undefined && networkProxy !== null) {
         const recentExplicit =
           lastExplicitStatusAtMs > 0 && Date.now() - lastExplicitStatusAtMs < 2500;
@@ -1108,8 +682,6 @@ export const NetworkProxyCard = defineComponent({
           if (!hasEditedMode) {
             draftMode = normalizeNetworkProxyMode(settings.networkProxyMode);
           }
-          draftAutoRelaunch = Boolean(settings.networkProxyAutoRelaunch);
-          draftForceHttp1 = Boolean(settings.networkProxyForceHttp1);
           if (!hasEditedManual) {
             const parts = parseProxyDraftParts(settings.networkProxyUrl);
             draftProtocol = parts.protocol;
@@ -1141,22 +713,15 @@ export const NetworkProxyCard = defineComponent({
       patchAttr(portInput, 'aria-label', t('settings.oth.proxyPortPlaceholder'));
       patchText(bypassLabelEl, t('settings.oth.proxyBypassLabel'));
       patchAttr(bypassInput, 'aria-label', t('settings.oth.proxyBypassLabel'));
-      patchText(autoRelaunchLabelEl, t('settings.oth.proxyAutoRelaunchLabel'));
-      patchText(autoRelaunchDescEl, t('settings.oth.proxyAutoRelaunchDesc'));
-      patchText(forceHttp1LabelEl, t('settings.oth.proxyForceHttp1Label'));
-      patchText(forceHttp1DescEl, t('settings.oth.proxyForceHttp1Desc'));
       patchText(saveBtnText, t('settings.oth.proxySaveBtn'));
       syncView();
     }
 
     onCleanup(() => {
       destroyed = true;
-      clearFeedbackTimer();
       clearHeaderStatusTimer();
       modeSwitch.destroy();
       protocolSelect.destroy();
-      autoRelaunchToggle.destroy();
-      forceHttp1Toggle.destroy();
     });
 
     return {
@@ -1168,18 +733,10 @@ export const NetworkProxyCard = defineComponent({
         portInput,
         bypassInput,
         clearAuthBtn,
-        autoRelaunchToggle,
-        forceHttp1Toggle,
         testBtn,
         saveBtn,
-        applyBtn,
-        restoreDirectBtn,
         headerStatusEl,
-        runtimePillsEl,
-        pluginPillEl,
-        hostPillEl,
-        statusBannerEl,
-        feedbackBoxEl,
+        actionsRowEl,
         update,
         refreshLabels,
       },

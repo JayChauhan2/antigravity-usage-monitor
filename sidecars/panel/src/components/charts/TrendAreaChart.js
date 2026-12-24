@@ -13,7 +13,7 @@ import {
   patchStyleVar,
   patchText,
 } from '../../core/domPatch.js';
-import { formatDateSpanBadge, formatShortMonthName, formatTokensPrecise, formatTrendSlotFullLabel, formatUsd } from '../../core/formatters.js';
+import { formatDateSpanBadge, formatShortMonthName, formatTokensPrecise, formatTrendSlotFullLabel, formatUsd, getEffectiveTokenUnitSig } from '../../core/formatters.js';
 import { SVG_NS } from '../../icons/SvgIcon.js';
 import { getEffectiveLocale, t } from '../../i18n/index.js';
 import { createConsumptionBreakdownContent } from '../widgets/ConsumptionTooltipContent.js';
@@ -549,7 +549,7 @@ function buildHeatmapBarView(slots, firstDow, totalWeeks, mode, buildSegmentsFn)
  *   destroy: () => void
  * }}
  */
-export function createTrendAreaChart({ onSelectSlot = null } = {}) {
+export function createTrendAreaChart({ onSelectSlot = null, previewEditable = false } = {}) {
   const DEFAULT_VIEW_W = 460;
   const VIEW_H = 184;
   const TOP_Y = 26;
@@ -659,7 +659,9 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
   const xAxisEl = h('div', { className: 'trend-x-axis' });
   const plotStage = h(
     'div',
-    { className: `trend-plot-stage${typeof onSelectSlot === 'function' ? ' is-clickable' : ''}` },
+    {
+      className: `trend-plot-stage${!previewEditable && typeof onSelectSlot === 'function' ? ' is-clickable' : ''}`,
+    },
     [peakPill, svg]
   );
 
@@ -734,6 +736,7 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
   let hoveredCellEl = null;
   let lastPointer = null;
   let lastRenderSig = '';
+  let prepared = null;
   const vGridLinePool = [];
   const xAxisTickPool = [];
   const hmMonthPool = [];
@@ -1216,15 +1219,17 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
     }
   }
 
-  plotStage.addEventListener('mousemove', handlePointerMove);
-  plotStage.addEventListener('click', handleLineClick);
-  plotStage.addEventListener('mouseleave', clearHover);
+  if (!previewEditable) {
+    plotStage.addEventListener('mousemove', handlePointerMove);
+    plotStage.addEventListener('click', handleLineClick);
+    plotStage.addEventListener('mouseleave', clearHover);
 
-  hmGridEl.addEventListener('mouseover', handleHeatmapPointer);
-  hmGridEl.addEventListener('mousemove', handleHeatmapPointer);
-  hmGridEl.addEventListener('click', handleHeatmapClick);
-  hmGridEl.addEventListener('mouseleave', clearHover);
-  hmScrollEl.addEventListener('wheel', handleHeatmapWheel);
+    hmGridEl.addEventListener('mouseover', handleHeatmapPointer);
+    hmGridEl.addEventListener('mousemove', handleHeatmapPointer);
+    hmGridEl.addEventListener('click', handleHeatmapClick);
+    hmGridEl.addEventListener('mouseleave', clearHover);
+    hmScrollEl.addEventListener('wheel', handleHeatmapWheel);
+  }
 
   let resizeObs = null;
   let onWinResize = null;
@@ -1297,7 +1302,8 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
       slots[0]?.granularity === 'hour' ||
       slots[0]?.granularity === 'minute' ||
       String(slots[0]?.label || '').includes(':');
-    const useHeatmap = !isHourly && slots.length > HEATMAP_DAYS_THRESHOLD;
+    const forceLine = opts?.forceLine === true;
+    const useHeatmap = !forceLine && !isHourly && slots.length > HEATMAP_DAYS_THRESHOLD;
     const modeChanged = useHeatmap !== currentIsHeatmap;
     currentIsHeatmap = useHeatmap;
 
@@ -1314,24 +1320,6 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
       syncViewWidth();
     }
 
-    let maxTokens = 0;
-    let peakIdx = 0;
-    let activeDays = 0;
-    const nonZeroVals = [];
-
-    for (let i = 0; i < slots.length; i++) {
-      const tokVal = safeSlotTokens(slots[i]?.tokens);
-      if (tokVal > 0) {
-        activeDays++;
-        nonZeroVals.push(tokVal);
-      }
-      if (tokVal >= maxTokens) {
-        maxTokens = tokVal;
-        peakIdx = i;
-      }
-    }
-    currentMaxTokens = maxTokens;
-
     const locale = getEffectiveLocale();
     patchText(wdayMonEl, t('chart.trend.wdayMon'));
     patchText(wdayWedEl, t('chart.trend.wdayWed'));
@@ -1341,9 +1329,26 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
     patchText(hmLessEl, t('chart.trend.hmLess'));
     patchText(hmMoreEl, t('chart.trend.hmMore'));
 
-    const sig =
-      `${locale}|${useHeatmap ? `hm:${currentHmMode}` : `line:${viewW}`}|` +
-      slots
+    const key = `${locale}|${getEffectiveTokenUnitSig(locale)}|${useHeatmap ? `hm:${currentHmMode}` : `line:${viewW}`}|`;
+    if (prepared?.slots !== slots || prepared.key !== key || prepared.count !== slots.length) {
+      let maxTokens = 0;
+      let peakIdx = 0;
+      let activeDays = 0;
+      const nonZeroVals = [];
+
+      for (let i = 0; i < slots.length; i++) {
+        const tokVal = safeSlotTokens(slots[i]?.tokens);
+        if (tokVal > 0) {
+          activeDays++;
+          nonZeroVals.push(tokVal);
+        }
+        if (tokVal >= maxTokens) {
+          maxTokens = tokVal;
+          peakIdx = i;
+        }
+      }
+
+      const sig = key + slots
         .map((s) => {
           const mSig = Array.isArray(s?.modelSegments)
             ? s.modelSegments
@@ -1357,6 +1362,10 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
           return `${s?.startMs || ''}:${s?.label || ''}:${s?.fullLabel || ''}:${safeSlotTokens(s?.tokens)}:${safeSlotTokens(s?.inputTokens)}:${safeSlotTokens(s?.cacheReadTokens)}:${safeSlotTokens(s?.thinkingTokens)}:${safeSlotTokens(s?.responseTokens)}:${Number(s?.costUsd || 0)}:${Number(s?.calls || 0)}:${mergedCnt}:${mSig}`;
         })
         .join('|');
+      prepared = { slots, key, count: slots.length, sig, maxTokens, peakIdx, activeDays, nonZeroVals };
+    }
+    const { sig, maxTokens, peakIdx, activeDays, nonZeroVals } = prepared;
+    currentMaxTokens = maxTokens;
 
     if (useHeatmap) {
       currentPts = [];
@@ -1646,7 +1655,7 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
     const { leftX, rightX, spanX } = resolvePlotBounds(viewW);
     const denom = Math.max(1, maxTokens);
     const isSingle = slots.length === 1;
-    const pts = slots.map((s, idx) => {
+    const pts = sig === lastRenderSig ? currentPts : slots.map((s, idx) => {
       const tok = safeSlotTokens(s?.tokens);
       const x = isSingle
         ? (leftX + rightX) / 2
@@ -1657,9 +1666,8 @@ export function createTrendAreaChart({ onSelectSlot = null } = {}) {
     });
     currentPts = pts;
 
-    const nextSegs = pointsToNormalizedCubicSegs(pts, BOTTOM_Y);
-
     if (sig !== lastRenderSig) {
+      const nextSegs = pointsToNormalizedCubicSegs(pts, BOTTOM_Y);
       lastRenderSig = sig;
       let lineD;
       let areaD;

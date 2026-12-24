@@ -9,12 +9,180 @@
  */
 
 import { parseIsoMs } from '../metrics/measurement.mjs';
+import {
+  getCanonicalModelGroupKey,
+  isLegacyGemini4ElementLabel,
+  preferCanonicalModelGroupLabel,
+  stripLegacyGemini4ElementVersion,
+} from '../../shared/telemetry-display-rules.mjs';
 import { MODEL_PRICING, PLACEHOLDER_MAP } from './catalog.mjs';
 
+export {
+  getCanonicalModelGroupKey,
+  isLegacyGemini4ElementLabel,
+  preferCanonicalModelGroupLabel,
+  stripLegacyGemini4ElementVersion,
+};
+
+export const BILLING_CHANNEL_KEYS = Object.freeze([
+  'official',
+  'external_custom',
+  'gemini_api',
+  'vertex_ai',
+]);
+
+const MP_NON_OFFICIAL_THIRD_PARTY_RE =
+  /\b(?:DEEPSEEK|QWEN|KIMI|MOONSHOT|GROK|XAI|LLAMA|MISTRAL|CODESTRAL|PIXTRAL|GLM|CHATGLM|ZHIPU|MINIMAX|DOUBAO|HUNYUAN|BAICHUAN|ERNIE|COHERE|COMMAND-R|NEMOTRON|OLLAMA|VLLM|LMSTUDIO)\b/i;
+
+const MP_EFFORT_SUFFIX_RE =
+  /\s*\((?:Max|Extra\s+High|XHigh|High|Medium|Low|Thinking|Extra\s+Low|Tiered|Preview|Fast)\)\s*$/i;
+
 /**
- * 根据 API 提供商枚举或模型标识符推断所属模型家族（`'Gemini'` | `'Claude'` | `'GPT'` | `'Other'`）。
- * 注意：先匹配更具体的 `ANTHROPIC`/`CLAUDE` 与 `OPENAI`/`GPT`（含 `o1`/`o3`/`o4` 系列），
- * 防止 `API_PROVIDER_GOOGLE_VERTEX_ANTHROPIC` 被宽泛的 `GOOGLE` 子串抢先误判为 `'Gemini'`。
+ * 提取外部接入模型展示名中的来源后缀（如 `"gpt-6.2-sol · ChatGPT 订阅 (High)"` -> `"ChatGPT 订阅"`）。
+ * 官方模型展示名均不含 `" · "` 分隔符。
+ *
+ * @param {string} [label='']
+ * @returns {string}
+ */
+export function extractExternalSourceTag(label = '') {
+  const raw = String(label || '').trim();
+  const sepIdx = raw.indexOf(' · ');
+  if (sepIdx <= 0) return '';
+  let tail = raw.slice(sepIdx + 3).trim();
+  if (!tail) return '';
+  tail = tail.replace(MP_EFFORT_SUFFIX_RE, '').trim();
+  return tail;
+}
+
+/**
+ * 根据外部来源标签判定具体外部计费通道（`'vertex_ai'` | `'gemini_api'` | `'external_custom'`）。
+ *
+ * @param {string} [sourceTag='']
+ * @returns {''|'vertex_ai'|'gemini_api'|'external_custom'}
+ */
+export function classifyExternalSourceChannel(sourceTag = '') {
+  const s = String(sourceTag || '').trim();
+  if (!s) return '';
+  if (/aiplatform\.googleapis\.com|\bvertex(?:\s*ai)?\b/i.test(s)) {
+    return 'vertex_ai';
+  }
+  if (/generativelanguage\.googleapis\.com|\bgemini\s*api\b|\bai\s*studio\b/i.test(s)) {
+    return 'gemini_api';
+  }
+  return 'external_custom';
+}
+
+/**
+ * 判定单个模型或步骤所属的计费通道（`'official'` | `'external_custom'` | `'gemini_api'` | `'vertex_ai'`）。
+ * - 优先识别显式外部模型签名（` · <来源>`、`agy-ext-*`、`custom-*`、`*_BYOK`、`LLAMA_WITH_SPECIAL`、高段位未注册 `M1200..M1650`、非官方第三方模型族）；
+ * - 绝不把官方订阅走内部 Vertex 转发的 `API_PROVIDER_ANTHROPIC_VERTEX` / `API_PROVIDER_OPENAI_VERTEX` 误判为用户自接入 Vertex 池；
+ * - 支持结合本地账本已落盘的 `stepBillingChannel` 与纯 ADC / CLI BYOK 运行态。
+ */
+export function classifyModelBillingChannel({
+  rawModelKey = '',
+  modelId = '',
+  responseModel = '',
+  displayLabel = '',
+  apiProvider = '',
+  stepBillingChannel = '',
+  dynEntry = null,
+  runtimeBillingMode = '',
+  hasOfficialSubscriptionBuckets = true,
+} = {}) {
+  const sourceTag =
+    extractExternalSourceTag(displayLabel) || extractExternalSourceTag(dynEntry?.label || '');
+  if (sourceTag) {
+    return {
+      billingChannel: classifyExternalSourceChannel(sourceTag) || 'external_custom',
+      sourceTag,
+    };
+  }
+
+  if (dynEntry?.billingChannel && dynEntry.billingChannel !== 'official') {
+    return {
+      billingChannel: dynEntry.billingChannel,
+      sourceTag: dynEntry.sourceTag || '',
+    };
+  }
+
+  const idCandidates = [rawModelKey, modelId, responseModel, dynEntry?.modelId || ''];
+  for (const cand of idCandidates) {
+    const clean = String(cand || '').trim();
+    if (!clean) continue;
+    if (/^(?:models\/)?(?:agy-ext-|custom-)/i.test(clean)) {
+      return { billingChannel: 'external_custom', sourceTag: '' };
+    }
+    if (/_BYOK\b/i.test(clean)) {
+      const is3pByok = /OPEN_ROUTER|CLAUDE|ANTHROPIC|OPENAI|GPT/i.test(clean);
+      return {
+        billingChannel: is3pByok ? 'external_custom' : 'gemini_api',
+        sourceTag: is3pByok ? 'BYOK' : 'Gemini API',
+      };
+    }
+  }
+
+  if (String(dynEntry?.pricingType || '').toUpperCase() === 'MODEL_PRICING_TYPE_BYOK') {
+    const idText = `${rawModelKey} ${modelId} ${displayLabel}`;
+    const isGeminiByok = /\bgemini\b/i.test(idText) && !/openrouter/i.test(idText);
+    if (!isGeminiByok || runtimeBillingMode === 'gemini_api' || dynEntry?.billingChannel === 'gemini_api') {
+      return {
+        billingChannel: isGeminiByok ? 'gemini_api' : 'external_custom',
+        sourceTag: 'BYOK',
+      };
+    }
+  }
+
+  if (String(dynEntry?.tokenizerType || '').toUpperCase() === 'LLAMA_WITH_SPECIAL') {
+    return { billingChannel: 'external_custom', sourceTag: '' };
+  }
+
+  const hasOfficialCatalogEntry = Boolean(
+    PLACEHOLDER_MAP[rawModelKey] || dynEntry?.hasOfficialQuota
+  );
+  if (!hasOfficialCatalogEntry) {
+    const phMatch = String(rawModelKey || '').match(/^MODEL_PLACEHOLDER_M(\d+)$/i);
+    const phNum = phMatch ? Number(phMatch[1]) : -1;
+    if (phNum >= 1200 && phNum <= 1650) {
+      return { billingChannel: 'external_custom', sourceTag: '' };
+    }
+    const modelOnlyLabel =
+      displayLabel && displayLabel.includes(' · ')
+        ? displayLabel.slice(0, displayLabel.indexOf(' · '))
+        : displayLabel;
+    const idCheckText = `${rawModelKey} ${modelId} ${responseModel} ${modelOnlyLabel}`;
+    if (MP_NON_OFFICIAL_THIRD_PARTY_RE.test(idCheckText)) {
+      return { billingChannel: 'external_custom', sourceTag: '' };
+    }
+    if (
+      String(apiProvider || '').toUpperCase() === 'API_PROVIDER_GOOGLE_GEMINI' &&
+      /\b(?:CLAUDE|ANTHROPIC|SONNET|OPUS|HAIKU|FABLE|GPT|OPENAI|CHATGPT)\b/i.test(idCheckText)
+    ) {
+      return { billingChannel: 'external_custom', sourceTag: '' };
+    }
+  }
+
+  if (
+    stepBillingChannel === 'gemini_api' ||
+    stepBillingChannel === 'vertex_ai' ||
+    stepBillingChannel === 'external_custom'
+  ) {
+    return { billingChannel: stepBillingChannel, sourceTag: '' };
+  }
+
+  if (
+    !hasOfficialSubscriptionBuckets &&
+    !dynEntry?.hasOfficialQuota &&
+    (runtimeBillingMode === 'vertex_ai' || runtimeBillingMode === 'gemini_api')
+  ) {
+    return { billingChannel: runtimeBillingMode, sourceTag: '' };
+  }
+
+  return { billingChannel: 'official', sourceTag: '' };
+}
+
+/**
+ * 根据模型标识符或 API 提供商枚举推断所属模型家族（`'Gemini'` | `'Claude'` | `'GPT'` | `'Other'`）。
+ * 优先检查显式模型名称与响应模型 ID，防止外部模型透传宽泛通道枚举 `API_PROVIDER_GOOGLE_GEMINI` 时被抢先误判为 `'Gemini'`。
  *
  * @param {string} [rawModelKey=''] 原始模型键名或占位符
  * @param {string} [modelId=''] 规范化模型 ID
@@ -28,12 +196,15 @@ function inferFamilyFromProviderOrKey(
   apiProvider = '',
   displayLabel = ''
 ) {
-  const prov = String(apiProvider || '').toUpperCase();
-  if (prov.includes('ANTHROPIC') || prov.includes('CLAUDE')) return 'Claude';
-  if (prov.includes('OPENAI') || prov.includes('GPT')) return 'GPT';
-  if (prov.includes('GEMINI') || prov.includes('GOOGLE')) return 'Gemini';
+  const cleanDisplayHead =
+    displayLabel && displayLabel.includes(' · ')
+      ? displayLabel.slice(0, displayLabel.indexOf(' · '))
+      : displayLabel;
+  const combined = `${rawModelKey} ${modelId} ${cleanDisplayHead}`.toUpperCase();
 
-  const combined = `${rawModelKey} ${modelId} ${displayLabel}`.toUpperCase();
+  if (MP_NON_OFFICIAL_THIRD_PARTY_RE.test(combined)) {
+    return 'Other';
+  }
   if (
     combined.includes('ANTHROPIC') ||
     combined.includes('CLAUDE') ||
@@ -47,7 +218,8 @@ function inferFamilyFromProviderOrKey(
   if (
     combined.includes('GPT') ||
     combined.includes('OPENAI') ||
-    /\bO[134](?:[-_\s]|$)/.test(combined)
+    combined.includes('CHATGPT') ||
+    /\bO[1-9](?:[-_\s.]|$)/.test(combined)
   ) {
     return 'GPT';
   }
@@ -57,13 +229,22 @@ function inferFamilyFromProviderOrKey(
     combined.includes('ARGON') ||
     combined.includes('NEON') ||
     combined.includes('HYDROGEN') ||
+    combined.includes('HELIUM') ||
     combined.includes('ORCHESTRATOR') ||
     combined.includes('HELIX') ||
     combined.includes('FLASH') ||
+    combined.includes('NANO-BANANA') ||
+    combined.includes('NANO BANANA') ||
+    combined.includes('GEMMA') ||
     combined.includes('GOOGLE')
   ) {
     return 'Gemini';
   }
+
+  const prov = String(apiProvider || '').toUpperCase();
+  if (prov.includes('ANTHROPIC') || prov.includes('CLAUDE')) return 'Claude';
+  if (prov.includes('OPENAI') || prov.includes('GPT')) return 'GPT';
+  if (prov.includes('GEMINI') || prov.includes('GOOGLE')) return 'Gemini';
   return 'Other';
 }
 
@@ -172,7 +353,7 @@ function extractExplicitOrchestratorVariant(...parts) {
  */
 export function isCarbonModelIdentifier(...parts) {
   const text = parts.filter(Boolean).join(' ');
-  if (/\bcarbon\b|gemini-4-carbon|MODEL_PLACEHOLDER_M(?:42[79]|43[78]|667)\b/i.test(text)) {
+  if (/\bcarbon\b|gemini-(?:4-)?carbon|MODEL_PLACEHOLDER_M(?:42[79]|43[78]|667)\b/i.test(text)) {
     return true;
   }
   if (
@@ -229,11 +410,18 @@ export function formatGenericModelSlug(slug = '') {
     .replace(/^session-display:/i, '');
   if (!s || /^MODEL_PLACEHOLDER_/i.test(s)) return '';
   if (/^gemini-4-argon-(?:b|f|trial|disabled)$/i.test(s)) return 'Gemini 4 Argon';
+  if (/^gemini-argon-(?:b|f|trial|disabled)$/i.test(s)) return 'Gemini Argon';
   if (/^gemini-3\.8-flash-n$/i.test(s)) return 'Gemini 3.8 Flash';
   if (/^gemini-3\.7-flash-safety-le$/i.test(s)) return 'Gemini 3.7 Flash';
   if (/^gemini-3-flash-(?:[abd]|agent)$/i.test(s)) return 'Gemini 3.5 Flash';
   if (/^gemini-3-flash-c$/i.test(s)) return 'Gemini 3 Flash';
   if (/^gemini-pro-(?:default|agent|b)$/i.test(s)) return 'Gemini 3.1 Pro';
+  const nanoBananaMatch = s.match(/^(?:gemini-)?nano-banana-(\d+(?:\.\d+)?)(?:-(preview))?$/i);
+  if (nanoBananaMatch) {
+    const ver = nanoBananaMatch[1];
+    const prev = nanoBananaMatch[2] ? ' (Preview)' : '';
+    return `Gemini Nano Banana ${ver}${prev}`;
+  }
   const imgMatch = s.match(
     /^gemini-(\d+(?:\.\d+)?)-(pro|flash)(?:-(lite))?-image(?:-(preview))?$/i
   );
@@ -255,11 +443,22 @@ export function formatGenericModelSlug(slug = '') {
     const tierSuffix = SLUG_TIER_LABELS[suffixKey] ? ` (${SLUG_TIER_LABELS[suffixKey]})` : '';
     return `Gemini ${ver} ${tier}${lite}${tierSuffix}`;
   }
-  const codenameMatch = s.match(/^gemini-(hydrogen|helix|neon)$/i);
+  const codenameMatch = s.match(
+    /^gemini-(argon|carbon|neon|hydrogen|helium|helix)(?:-(max|xhigh|high|medium|low|extra-low|tiered|preview))?$/i
+  );
   if (codenameMatch) {
     const codename =
       codenameMatch[1].charAt(0).toUpperCase() + codenameMatch[1].slice(1).toLowerCase();
-    return `Gemini ${codename}`;
+    const suffixKey = codenameMatch[2] ? codenameMatch[2].toLowerCase() : '';
+    const tierSuffix =
+      suffixKey === 'max'
+        ? ' (Max)'
+        : suffixKey === 'preview'
+          ? ' (Preview)'
+          : SLUG_TIER_LABELS[suffixKey]
+            ? ` (${SLUG_TIER_LABELS[suffixKey]})`
+            : '';
+    return `Gemini ${codename}${tierSuffix}`;
   }
   const orchVariantMatch = s.match(/^gemini-pro-orchestrator-([a-z0-9]+)$/i);
   if (orchVariantMatch) {
@@ -383,13 +582,13 @@ function resolveModelCatalogEntry(
   const isVagueGenericDisplay = Boolean(
     modelDisplayName &&
       (/^gemini\s+(?:flash|pro)(?:\s+worker)?$/i.test(modelDisplayName.trim()) ||
-        (isHydrogenWorkerSlot && /^gemini\s+4\s+hydrogen$/i.test(modelDisplayName.trim())) ||
+        (isHydrogenWorkerSlot && /^gemini\s+(?:4\s+)?hydrogen$/i.test(modelDisplayName.trim())) ||
         (isNeonWorkerSlot && /^gemini\s+(?:4\s+)?neon$/i.test(modelDisplayName.trim())))
   );
   const isNamedWorkerDisplay = Boolean(
     modelDisplayName && /\bOrchestrator\s+Worker\s*\([^)]+\)/i.test(modelDisplayName)
   );
-  const effectiveDisplayName =
+  const rawEffectiveDisplay =
     modelDisplayName &&
     ((mergedLabel &&
       ((/\borchestrator\b/i.test(modelDisplayName) && !isNamedWorkerDisplay) ||
@@ -398,6 +597,15 @@ function resolveModelCatalogEntry(
       (isVagueGenericDisplay && (isHydrogenWorkerSlot || isNeonWorkerSlot)))
       ? ''
       : modelDisplayName;
+  const effectiveDisplayName =
+    rawEffectiveDisplay &&
+    dynEntry?.label &&
+    isLegacyGemini4ElementLabel(rawEffectiveDisplay) &&
+    !isLegacyGemini4ElementLabel(dynEntry.label) &&
+    getCanonicalModelGroupKey(getBaseModelLabel(rawEffectiveDisplay)) ===
+      getCanonicalModelGroupKey(getBaseModelLabel(dynEntry.label))
+      ? stripLegacyGemini4ElementVersion(rawEffectiveDisplay)
+      : rawEffectiveDisplay;
   const derivedDisplay =
     effectiveDisplayName ||
     mergedLabel ||
@@ -425,10 +633,29 @@ function resolveModelCatalogEntry(
     .replace(/[^a-z0-9.]+/g, '-')
     .replace(/^-+|-+$/g, '');
   const baseTierlessDashedSlug = baseTierlessSlug.replace(/\./g, '-');
+  const sourceSplitHead = baseLabel.includes(' · ')
+    ? baseLabel
+        .slice(0, baseLabel.indexOf(' · '))
+        .toLowerCase()
+        .replace(/[()]/g, ' ')
+        .trim()
+        .replace(/[^a-z0-9.]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+    : '';
+  const sourceSplitHeadDashed = sourceSplitHead ? sourceSplitHead.replace(/\./g, '-') : '';
   const modelId =
     mergedModelId ||
     (rawModelKey && rawModelKey !== 'unknown' ? rawModelKey : cleanResponseModel) ||
     'unknown';
+
+  const channelMeta = classifyModelBillingChannel({
+    rawModelKey,
+    modelId,
+    responseModel: cleanResponseModel,
+    displayLabel: derivedDisplay,
+    apiProvider,
+    dynEntry,
+  });
 
   const isExplicitOrchestratorDisplay = /\borchestrator\b/i.test(derivedDisplay);
   const orchEffortStrippedSlug = isExplicitOrchestratorDisplay
@@ -467,6 +694,7 @@ function resolveModelCatalogEntry(
     MODEL_PRICING[dashedSlug] ||
     MODEL_PRICING[baseTierlessSlug] ||
     MODEL_PRICING[baseTierlessDashedSlug] ||
+    (sourceSplitHead ? MODEL_PRICING[sourceSplitHead] || MODEL_PRICING[sourceSplitHeadDashed] : null) ||
     (allowOpaqueOrchestratorFallback ? MODEL_PRICING[cleanResponseModel] : null);
 
   if (explicitPricing) {
@@ -477,10 +705,12 @@ function resolveModelCatalogEntry(
         modelId,
         label: derivedDisplay,
         baseLabel,
-        shortName: explicitPricing.short,
+        shortName: channelMeta.sourceTag ? derivedDisplay : explicitPricing.short,
         family: explicitPricing.family,
         pricing: explicitPricing,
         isEstimatedPrice: false,
+        billingChannel: channelMeta.billingChannel,
+        externalSource: channelMeta.sourceTag,
       },
     };
   }
@@ -502,6 +732,8 @@ function resolveModelCatalogEntry(
       family: inferredFamily,
       pricing: null,
       isEstimatedPrice: true,
+      billingChannel: channelMeta.billingChannel,
+      externalSource: channelMeta.sourceTag,
     },
   };
 }
@@ -705,4 +937,64 @@ export function computeStepCost(step, pricing) {
   const cacheCost = (safeTok(step?.cacheReadTokens) / 1_000_000) * effectivePricing.cache;
   const outCost = (safeTok(step?.outputTokens) / 1_000_000) * outRate;
   return inCost + cacheCost + outCost;
+}
+
+/**
+ * 比较两份 `dynamicModelMap` 中实际参与模型解析和计费归属的稳定字段，忽略纯运行时动态配额余量 `quotaInfo`。
+ * 用于历史用量聚合与活动会话缓存复用，避免官方剩余比例变化打穿全量聚合缓存。
+ *
+ * @param {Map<string, object> | Record<string, object> | null | undefined} a
+ * @param {Map<string, object> | Record<string, object> | null | undefined} b
+ * @returns {boolean}
+ */
+export function sameStableDynamicModelMap(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const aIsMap = a instanceof Map;
+  const bIsMap = b instanceof Map;
+  if (aIsMap !== bIsMap) return false;
+  const sameEntry = (va, vb) => {
+    if (va === vb) return true;
+    if (!va || !vb || typeof va !== 'object' || typeof vb !== 'object') return false;
+    const propsA = Object.keys(va);
+    const propsB = Object.keys(vb);
+    let countA = 0;
+    let countB = 0;
+    for (let j = 0; j < propsA.length; j += 1) {
+      if (propsA[j] !== 'quotaInfo') countA += 1;
+    }
+    for (let j = 0; j < propsB.length; j += 1) {
+      if (propsB[j] !== 'quotaInfo') countB += 1;
+    }
+    if (countA !== countB) return false;
+    for (let j = 0; j < propsA.length; j += 1) {
+      const p = propsA[j];
+      if (p === 'quotaInfo') continue;
+      if (!Object.prototype.hasOwnProperty.call(vb, p)) return false;
+      const pa = va[p];
+      const pb = vb[p];
+      if (pa === pb) continue;
+      if (pa && pb && typeof pa === 'object' && typeof pb === 'object') {
+        if (JSON.stringify(pa) !== JSON.stringify(pb)) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (aIsMap) {
+    if (a.size !== b.size) return false;
+    for (const [k, va] of a.entries()) {
+      if (!b.has(k) || !sameEntry(va, b.get(k))) return false;
+    }
+    return true;
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const k = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(b, k) || !sameEntry(a[k], b[k])) return false;
+  }
+  return true;
 }

@@ -20,6 +20,7 @@ import { computeSqliteWalSig, hasBuiltinNodeSqlite } from '../storage/sqlite/cli
 import { createLocalConversationFileSnapshot } from '../sources/conversation-file-snapshot.mjs';
 import { extractShortPromptTitle } from '../../shared/prompt-clean.mjs';
 import { join } from 'node:path';
+import { parseIsoMs } from '../metrics/measurement.mjs';
 import { readAnnotationTitleForCascade, readLocalSummaryIndex } from '../storage/sqlite/native-summary.mjs';
 import { resolveTranscriptPathInLogsDir } from '../sources/transcript-fallback.mjs';
 
@@ -27,9 +28,42 @@ const CONV_FILE_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const TRANSCRIPT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const brainDirListingMemo = new Map();
+export const convDirListingMemo = new Map();
+export const annDirListingMemo = new Map();
 export const knownExistingTranscriptPaths = new Set();
 export const localConversationFileSnapshot = createLocalConversationFileSnapshot();
 const localSummaryIndexes = new WeakMap();
+const DIR_LISTING_SETTLE_MS = 2500;
+
+export function clearLocalDirListingMemos() {
+  brainDirListingMemo.clear();
+  convDirListingMemo.clear();
+  annDirListingMemo.clear();
+}
+
+function readSettledDirEntries(dir, memo, nowScanMs, parseEntry, buildExtra = null) {
+  const dirSt = statSync(dir, { throwIfNoEntry: false });
+  if (!dirSt || (typeof dirSt.isDirectory === 'function' && !dirSt.isDirectory())) {
+    memo.delete(dir);
+    return null;
+  }
+  const mtimeMs = Number(dirSt.mtimeMs || 0);
+  const ctimeMs = Number(dirSt.ctimeMs || 0);
+  const size = Number(dirSt.size || 0);
+  const isSettled = mtimeMs > 0 && nowScanMs - mtimeMs > DIR_LISTING_SETTLE_MS;
+  let cached = isSettled ? memo.get(dir) : null;
+  if (!cached || cached.mtimeMs !== mtimeMs || cached.ctimeMs !== ctimeMs || cached.size !== size) {
+    memo.delete(dir);
+    const items = [];
+    for (const rawName of readdirSync(dir)) {
+      const parsed = parseEntry(String(rawName || ''));
+      if (parsed) items.push(parsed);
+    }
+    cached = { mtimeMs, ctimeMs, size, items, ...(buildExtra ? buildExtra(items) : null) };
+    if (isSettled) memo.set(dir, cached);
+  }
+  return cached;
+}
 
 /**
  * 联合扫描本地多端（Desktop / CLI / IDE）的 `conversations` 与 `brain/<id>/.system_generated/logs/transcript.jsonl`，
@@ -42,23 +76,30 @@ export function scanLocalConversationFiles() {
   const readableDirs = new Set();
   const readableConversationDirs = new Set();
   let complete = true;
+  const nowScanMs = Date.now();
   const convDirs =
     Array.isArray(CONVERSATION_DIRS) && CONVERSATION_DIRS.length > 0
       ? CONVERSATION_DIRS
       : [CONVERSATIONS_DIR];
   for (const dir of convDirs) {
-    if (!dir || !existsSync(dir)) continue;
+    if (!dir) continue;
     try {
-      const names = readdirSync(dir);
+      const cachedConv = readSettledDirEntries(dir, convDirListingMemo, nowScanMs, (name) => {
+        const m = name.match(CONV_FILE_RE);
+        return m ? [m[1].toLowerCase(), join(dir, name)] : null;
+      });
+      if (!cachedConv) continue;
+      const { items } = cachedConv;
       readableDirs.add(dir);
       readableConversationDirs.add(dir);
-      for (const rawName of names) {
-        const name = String(rawName || '');
-        const m = name.match(CONV_FILE_RE);
-        if (!m) continue;
-        const cascadeId = m[1].toLowerCase();
-        if (!map.has(cascadeId)) map.set(cascadeId, []);
-        map.get(cascadeId).push(join(dir, name));
+      for (let i = 0; i < items.length; i++) {
+        const [cascadeId, fullPath] = items[i];
+        let list = map.get(cascadeId);
+        if (!list) {
+          list = [];
+          map.set(cascadeId, list);
+        }
+        list.push(fullPath);
       }
     } catch (err) {
       if (err?.code !== 'ENOENT') {
@@ -73,36 +114,28 @@ export function scanLocalConversationFiles() {
   for (const dir of brainDirs) {
     if (!dir) continue;
     try {
-      const dirSt = statSync(dir, { throwIfNoEntry: false });
-      if (!dirSt) {
-        brainCascadeIdsByDir.set(dir, null);
-        brainDirListingMemo.delete(dir);
-        continue;
-      }
-      const dirMtimeMs = dirSt.mtimeMs || 0;
-      let cachedListing = dirMtimeMs > 0 ? brainDirListingMemo.get(dir) : null;
-      if (!cachedListing || cachedListing.mtimeMs !== dirMtimeMs) {
-        const uuidItems = [];
-        const cascadeIds = new Set();
-        for (const rawName of readdirSync(dir)) {
-          const name = String(rawName || '').trim();
+      const cachedListing = readSettledDirEntries(
+        dir,
+        brainDirListingMemo,
+        nowScanMs,
+        (rawName) => {
+          const name = rawName.trim();
           const cascadeId = name.toLowerCase();
-          if (!TRANSCRIPT_UUID_RE.test(cascadeId)) continue;
-          uuidItems.push({ name, cascadeId });
-          cascadeIds.add(cascadeId);
-        }
-        cachedListing = { mtimeMs: dirMtimeMs, uuidItems, cascadeIds };
-        if (dirMtimeMs > 0) {
-          brainDirListingMemo.set(dir, cachedListing);
-        }
+          return TRANSCRIPT_UUID_RE.test(cascadeId) ? { name, cascadeId } : null;
+        },
+        (items) => ({ cascadeIds: new Set(items.map((x) => x.cascadeId)) })
+      );
+      if (!cachedListing) {
+        brainCascadeIdsByDir.set(dir, null);
+        continue;
       }
       brainCascadeIdsByDir.set(dir, cachedListing.cascadeIds);
       readableDirs.add(dir);
-      for (const { name, cascadeId } of cachedListing.uuidItems) {
+      for (const { name, cascadeId } of cachedListing.items) {
         const transcriptPath = join(dir, name, '.system_generated', 'logs', 'transcript.jsonl');
         if (!knownExistingTranscriptPaths.has(transcriptPath)) {
           if (!existsSync(transcriptPath)) continue;
-          if (dirMtimeMs > 0) {
+          if (cachedListing.mtimeMs > 0) {
             knownExistingTranscriptPaths.add(transcriptPath);
           }
         }
@@ -119,16 +152,19 @@ export function scanLocalConversationFiles() {
   const annotationDirs = Array.isArray(ANNOTATION_DIRS) ? ANNOTATION_DIRS : [];
   if (annotationDirs.length > 0 && map.size > 0) {
     for (const annDir of annotationDirs) {
-      if (!annDir || !existsSync(annDir)) continue;
+      if (!annDir) continue;
       try {
-        for (const rawName of readdirSync(annDir)) {
-          const name = String(rawName || '');
-          if (!name.toLowerCase().endsWith('.pbtxt')) continue;
-          const cascadeId = name.slice(0, -6).toLowerCase();
+        const cachedAnn = readSettledDirEntries(annDir, annDirListingMemo, nowScanMs, (name) =>
+          name.toLowerCase().endsWith('.pbtxt')
+            ? [name.slice(0, -6).toLowerCase(), join(annDir, name)]
+            : null
+        );
+        if (!cachedAnn) continue;
+        const { items } = cachedAnn;
+        for (let i = 0; i < items.length; i++) {
+          const [cascadeId, fullPath] = items[i];
           const fileList = map.get(cascadeId);
-          if (fileList) {
-            fileList.push(join(annDir, name));
-          }
+          if (fileList) fileList.push(fullPath);
         }
       } catch {
         // 忽略注释目录读取异常
@@ -574,6 +610,164 @@ function indexScanSummaries(summariesObj, sideQuestionParents) {
 }
 
 
+const MISSING_HUB_PROBE_BACKOFF_MS = [0, 4_000, 10_000, 20_000, 30_000];
+const MISSING_HUB_CLOUD_OR_ERROR_COOLDOWN_MS = 30_000;
+const MAX_MISSING_HUB_PROBE_MEMO = 64;
+const missingHubSummaryProbeMemo = new Map();
+
+function trimMissingHubProbeMemo() {
+  while (missingHubSummaryProbeMemo.size >= MAX_MISSING_HUB_PROBE_MEMO) {
+    const oldestKey = missingHubSummaryProbeMemo.keys().next().value;
+    if (oldestKey === undefined) break;
+    missingHubSummaryProbeMemo.delete(oldestKey);
+  }
+}
+
+/**
+ * 判断本机缺失摘要的窗口会话 ID 当前是否应向 Hub 补查 `GetAllCascadeTrajectories`：
+ * - 已落盘到本地摘要库或非合法 UUID 时直接跳过；
+ * - 首次未命中立即放行下一次探测，避免刚打开新标签页尚未发消息时被长冷却误伤；
+ * - 连续未命中（如云端对话或已删除/已归档会话）按阶梯退避至 30s，避免 2s 轮询反复触发全量 Hub 摘要 RPC；
+ * - 强制刷新 (`forceRefresh`) 始终穿透冷却。
+ *
+ * @param {boolean} isRemote
+ * @param {{ available?: boolean, byId?: Map<string, object> }|null|undefined} localSummaries
+ * @param {string} requestedConvId
+ * @param {boolean} [forceRefresh=false]
+ * @param {number} [nowMs=Date.now()]
+ * @returns {string}
+ */
+export function resolveMissingLocalHubSummaryId(
+  isRemote,
+  localSummaries,
+  requestedConvId,
+  forceRefresh = false,
+  nowMs = Date.now()
+) {
+  if (isRemote || !localSummaries?.available) return '';
+  const id = String(requestedConvId || '').trim().toLowerCase();
+  if (!id || !UUID_RE.test(id)) return '';
+  if (localSummaries.byId?.has(id)) {
+    missingHubSummaryProbeMemo.delete(id);
+    return '';
+  }
+  if (!forceRefresh) {
+    const rec = missingHubSummaryProbeMemo.get(id);
+    if (rec && nowMs < rec.nextAllowedAtMs) return '';
+  }
+  return id;
+}
+
+/**
+ * 记录一次本机缺失会话的 Hub 补查结果并更新下次允许探测时间。
+ *
+ * @param {string} missingId
+ * @param {Record<string, object>|null|undefined} hubSummariesObj
+ * @param {{ rpcFailed?: boolean, nowMs?: number }} [opts]
+ */
+export function recordMissingLocalHubSummaryProbe(
+  missingId,
+  hubSummariesObj,
+  { rpcFailed = false, nowMs = Date.now() } = {}
+) {
+  const id = String(missingId || '').trim().toLowerCase();
+  if (!id || !UUID_RE.test(id)) return;
+  const matchedKey =
+    !rpcFailed && hubSummariesObj && typeof hubSummariesObj === 'object'
+      ? Object.keys(hubSummariesObj).find((k) => String(k || '').trim().toLowerCase() === id)
+      : '';
+  const hubSum = matchedKey ? hubSummariesObj[matchedKey] : null;
+  if (hubSum && typeof hubSum === 'object' && hubSum.cloud !== true) {
+    missingHubSummaryProbeMemo.delete(id);
+    return;
+  }
+  const prev = missingHubSummaryProbeMemo.get(id);
+  if (prev) missingHubSummaryProbeMemo.delete(id);
+  else trimMissingHubProbeMemo();
+  const isCloudOrError = Boolean(rpcFailed || (hubSum && hubSum.cloud === true));
+  const misses = (prev?.misses || 0) + 1;
+  const backoffIdx = Math.min(misses - 1, MISSING_HUB_PROBE_BACKOFF_MS.length - 1);
+  const cooldownMs = isCloudOrError
+    ? MISSING_HUB_CLOUD_OR_ERROR_COOLDOWN_MS
+    : MISSING_HUB_PROBE_BACKOFF_MS[backoffIdx];
+  missingHubSummaryProbeMemo.set(id, {
+    misses,
+    nextAllowedAtMs: nowMs + cooldownMs,
+  });
+}
+
+/**
+ * 将独立本机 Hub（如 VS Code 官方扩展拉起的 `agy --hub`）内存中的实时摘要叠加到本地摘要库快照上：
+ * - 当 Hub 内存摘要为空对象 `{}` 时直接原样返回 `localSummariesObj`，保持 `localSummaryIndexes` 零拷贝 WeakMap 命中；
+ * - 存在实时运行态、更高步数或更新修改时间时优先采纳 Hub 实时字段，同时保留本地摘要库中的标题、工作区和父子关系元信息。
+ *
+ * @param {Record<string, object>|null|undefined} localSummariesObj
+ * @param {Record<string, object>|null|undefined} hubSummariesObj
+ * @param {string} [missingId] Desktop 路由先于摘要落盘时，只补入当前窗口缺失的本机会话 ID（忽略云端会话）。
+ * @returns {Record<string, object>}
+ */
+export function mergeLocalAndHubSummaries(localSummariesObj, hubSummariesObj, missingId = '') {
+  const baseObj = localSummariesObj && typeof localSummariesObj === 'object' ? localSummariesObj : {};
+  const targetLower = String(missingId || '').trim().toLowerCase();
+  if (targetLower) {
+    if (!hubSummariesObj || typeof hubSummariesObj !== 'object') return baseObj;
+    const key = Object.keys(hubSummariesObj).find(
+      (id) => String(id || '').trim().toLowerCase() === targetLower
+    );
+    const hubSum = key ? hubSummariesObj[key] : null;
+    if (!hubSum || typeof hubSum !== 'object' || hubSum.cloud === true) {
+      return baseObj;
+    }
+    return { ...baseObj, [key]: hubSum };
+  }
+  const hubEntries =
+    hubSummariesObj && typeof hubSummariesObj === 'object' ? Object.entries(hubSummariesObj) : [];
+  if (hubEntries.length === 0) {
+    return baseObj;
+  }
+  const merged = { ...baseObj };
+  const keyByLower = new Map();
+  for (const rawKey of Object.keys(merged)) {
+    const lower = String(rawKey || '').trim().toLowerCase();
+    if (lower) keyByLower.set(lower, rawKey);
+  }
+  for (const [hubRawId, hubSum] of hubEntries) {
+    const lower = String(hubRawId || '').trim().toLowerCase();
+    if (!lower || !hubSum || typeof hubSum !== 'object') continue;
+    const existingKey = keyByLower.get(lower);
+    const localSum = existingKey ? merged[existingKey] : null;
+    if (!localSum || typeof localSum !== 'object') {
+      merged[hubRawId] = hubSum;
+      keyByLower.set(lower, hubRawId);
+      continue;
+    }
+    const hubRunning = hubSum.status === 'CASCADE_RUN_STATUS_RUNNING' && !hubSum.killed;
+    const localRunning = localSum.status === 'CASCADE_RUN_STATUS_RUNNING' && !localSum.killed;
+    const hubSteps = Number(hubSum.stepCount || 0);
+    const localSteps = Number(localSum.stepCount || 0);
+    const hubModMs = parseIsoMs(hubSum.lastModifiedTime || hubSum.createdTime);
+    const localModMs = parseIsoMs(localSum.lastModifiedTime || localSum.createdTime);
+    const preferHub =
+      (hubRunning && !localRunning) ||
+      hubSteps > localSteps ||
+      hubModMs > localModMs;
+    if (!preferHub) continue;
+    merged[existingKey] = {
+      ...localSum,
+      ...hubSum,
+      ...(localSum.annotations && !hubSum.annotations ? { annotations: localSum.annotations } : {}),
+      ...(Array.isArray(localSum.workspaces) &&
+      localSum.workspaces.length > 0 &&
+      (!Array.isArray(hubSum.workspaces) || hubSum.workspaces.length === 0)
+        ? { workspaces: localSum.workspaces }
+        : {}),
+      ...(localSum.source && !hubSum.source ? { source: localSum.source } : {}),
+      ...(localSum.summary && !hubSum.summary ? { summary: localSum.summary } : {}),
+    };
+  }
+  return merged;
+}
+
 export function prepareScannerSourceSnapshot({
   diskScan,
   isRemote,
@@ -588,6 +782,7 @@ export function prepareScannerSourceSnapshot({
   cacheWriteState,
   summariesAvailable,
   endpoint,
+  requestedConvId = '',
 }) {
   const diskConvMap = diskScan.map;
 
@@ -649,6 +844,14 @@ export function prepareScannerSourceSnapshot({
     }
   }
 
+  const cleanReqId = String(requestedConvId || '').trim();
+  const reqLower = cleanReqId.toLowerCase();
+  let probedRequestedCidLower = '';
+  if (isRemote && cleanReqId && UUID_RE.test(cleanReqId) && !canonicalIdByLower.has(reqLower)) {
+    canonicalIdByLower.set(reqLower, cleanReqId);
+    probedRequestedCidLower = reqLower;
+  }
+
   const localSummaryByLower = isRemote ? new Map() : localSummaryIndex ?? readLocalSummaryIndex();
   const sqliteAvailable = isRemote ? false : hasBuiltinNodeSqlite();
   const observedLiveIds = new Set();
@@ -687,9 +890,10 @@ export function prepareScannerSourceSnapshot({
       lastKnownLocalLiveCascadeIds = observedLiveIds;
     }
   }
-  return { diskConvMap, canonicalIdByLower, summariesByLower, mergedSideQuestionParents, localSummaryByLower, sqliteAvailable, observedLiveIds, hasConfirmedLocalAuthority, hiddenArchivedIds, hasAuthoritativeSourceSnapshot };
+  return { diskConvMap, canonicalIdByLower, summariesByLower, mergedSideQuestionParents, localSummaryByLower, sqliteAvailable, observedLiveIds, hasConfirmedLocalAuthority, hiddenArchivedIds, hasAuthoritativeSourceSnapshot, probedRequestedCidLower };
 }
 
 export function clearScannerLiveCascadeIds() {
   lastKnownLocalLiveCascadeIds = null;
+  missingHubSummaryProbeMemo.clear();
 }

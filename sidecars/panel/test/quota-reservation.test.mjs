@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  QR_ABSORBED_LAG_RECOVER_TTL_MS,
   QR_CONSUME_LAG_GRACE_MS,
   QR_LEASE_IDLE_EXPIRY_MS,
   QR_REFUND_CONFIRM_WINDOW_MS,
   QR_TENTATIVE_LEASE_TTL_MS,
+  qrComputeTightLowerClusterRate,
 } from '../backend/quota/reservation-math.mjs';
 import {
   createQuotaReservationTracker,
 } from '../backend/quota/reservation-tracker.mjs';
+import { aggregateMultiWindowUsage } from '../backend/usage/full.mjs';
+import { clearUsageAggregatorMemo } from '../backend/usage/snapshots.mjs';
 import { normalizeFullSettings } from '../backend/settings/schema.mjs';
 import {
   buildExportableSettingsJson,
@@ -2638,6 +2642,8 @@ test('quota-reservation: batches multi-pool persistence and isolates slope/calib
     nowMs: ts,
   });
   assert.equal(pStep3.get('Claude & GPT').rateEstimate?.isPreliminaryWeekly, false, '3rd genuine clean step promotes to calibrated');
+  assert.equal(stored?.buckets?.['local::batch@example.com::Claude & GPT::weekly']?.rateWindow?.length, 2, 'normal tick within 30s throttle window defers disk rewrite');
+  assert.equal(tracker.flush(ts), true, 'explicit flush persists deferred normal tick immediately');
   assert.equal(stored?.buckets?.['local::batch@example.com::Claude & GPT::weekly']?.rateWindow?.length, 3, 'normal tick persisted weekly rateWindow');
 
   // 3. Unpriced calls & expired leases do NOT poison Tier 2 anchor_slope
@@ -5377,4 +5383,1180 @@ test('quota-reservation: weekly sudden reset drop, mixed-model anti-flicker, sin
   }
   assert.equal(dSt.rateSamples, 5, 'drift reset syncs rateSamples to reset window length (5)');
   assert.ok(Math.abs(dSt.ratePctPerUsd - 1.5) < 0.01);
+});
+
+test('quota-reservation: Pro + Carbon & Claude Opus cold-start collinear bootstrap, Neon->Carbon 12s phase-lagged loop, and active-chat refund', () => {
+  const mkDualPools = (poolKey, family, u5, uw, r5 = RESET_5H, rw = RESET_WK) =>
+    new Map([
+      [
+        poolKey,
+        {
+          poolKey,
+          poolLabel: poolKey,
+          family,
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: (100 - u5) / 100,
+          usedPct: +u5.toFixed(1),
+          resetTime: new Date(r5).toISOString(),
+          weeklyRemainingFraction: (100 - uw) / 100,
+          weeklyUsedPct: +uw.toFixed(1),
+          weeklyResetTime: new Date(rw).toISOString(),
+        },
+      ],
+    ]);
+  const mkDualStats = (poolKey, cost5, costWk, models5, modelsWk, calls, ts, sess = 1) =>
+    new Map([
+      [
+        poolKey,
+        {
+          cycle5h: { costUsd: cost5, calls, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: costWk, calls, unpricedCalls: 0 },
+          exactCost5hUsd: cost5,
+          exactCostWeeklyUsd: costWk,
+          modelCosts5h: { ...models5 },
+          modelCostsWeekly: { ...modelsWk },
+          recent10m: { lastActivityMs: ts, activeSessionCount: sess, costUsd: Math.min(cost5, 1.5) },
+        },
+      ],
+    ]);
+
+  // 1. Cold-start Pro + Carbon (10%/USD 5h, 2.5%/USD weekly) & Pro + Claude Opus (21.74%/USD 5h, 10.87%/USD weekly)
+  const coldTracker = createQuotaReservationTracker();
+  let t = T0;
+  let g5 = 8.0;
+  let gw = 2.0;
+  let gc = 0;
+  coldTracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'pro-carbon@example.com',
+    planTier: 'pro',
+    quotaPoolsMap: mkDualPools('Gemini', 'Gemini', g5, gw),
+    poolCycleStats: mkDualStats('Gemini', 0, 0, {}, {}, 0, 0, 0),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: t,
+    nowMs: t,
+  });
+  let lastGemPool = null;
+  for (let step = 1; step <= 3; step += 1) {
+    t += 20_000;
+    gc = +(gc + 0.24).toFixed(4);
+    g5 = +(g5 + 2.4).toFixed(4);
+    gw = +(gw + 0.6).toFixed(4);
+    const p = mkDualPools('Gemini', 'Gemini', g5, gw);
+    coldTracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'pro-carbon@example.com',
+      planTier: 'pro',
+      quotaPoolsMap: p,
+      poolCycleStats: mkDualStats('Gemini', gc, gc, { 'Gemini 4 Carbon': gc }, { 'Gemini 4 Carbon': gc }, step, t, 1),
+      runningPoolKeys: new Set(['Gemini']),
+      quotaFetchedAtMs: t,
+      nowMs: t,
+    });
+    lastGemPool = p.get('Gemini');
+    if (step >= 2) {
+      assert.equal(lastGemPool.reservedPct, 0, `Carbon step ${step} clears cold-start candidate lease via 4:1 collinearity`);
+      assert.equal(lastGemPool.externalUsedPct, 0);
+      assert.equal(lastGemPool.weeklyExternalUsedPct, 0);
+    }
+  }
+  assert.ok(lastGemPool.rateEstimate, 'Carbon calibrated after 3 cold-start steps via retroactive Tick-1 backfill');
+  assert.ok(Math.abs(lastGemPool.rateEstimate.rate5hPctPerUsd - 10.0) < 0.05);
+  assert.ok(Math.abs(lastGemPool.rateEstimate.rateWeeklyPctPerUsd - 2.5) < 0.02);
+
+  // Same zero-prior bootstrap on Claude & GPT (K_pool = 2.0, Opus = 20%/USD 5h, 10%/USD weekly, $0.22 steps -> +4.4% / +2.2%)
+  let c5 = 4.0;
+  let cw = 2.0;
+  let cc = 0;
+  coldTracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'pro-carbon@example.com',
+    planTier: 'pro',
+    quotaPoolsMap: mkDualPools('Claude & GPT', 'Claude', c5, cw),
+    poolCycleStats: mkDualStats('Claude & GPT', 0, 0, {}, {}, 0, 0, 0),
+    runningPoolKeys: new Set(['Claude & GPT']),
+    quotaFetchedAtMs: t,
+    nowMs: t,
+  });
+  let lastClaudePool = null;
+  for (let step = 1; step <= 3; step += 1) {
+    t += 20_000;
+    cc = +(cc + 0.22).toFixed(4);
+    c5 = +(c5 + 4.4).toFixed(4);
+    cw = +(cw + 2.2).toFixed(4);
+    const p = mkDualPools('Claude & GPT', 'Claude', c5, cw);
+    coldTracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'pro-carbon@example.com',
+      planTier: 'pro',
+      quotaPoolsMap: p,
+      poolCycleStats: mkDualStats('Claude & GPT', cc, cc, { 'Claude Opus 4.6 (Thinking)': cc }, { 'Claude Opus 4.6 (Thinking)': cc }, step, t, 1),
+      runningPoolKeys: new Set(['Claude & GPT']),
+      quotaFetchedAtMs: t,
+      nowMs: t,
+    });
+    lastClaudePool = p.get('Claude & GPT');
+    if (step >= 2) {
+      assert.equal(lastClaudePool.reservedPct, 0, `Opus step ${step} strips 5h bootstrapCandidate lease`);
+      assert.equal(lastClaudePool.weeklyReservedPct, 0, `Opus step ${step} strips weekly bootstrapCandidate lease`);
+    }
+  }
+  assert.ok(lastClaudePool.rateEstimate);
+  assert.ok(Math.abs(lastClaudePool.rateEstimate.rate5hPctPerUsd - 20.0) < 0.05);
+  assert.ok(Math.abs(lastClaudePool.rateEstimate.rateWeeklyPctPerUsd - 10.0) < 0.05);
+
+  // 2. Neon (3.3333%/USD) -> Carbon (10.0%/USD) switch under 12s 1-tick phase-lagged agent tool loop
+  const loopTracker = createQuotaReservationTracker();
+  let lt = T0;
+  let lu5 = 0;
+  let luw = 0;
+  let neonUsd = 0;
+  let carbonUsd = 0;
+  let calls = 0;
+  const pushLoop = (runSet = new Set(['Gemini'])) => {
+    const models = {
+      ...(neonUsd > 0 ? { 'Gemini 4 Neon': neonUsd } : {}),
+      ...(carbonUsd > 0 ? { 'Gemini 4 Carbon': carbonUsd } : {}),
+    };
+    const tot = +(neonUsd + carbonUsd).toFixed(6);
+    const p = mkDualPools('Gemini', 'Gemini', lu5, luw);
+    loopTracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'pro-loop@example.com',
+      planTier: 'pro',
+      quotaPoolsMap: p,
+      poolCycleStats: mkDualStats('Gemini', tot, tot, models, models, calls, calls > 0 ? lt : 0, runSet.size > 0 ? 1 : 0),
+      runningPoolKeys: runSet,
+      quotaFetchedAtMs: lt,
+      nowMs: lt,
+    });
+    return p.get('Gemini');
+  };
+  pushLoop(new Set());
+  for (let i = 0; i < 4; i += 1) {
+    lt += 15_000;
+    calls += 1;
+    neonUsd = +(neonUsd + 0.12).toFixed(6);
+    lu5 = +(lu5 + 0.4).toFixed(6);
+    luw = +(luw + 0.1).toFixed(6);
+    pushLoop();
+  }
+  // Now enter 12s phase-lagged Carbon tool loop: each tick flushes step[i] locally while official settles step[i-1]!
+  const carbonSteps = [0.22, 0.25, 0.20, 0.24, 0.18];
+  let prevUnsettled = 0;
+  let loopGem = null;
+  for (let i = 0; i <= carbonSteps.length; i += 1) {
+    lt += 12_000;
+    if (prevUnsettled > 0) {
+      lu5 = +(lu5 + prevUnsettled * 10.0).toFixed(6);
+      luw = +(luw + prevUnsettled * 2.5).toFixed(6);
+    }
+    const curStep = i < carbonSteps.length ? carbonSteps[i] : 0;
+    if (curStep > 0) {
+      calls += 1;
+      carbonUsd = +(carbonUsd + curStep).toFixed(6);
+    }
+    prevUnsettled = curStep;
+    loopGem = pushLoop();
+    assert.equal(loopGem.reservedPct, 0, `phase-lagged Carbon tick ${i} must never create false reservation`);
+    assert.equal(loopGem.externalUsedPct, 0, `phase-lagged Carbon tick ${i} must never flag false external usage`);
+  }
+  const carbonModelEst = loopGem.rateEstimate?.models?.find((m) => m.model === 'Gemini 4 Carbon');
+  assert.ok(carbonModelEst, 'Carbon model rate converged despite 1-tick phase lag');
+  assert.ok(Math.abs(carbonModelEst.rate5hPctPerUsd - 10.0) < 0.2);
+  assert.equal(carbonModelEst.multiplier, 3);
+
+  // 3. Server adds a real 5h-only +1.0% discrete lease, then refunds -1.0% while user continues active Carbon chat past preDropUsedPct
+  lt += 15_000;
+  lu5 = +(lu5 + 1.0).toFixed(6); // (+1.0%, +0.0%) discrete 5h server lease!
+  loopGem = pushLoop();
+  assert.equal(loopGem.reservedPct, 1.0, 'discrete (+1.0%, 0%) off-ray jump still creates real 1.0% lease');
+
+  // Next tick: server refunds -1.0% on 5h!
+  lt += 20_000;
+  lu5 = +(lu5 - 1.0).toFixed(6);
+  loopGem = pushLoop();
+  // Across the 4-minute confirmation window, user keeps chatting actively on Carbon (+0.8% 5h / +0.2% wk per minute -> climbs +3.2% above preDrop!)
+  for (let m = 1; m <= 4; m += 1) {
+    lt += 65_000;
+    calls += 1;
+    carbonUsd = +(carbonUsd + 0.08).toFixed(6);
+    lu5 = +(lu5 + 0.8).toFixed(6);
+    luw = +(luw + 0.2).toFixed(6);
+    loopGem = pushLoop();
+  }
+  assert.equal(loopGem.reservedPct, 0, 'active-chat lease refund confirms cleanly even after 5h climbs past preDropUsedPct');
+  assert.equal(loopGem.externalUsedPct, 0);
+});
+
+test('quota-reservation: Ultra 20x family-group micro-burns, reversible >25s pay-on-top lease restoration, and cleanLiveResetAtMs gate', () => {
+  const mkPools = (u5, uw, r5 = RESET_5H, rw = RESET_WK) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: (100 - u5) / 100,
+          usedPct: +u5.toFixed(1),
+          resetTime: new Date(r5).toISOString(),
+          weeklyRemainingFraction: (100 - uw) / 100,
+          weeklyUsedPct: +uw.toFixed(1),
+          weeklyResetTime: new Date(rw).toISOString(),
+        },
+      ],
+    ]);
+  const mkStats = (cost5, costWk, calls5, callsWk, lastActMs, sess = 1) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: cost5, calls: calls5, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: costWk, calls: callsWk, unpricedCalls: 0 },
+          exactCost5hUsd: cost5,
+          exactCostWeeklyUsd: costWk,
+          modelCosts5h: cost5 > 0 ? { 'Gemini 4 Neon': cost5 } : {},
+          modelCostsWeekly: costWk > 0 ? { 'Gemini 4 Neon': costWk } : {},
+          recent10m: { lastActivityMs: lastActMs, activeSessionCount: sess, costUsd: Math.min(cost5, 1.0) },
+        },
+      ],
+    ]);
+
+  // 1. Ultra 20x (0.50%/USD 5h, 0.125%/USD weekly): calibrate 4 clean local steps
+  const u20Tracker = createQuotaReservationTracker();
+  let t = T0;
+  let u5 = 0;
+  let uw = 0;
+  let c5 = 0;
+  let cw = 0;
+  let calls5 = 0;
+  let callsWk = 0;
+  let lastAct = 0;
+  const stepU20 = (run = true) => {
+    const p = mkPools(u5, uw);
+    u20Tracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'ultra20-family@example.com',
+      planTier: 'ultra-20x',
+      quotaPoolsMap: p,
+      poolCycleStats: mkStats(c5, cw, calls5, callsWk, lastAct, run ? 1 : 0),
+      runningPoolKeys: run ? new Set(['Gemini']) : new Set(),
+      quotaFetchedAtMs: t,
+      nowMs: t,
+    });
+    return p.get('Gemini');
+  };
+  stepU20(false);
+  for (let i = 0; i < 4; i += 1) {
+    t += 20_000;
+    c5 = +(c5 + 0.4).toFixed(4);
+    cw = +(cw + 0.4).toFixed(4);
+    calls5 += 1;
+    callsWk += 1;
+    u5 = +(u5 + 0.2).toFixed(4);
+    uw = +(uw + 0.05).toFixed(4);
+    lastAct = t;
+    stepU20(true);
+  }
+
+  // Idle family member spends $0.32 on Ultra 20x (+0.16% 5h, +0.04% weekly — below old 0.30% hardcoded floor, on 4:1 ray!)
+  t += 5 * 60 * 1000;
+  u5 = +(u5 + 0.16).toFixed(4);
+  uw = +(uw + 0.04).toFixed(4);
+  let g20 = stepU20(false);
+  assert.equal(g20.externalUsedPct, 0.2, 'ray-corroborated adaptive idle threshold captures $0.32 Ultra 20x external step');
+  assert.ok(g20.rateEstimate?.externalUsage?.detected);
+
+  // Concurrent family member spends $0.28 (+0.14% 5h, +0.035% weekly) while local user ALSO spends $0.20 (+0.10% 5h, +0.025% weekly)
+  t += 20_000;
+  c5 = +(c5 + 0.2).toFixed(4);
+  cw = +(cw + 0.2).toFixed(4);
+  calls5 += 1;
+  callsWk += 1;
+  u5 = +(u5 + 0.24).toFixed(4);
+  uw = +(uw + 0.06).toFixed(4);
+  lastAct = t;
+  g20 = stepU20(true);
+  assert.equal(g20.externalUsedPct, 0.3, 'concurrent Ultra 20x micro-burn ($0.28) captured via dimensionless co-move threshold');
+  assert.equal(g20.reservedPct, 0);
+
+  // Real (+1.0%, +1.0%) dual-window server lease during shared-active window is blocked from becoming external usage
+  t += 15_000;
+  u5 = +(u5 + 1.0).toFixed(4);
+  uw = +(uw + 1.0).toFixed(4);
+  lastAct = t;
+  g20 = stepU20(true);
+  assert.equal(g20.externalUsedPct, 0.3, '(+1%, +1%) off-ray dual lease must not inflate externalUsedPct');
+
+  // 2. Reversible >25s pay-on-top lease restoration on solo account
+  const revTracker = createQuotaReservationTracker();
+  let rt = T0;
+  let ru5 = 0;
+  let ruw = 0;
+  let rc = 0;
+  let rCalls = 0;
+  let rLastAct = 0;
+  const stepRev = (run = true) => {
+    const p = mkPools(ru5, ruw);
+    revTracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'rev-lag@example.com',
+      planTier: 'pro',
+      quotaPoolsMap: p,
+      poolCycleStats: mkStats(rc, rc, rCalls, rCalls, rLastAct, run ? 1 : 0),
+      runningPoolKeys: run ? new Set(['Gemini']) : new Set(),
+      quotaFetchedAtMs: rt,
+      nowMs: rt,
+    });
+    return p.get('Gemini');
+  };
+  stepRev(false);
+  for (let i = 0; i < 3; i += 1) {
+    rt += 15_000;
+    rc = +(rc + 0.2).toFixed(4);
+    rCalls += 1;
+    ru5 = +(ru5 + 0.5).toFixed(4); // 2.5%/USD 5h
+    ruw = +(ruw + 0.125).toFixed(4); // 0.625%/USD weekly
+    rLastAct = rt;
+    stepRev(true);
+  }
+  // Server takes a +1.0% 5h lease
+  rt += 15_000;
+  ru5 = +(ru5 + 1.0).toFixed(4);
+  rLastAct = rt;
+  assert.equal(stepRev(true).reservedPct, 1.0);
+  // Local $0.20 (0.50% expected) flushes, official stays flat for 30s (> 25s grace -> temporarily absorbs 0.50% from lease)
+  rt += 10_000;
+  rc = +(rc + 0.2).toFixed(4);
+  rCalls += 1;
+  rLastAct = rt;
+  stepRev(true);
+  rt += 30_000;
+  assert.equal(stepRev(true).reservedPct, 0.5, 'temporarily absorbed into lease after >25s upstream stall');
+  // 10s later upstream actually bills pay-on-top (+0.50% 5h, +0.125% weekly)!
+  rt += 10_000;
+  ru5 = +(ru5 + 0.5).toFixed(4);
+  ruw = +(ruw + 0.125).toFixed(4);
+  const gRestored = stepRev(true);
+  assert.equal(gRestored.reservedPct, 1.0, 'delayed pay-on-top settlement reversibly restores lease back to 1.0%');
+  assert.equal(gRestored.externalUsedPct, 0, 'delayed pay-on-top settlement never creates fake external usage');
+
+  // 3. Live-witnessed 5h reset (cleanLiveResetAtMs) blocks stale 7h-old weekly hasExternalUsage from poisoning new solo 5h cycle
+  t += 8 * 60 * 60 * 1000; // 8 hours later -> 5h cycle resets to 0.0% with 0 calls!
+  const nextReset5h = RESET_5H + 10 * 60 * 60 * 1000;
+  u5 = 0;
+  c5 = 0;
+  calls5 = 0;
+  const pReset = mkPools(u5, uw, nextReset5h, RESET_WK);
+  u20Tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'ultra20-family@example.com',
+    planTier: 'ultra-20x',
+    quotaPoolsMap: pReset,
+    poolCycleStats: mkStats(c5, cw, calls5, callsWk, lastAct, 0),
+    runningPoolKeys: new Set(),
+    quotaFetchedAtMs: t,
+    nowMs: t,
+  });
+  // Now solo user uses an uncalibrated 3x model locally on the fresh 5h cycle (creating +0.9% residual above 1x rate, >= 0.5% peer threshold)
+  t += 20_000;
+  c5 = 0.6;
+  cw = +(cw + 0.6).toFixed(4);
+  calls5 = 1;
+  callsWk += 1;
+  u5 = 0.9;
+  uw = +(uw + 0.225).toFixed(4);
+  lastAct = t;
+  const pPostReset = mkPools(u5, uw, nextReset5h, RESET_WK);
+  u20Tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'ultra20-family@example.com',
+    planTier: 'ultra-20x',
+    quotaPoolsMap: pPostReset,
+    poolCycleStats: new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: c5, calls: calls5, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: cw, calls: callsWk, unpricedCalls: 0 },
+          exactCost5hUsd: c5,
+          exactCostWeeklyUsd: cw,
+          modelCosts5h: { 'Gemini 4 Carbon': c5 },
+          modelCostsWeekly: { 'Gemini 4 Neon': +(cw - 0.6).toFixed(4), 'Gemini 4 Carbon': 0.6 },
+          recent10m: { lastActivityMs: t, activeSessionCount: 1, costUsd: 0.6 },
+        },
+      ],
+    ]),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: t,
+    nowMs: t,
+  });
+  assert.equal(pPostReset.get('Gemini').externalUsedPct, 0, 'cleanLiveResetAtMs blocks 8h-stale weekly hasExternalUsage contagion');
+});
+
+test('quota-reservation: local-first SQLite flush preserves externalUsedPct, 3m tentative lease freezes during 4m pendingDrop, and tight lower-cluster rate holds', () => {
+  const mkPools = (u5, uw) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: (100 - u5) / 100,
+          usedPct: +u5.toFixed(1),
+          resetTime: new Date(RESET_5H).toISOString(),
+          weeklyRemainingFraction: (100 - uw) / 100,
+          weeklyUsedPct: +uw.toFixed(1),
+          weeklyResetTime: new Date(RESET_WK).toISOString(),
+        },
+      ],
+    ]);
+  const mkStats = (c, calls, lastAct, sess = 1) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: c, calls, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: c, calls, unpricedCalls: 0 },
+          exactCost5hUsd: c,
+          exactCostWeeklyUsd: c,
+          modelCosts5h: c > 0 ? { 'Gemini 4 Carbon': c } : {},
+          modelCostsWeekly: c > 0 ? { 'Gemini 4 Carbon': c } : {},
+          recent10m: { lastActivityMs: lastAct, activeSessionCount: sess, costUsd: Math.min(c, 1.5) },
+        },
+      ],
+    ]);
+
+  // 1. Calibrate Carbon at 10%/USD (5h) & 2.5%/USD (weekly), record 1.6% real external usage, then flush $0.30 Carbon 12s ahead of official!
+  const tracker = createQuotaReservationTracker();
+  let t = T0;
+  let u5 = 0;
+  let uw = 0;
+  let cost = 0;
+  let calls = 0;
+  let lastAct = 0;
+  const runTick = (running = true) => {
+    const p = mkPools(u5, uw);
+    tracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'anti-wipeout@example.com',
+      planTier: 'pro',
+      quotaPoolsMap: p,
+      poolCycleStats: mkStats(cost, calls, lastAct, running ? 1 : 0),
+      runningPoolKeys: running ? new Set(['Gemini']) : new Set(),
+      quotaFetchedAtMs: t,
+      nowMs: t,
+    });
+    return p.get('Gemini');
+  };
+  runTick(false);
+  for (let i = 0; i < 3; i += 1) {
+    t += 15_000;
+    cost = +(cost + 0.1).toFixed(4);
+    calls += 1;
+    u5 = +(u5 + 1.0).toFixed(4);
+    uw = +(uw + 0.25).toFixed(4);
+    lastAct = t;
+    runTick(true);
+  }
+  // Idle external family usage: +1.6% 5h, +0.4% weekly
+  t += 5 * 60 * 1000;
+  u5 = +(u5 + 1.6).toFixed(4);
+  uw = +(uw + 0.4).toFixed(4);
+  assert.equal(runTick(false).externalUsedPct, 1.6);
+
+  // User runs a $0.30 Carbon step (3.0% expected > 1.6% external!) and SQLite flushes 12s BEFORE official quota updates
+  t += 20_000;
+  cost = +(cost + 0.3).toFixed(4);
+  calls += 1;
+  lastAct = t;
+  const gBeforeOfficial = runTick(true);
+  assert.equal(gBeforeOfficial.externalUsedPct, 1.6, 'unsettled local SQLite flush must NOT wipe out existing 1.6% externalUsedPct');
+
+  // 12s later official quota updates (+3.0% 5h, +0.75% weekly) -> externalUsedPct remains 1.6%!
+  t += 12_000;
+  u5 = +(u5 + 3.0).toFixed(4);
+  uw = +(uw + 0.75).toFixed(4);
+  assert.equal(runTick(true).externalUsedPct, 1.6, 'externalUsedPct stays exact after official quota catches up');
+
+  // 2. Tentative lease created during externalActiveRecently (+1.0% 5h-only) freezes past 3m TTL while pendingDrop confirms over 4m
+  t += 15_000;
+  u5 = +(u5 + 1.0).toFixed(4); // (+1.0%, 0%) tentative server lease during shared-active window
+  lastAct = t;
+  runTick(true);
+  // 100s later server drops -1.0% (starts pendingDrop, active session still within 5m idle confirm threshold so it needs 4m = 240s!)
+  t += 100_000;
+  u5 = +(u5 - 1.0).toFixed(4);
+  lastAct = t - 60_000;
+  runTick(true);
+  // Poll every 60s across 4m (t crosses 180s QR_TENTATIVE_LEASE_TTL_MS while pendingDrop is still confirming!)
+  for (let s = 1; s <= 4; s += 1) {
+    t += 62_000;
+    const gMid = runTick(false);
+    assert.equal(gMid.externalUsedPct, 1.6, `poll ${s}: frozen tentative lease must not expire into fake 2.6% external usage`);
+  }
+
+  // 3. Tight lower-cluster rate rejects left-tail split-flush outliers [1.61, 2.03] and concurrent upper outliers [5.6, 6.2, 6.8]
+  const noisySharedWindow = [1.61, 2.03, 4.02, 4.04, 4.05, 4.06, 5.6, 6.2, 6.8];
+  const clusterRate = qrComputeTightLowerClusterRate(noisySharedWindow);
+  assert.ok(clusterRate >= 4.02 && clusterRate <= 4.06, `expected ~4.045 lower-cluster median, got ${clusterRate}`);
+});
+
+test('quota-reservation: zero-prior universal adaptation on unknown future plan (K_pool=6.0, 50x tier) and unknown 5x model', () => {
+  const tracker = createQuotaReservationTracker();
+  const mkNovaPools = (u5, uw) =>
+    new Map([
+      [
+        'Nova',
+        {
+          poolKey: 'Nova',
+          poolLabel: 'Nova',
+          family: 'Nova',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: (100 - u5) / 100,
+          usedPct: +u5.toFixed(1),
+          resetTime: new Date(RESET_5H).toISOString(),
+          weeklyRemainingFraction: (100 - uw) / 100,
+          weeklyUsedPct: +uw.toFixed(1),
+          weeklyResetTime: new Date(RESET_WK).toISOString(),
+        },
+      ],
+    ]);
+  const mkNovaStats = (models, calls, lastAct, sess = 1) => {
+    const tot = +Object.values(models).reduce((a, b) => a + b, 0).toFixed(6);
+    return new Map([
+      [
+        'Nova',
+        {
+          cycle5h: { costUsd: tot, calls, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: tot, calls, unpricedCalls: 0 },
+          exactCost5hUsd: tot,
+          exactCostWeeklyUsd: tot,
+          modelCosts5h: { ...models },
+          modelCostsWeekly: { ...models },
+          recent10m: { lastActivityMs: lastAct, activeSessionCount: sess, costUsd: Math.min(tot, 2.0) },
+        },
+      ],
+    ]);
+  };
+
+  // Unknown future plan 'quantum-50x' with K_pool = 6.0 (base 1x model = 0.60%/USD 5h, 0.10%/USD weekly; 5x model = 3.0%/USD 5h, 0.50%/USD weekly)
+  let t = T0;
+  let u5 = 0;
+  let uw = 0;
+  let calls = 0;
+  const models = {};
+  const pushNova = (running = true, actTs = t) => {
+    const p = mkNovaPools(u5, uw);
+    tracker.updatePools({
+      endpointId: 'local',
+      accountScope: 'future-50x@example.com',
+      planTier: 'quantum-50x',
+      quotaPoolsMap: p,
+      poolCycleStats: mkNovaStats(models, calls, actTs, running ? 1 : 0),
+      runningPoolKeys: running ? new Set(['Nova']) : new Set(),
+      quotaFetchedAtMs: t,
+      nowMs: t,
+    });
+    return p.get('Nova');
+  };
+  pushNova(false, 0);
+
+  // 3 steps on Nova Lite 1x ($0.30 -> +0.18% 5h, +0.03% weekly)
+  for (let i = 0; i < 3; i += 1) {
+    t += 15_000;
+    calls += 1;
+    models['Nova Lite'] = +((models['Nova Lite'] || 0) + 0.3).toFixed(4);
+    u5 = +(u5 + 0.18).toFixed(4);
+    uw = +(uw + 0.03).toFixed(4);
+    pushNova(true);
+  }
+  // Switch to unknown 5x model 'Nova Heavy 5x' ($0.40 -> +1.20% 5h, +0.20% weekly -> exact 6:1 ray!)
+  let novaPool = null;
+  for (let i = 0; i < 3; i += 1) {
+    t += 15_000;
+    calls += 1;
+    models['Nova Heavy 5x'] = +((models['Nova Heavy 5x'] || 0) + 0.4).toFixed(4);
+    u5 = +(u5 + 1.2).toFixed(4);
+    uw = +(uw + 0.2).toFixed(4);
+    novaPool = pushNova(true);
+    assert.equal(novaPool.reservedPct, 0, `unknown 5x model step ${i + 1} on 6:1 ray must not create fake reservation`);
+    assert.equal(novaPool.externalUsedPct, 0, `unknown 5x model step ${i + 1} must not trigger fake external usage`);
+  }
+  const heavyEst = novaPool.rateEstimate?.models?.find((m) => m.model === 'Nova Heavy 5x');
+  assert.ok(heavyEst, 'unknown 5x model calibrated automatically');
+  assert.equal(heavyEst.multiplier, 5, 'learns exact 5x multiplier on K=6.0 pool without priors');
+
+  // Discrete (+1.0%, +1.0%) dual server lease on K=6.0 pool is detected as reservation lease, NOT external usage
+  t += 15_000;
+  u5 = +(u5 + 1.0).toFixed(4);
+  uw = +(uw + 1.0).toFixed(4);
+  novaPool = pushNova(true);
+  assert.equal(novaPool.reservedPct, 1.0);
+  assert.equal(novaPool.weeklyReservedPct, 1.0);
+  assert.equal(novaPool.externalUsedPct, 0);
+});
+
+test('quota-reservation: blocks anti-phase replica flips (+0.53%/-0.50%), reversibly un-promotes lag-touched tentative leases, and trims surplus shared zombie leases', () => {
+  const mkPools = (u5, uw) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: (100 - u5) / 100,
+          usedPct: +u5.toFixed(1),
+          resetTime: new Date(RESET_5H).toISOString(),
+          weeklyRemainingFraction: (100 - uw) / 100,
+          weeklyUsedPct: +uw.toFixed(1),
+          weeklyResetTime: new Date(RESET_WK).toISOString(),
+        },
+      ],
+    ]);
+  const mkStats = (c5, cw, calls5, callsWk, actMs, sess = 1) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          cycle5h: { costUsd: c5, calls: calls5, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: cw, calls: callsWk, unpricedCalls: 0 },
+          exactCost5hUsd: c5,
+          exactCostWeeklyUsd: cw,
+          modelCosts5h: c5 > 0 ? { 'Gemini 4 Carbon': c5 } : {},
+          modelCostsWeekly: cw > 0 ? { 'Gemini 4 Carbon': cw } : {},
+          recent10m: { lastActivityMs: actMs, activeSessionCount: sess, costUsd: Math.min(c5, 1.5) },
+        },
+      ],
+    ]);
+
+  // 1. Hydrating 8 stacked zombie leases (7.2%) on a 1-session Ultra 20x shared pool trims dead/surplus leases on Poll #1
+  //    and reconciles unrefunded family-consumed quota into externalUsedPct
+  const now0 = T0 + 2 * 3600_000;
+  const makeLease = (amt, ageMin) => ({
+    amountPct: amt,
+    remainingPct: amt,
+    createdAtMs: now0 - ageMin * 60_000,
+    lastTouchedMs: now0 - 30_000, // artificially refreshed by legacy global touch!
+    sessionCount: 1,
+    confirmed: true,
+    tentative: false,
+    unabsorbedNormalSteps: 0,
+    unabsorbedExpectedPct: 0,
+  });
+  const pollutedSharedState = {
+    version: 2,
+    savedAt: new Date(now0 - 10_000).toISOString(),
+    buckets: {
+      'local::u20-live@example.com::Gemini::5h': {
+        planTier: 'ultra-20x',
+        resetTimeMs: RESET_5H,
+        lastQuotaTs: now0 - 10_000,
+        lastOfficialUsedPct: 24.544,
+        lastCycleCostUsd: 23.0422,
+        lastCycleCalls: 149,
+        lastModelCostsUsd: { 'Gemini 4 Carbon': 23.0422 },
+        ratePctPerUsd: 0.5,
+        rateSamples: 20,
+        rateWindow: Array(20).fill(0.5),
+        modelRates: {
+          'Gemini 4 Carbon': { ratePctPerUsd: 0.5, rateSamples: 20, rateWindow: Array(20).fill(0.5), lastSeenMs: now0 - 10_000 },
+        },
+        hasExternalUsage: true,
+        lastExternalUsageAtMs: now0 - 10 * 60_000,
+        externalUsedPct: 5.136,
+        externalEvents: 6,
+        activeLeases: [
+          makeLease(1.732, 90),
+          makeLease(1.0, 78.8),
+          makeLease(1.0, 62.0),
+          makeLease(1.0, 40.4),
+          makeLease(1.0, 34.4),
+          makeLease(0.55, 21.6),
+          makeLease(0.353, 21.5),
+          makeLease(0.53, 2.0),
+        ],
+      },
+      'local::u20-live@example.com::Gemini::weekly': {
+        planTier: 'ultra-20x',
+        resetTimeMs: RESET_WK,
+        lastQuotaTs: now0 - 10_000,
+        lastOfficialUsedPct: 72.684,
+        lastCycleCostUsd: 241.8224,
+        lastCycleCalls: 950,
+        lastModelCostsUsd: { 'Gemini 4 Carbon': 241.8224 },
+        ratePctPerUsd: 0.125,
+        rateSamples: 20,
+        rateWindow: Array(20).fill(0.125),
+        modelRates: {
+          'Gemini 4 Carbon': { ratePctPerUsd: 0.125, rateSamples: 20, rateWindow: Array(20).fill(0.125), lastSeenMs: now0 - 10_000 },
+        },
+        hasExternalUsage: true,
+        lastExternalUsageAtMs: now0 - 10 * 60_000,
+        externalUsedPct: 38.45,
+        externalEvents: 25,
+        activeLeases: [makeLease(1.0, 78.8), makeLease(1.0, 62.0), makeLease(1.0, 40.4), makeLease(1.0, 2.0)],
+      },
+    },
+    events: [],
+  };
+
+  const tracker = createQuotaReservationTracker({ loadState: () => pollutedSharedState });
+  let t = now0;
+  let u5 = 24.544;
+  let uw = 72.684;
+  let c5 = 23.0422;
+  let cw = 241.8224;
+  let lastAct = now0 - 60_000;
+
+  // Poll #1 (idle cached poll): immediately prunes >=60m unconsumed leases and trims >=15m surplus leases down to 1 active lease!
+  const p1 = mkPools(u5, uw);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'u20-live@example.com',
+    planTier: 'ultra-20x',
+    quotaPoolsMap: p1,
+    poolCycleStats: mkStats(c5, cw, 149, 950, lastAct, 1),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: now0 - 10_000,
+    nowMs: t,
+  });
+  const g1 = p1.get('Gemini');
+  assert.equal(g1.reservedPct, 0.5, '8 stacked zombie leases (7.2%) immediately collapse to single active 0.5% lease');
+  assert.equal(g1.reservedLeaseCount, 1);
+  assert.equal(g1.weeklyReservedPct, 1.0, 'weekly stacked zombie leases collapse to single active 1.0% lease');
+  assert.ok(g1.externalUsedPct >= 11.5 && g1.externalUsedPct <= 12.6, `unrefunded dead leases reconciled into externalUsedPct (${g1.externalUsedPct}%)`);
+
+  // 2. Anti-phase cross-window replica flip (+0.530% on 5h while weekly drops -0.495% after 7m idle with running session)
+  //    must NOT mint a new 5h lease AND must NOT 1-tick confirm weekly refund!
+  t += 7 * 60_000;
+  u5 = +(u5 + 0.53).toFixed(4);
+  uw = +(uw - 0.495).toFixed(4);
+  const pFlipA = mkPools(u5, uw);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'u20-live@example.com',
+    planTier: 'ultra-20x',
+    quotaPoolsMap: pFlipA,
+    poolCycleStats: mkStats(c5, cw, 149, 950, lastAct, 1),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: t,
+    nowMs: t,
+  });
+  assert.equal(pFlipA.get('Gemini').reservedPct, 0.5, 'anti-phase (+0.53%, -0.495%) replica flip must NOT mint a new 5h lease');
+  assert.equal(pFlipA.get('Gemini').reservedLeaseCount, 1);
+
+  // Flip back 30s later (-0.530% on 5h, +0.495% on weekly) -> weekly rebounds cleanly to 1.0% without losing its lease!
+  t += 30_000;
+  u5 = +(u5 - 0.53).toFixed(4);
+  uw = +(uw + 0.495).toFixed(4);
+  const pFlipB = mkPools(u5, uw);
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'u20-live@example.com',
+    planTier: 'ultra-20x',
+    quotaPoolsMap: pFlipB,
+    poolCycleStats: mkStats(c5, cw, 149, 950, lastAct, 1),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: t,
+    nowMs: t,
+  });
+  assert.equal(pFlipB.get('Gemini').weeklyReservedPct, 1.0, 'weekly lease preserved intact across anti-phase flip round-trip');
+});
+
+test('quota-reservation: trailing timer flushes deferred normal writes while preserving immediate flush for urgent resets', async () => {
+  const T0 = Date.parse('2026-12-13T10:00:00.000Z');
+  const RESET_5H = T0 + 4 * 3600_000;
+  const mkPools = (u5, resetMs = RESET_5H) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: false,
+          remainingFraction: +(1 - u5 / 100).toFixed(6),
+          resetTime: new Date(resetMs).toISOString(),
+        },
+      ],
+    ]);
+  const mkStats = (costUsd, calls, ts) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          exactCost5hUsd: costUsd,
+          cycle5h: { costUsd, calls, unpricedCalls: 0, tokens: calls * 10_000 },
+          recent10m: { lastActivityMs: ts, activeSessionCount: 1, costUsd },
+        },
+      ],
+    ]);
+
+  let saves = 0;
+  let lastSaved = null;
+  const tracker = createQuotaReservationTracker({
+    saveState: (payload) => {
+      saves += 1;
+      lastSaved = JSON.parse(JSON.stringify(payload));
+    },
+    persistMinIntervalMs: 50,
+    enableTrailingTimer: true,
+  });
+
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'qr-io@example.com',
+    quotaPoolsMap: mkPools(10.0),
+    poolCycleStats: mkStats(1.0, 4, T0),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0,
+    nowMs: T0,
+  });
+  assert.equal(saves, 1, 'initial observation persists baseline');
+
+  // Normal spend inside 50ms throttle window defers to trailing timer
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'qr-io@example.com',
+    quotaPoolsMap: mkPools(10.5),
+    poolCycleStats: mkStats(1.2, 5, T0 + 10),
+    runningPoolKeys: new Set(['Gemini']),
+    quotaFetchedAtMs: T0 + 10,
+    nowMs: T0 + 10,
+  });
+  assert.equal(saves, 1, 'normal event within throttle window defers disk write');
+  await new Promise((r) => setTimeout(r, 110));
+  assert.equal(saves, 2, 'trailing timer persisted deferred normal reservation state');
+  assert.equal(Number(lastSaved.buckets['local::qr-io@example.com::Gemini::5h'].lastOfficialUsedPct.toFixed(2)), 10.5);
+
+  // Urgent cycle reset bypasses throttle immediately
+  tracker.updatePools({
+    endpointId: 'local',
+    accountScope: 'qr-io@example.com',
+    quotaPoolsMap: mkPools(0.0, RESET_5H + 5 * 3600_000),
+    poolCycleStats: mkStats(0, 0, T0 + 20),
+    quotaFetchedAtMs: T0 + 20,
+    nowMs: T0 + 20,
+  });
+  assert.equal(saves, 3, 'urgent reset persists immediately without waiting for throttle window');
+  assert.equal(tracker.flush(T0 + 25), false, 'subsequent flush is a no-op when already clean');
+  tracker.reset();
+});
+
+test('usage-aggregation: counts active subagents within 3m concurrency window without inflating stale serial subagents', () => {
+  const endpointId = 'remote:subagent-concurrency-test';
+  clearUsageAggregatorMemo(endpointId);
+  const nowMs = Date.now();
+  const reset5hIso = new Date(nowMs + 4 * 3600_000).toISOString();
+  const resetWkIso = new Date(nowMs + 5 * 24 * 3600_000).toISOString();
+
+  const mkCarbonStep = (createdAtMs) => ({
+    createdAtMs,
+    modelKey: 'MODEL_PLACEHOLDER_M536',
+    inputTokens: 100_000,
+    cacheReadTokens: 0,
+    outputTokens: 10_000,
+    responseTokens: 10_000,
+    thinkingTokens: 0,
+  });
+
+  const entries = [
+    ['root-main', {
+      cascadeId: 'root-main',
+      title: 'Main Carbon Session',
+      appSource: 'standalone',
+      accountName: 'ultra@example.com',
+      steps: [mkCarbonStep(nowMs - 30_000)],
+      _accountingRev: 1,
+    }],
+    ['sub-active-1', {
+      cascadeId: 'sub-active-1',
+      rootConversationId: 'root-main',
+      parentConversationId: 'root-main',
+      title: 'Subagent 1',
+      appSource: 'standalone',
+      accountName: 'ultra@example.com',
+      steps: [mkCarbonStep(nowMs - 45_000)],
+      _accountingRev: 1,
+    }],
+    ['sub-active-2', {
+      cascadeId: 'sub-active-2',
+      rootConversationId: 'root-main',
+      parentConversationId: 'root-main',
+      title: 'Subagent 2',
+      appSource: 'standalone',
+      accountName: 'ultra@example.com',
+      steps: [mkCarbonStep(nowMs - 90_000)],
+      _accountingRev: 1,
+    }],
+    // 4 finished serial subagents outside the 3m concurrency window (still inside 10m cost window)
+    ...Array.from({ length: 4 }, (_, idx) => [
+      `sub-stale-${idx + 1}`,
+      {
+        cascadeId: `sub-stale-${idx + 1}`,
+        rootConversationId: 'root-main',
+        parentConversationId: 'root-main',
+        title: `Old Subagent ${idx + 1}`,
+        appSource: 'standalone',
+        accountName: 'ultra@example.com',
+        steps: [mkCarbonStep(nowMs - (5 + idx) * 60_000)],
+        _accountingRev: 1,
+      },
+    ]),
+  ];
+
+  const mockEndpoint = {
+    id: endpointId,
+    isRemote: true,
+    instanceId: 1,
+    store: {
+      listCachedTrajectoryEntries: () => entries,
+    },
+  };
+  const quotaPoolsMap = new Map([
+    [
+      'Gemini',
+      {
+        poolKey: 'Gemini',
+        poolLabel: 'Gemini',
+        family: 'Gemini',
+        has5h: true,
+        hasWeekly: true,
+        resetTime: reset5hIso,
+        weeklyResetTime: resetWkIso,
+      },
+    ],
+  ]);
+  const resolveStepModel = () => ({
+    modelId: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon (High)',
+    baseLabel: 'Gemini 4 Carbon',
+    family: 'Gemini',
+    pricing: { input: 2.0, cache: 0.2, output: 12.0 },
+  });
+
+  const res = aggregateMultiWindowUsage({
+    currentAccountName: 'ultra@example.com',
+    resolveStepModel,
+    quotaPoolsMap,
+    endpoint: mockEndpoint,
+  });
+
+  const geminiStats = res.poolCycleStats.get('Gemini');
+  assert.ok(geminiStats, 'Gemini pool cycle stats populated');
+  assert.equal(
+    geminiStats.recent10m.activeSessionCount,
+    3,
+    'counts root + 2 active subagents (<=3m) while folding 4 stale serial subagents (>3m) back into root'
+  );
+  // Each step costs (100k * $2 + 10k * $12) / 1M = $0.32; 7 steps inside 10m => $2.24
+  assert.ok(
+    Math.abs(geminiStats.recent10m.costUsd - 2.24) < 0.01,
+    `recent10m cost preserves all 7 steps including stale subagents (got ${geminiStats.recent10m.costUsd})`
+  );
+  assert.equal(
+    res.topConversations.length,
+    1,
+    'topConversations still rolls all subagents into their root conversation'
+  );
+  assert.equal(res.topConversations[0].cascadeId, 'root-main');
+
+  // Once the 2 active subagents age past 3m, concurrency collapses cleanly back to 1
+  entries[1][1].steps = [mkCarbonStep(nowMs - 4 * 60_000)];
+  entries[1][1]._accountingRev = 2;
+  entries[2][1].steps = [mkCarbonStep(nowMs - 4 * 60_000)];
+  entries[2][1]._accountingRev = 2;
+  const resSettled = aggregateMultiWindowUsage({
+    currentAccountName: 'ultra@example.com',
+    resolveStepModel,
+    quotaPoolsMap,
+    endpoint: mockEndpoint,
+  });
+  assert.equal(
+    resSettled.poolCycleStats.get('Gemini').recent10m.activeSessionCount,
+    1,
+    'stale subagents (>3m) no longer keep activeSessionCount elevated'
+  );
+  clearUsageAggregatorMemo(endpointId);
+});
+
+test('quota-reservation: blocks dual-window post-refund replica bounce, shields concurrent 3x tentative lease past 33s, and preserves family-group guards', () => {
+  const BASE = Date.parse('2026-12-17T12:00:00.000Z');
+  const R5 = BASE + 5 * 3600_000;
+  const RW = BASE + 6 * 24 * 3600_000;
+  const ACCOUNT = 'carbon-subagent@example.com';
+  const tracker = createQuotaReservationTracker();
+
+  const mkPools = (u5, uw) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          poolLabel: 'Gemini',
+          family: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          remainingFraction: +(1 - u5 / 100).toFixed(6),
+          resetTime: new Date(R5).toISOString(),
+          weeklyRemainingFraction: +(1 - uw / 100).toFixed(6),
+          weeklyResetTime: new Date(RW).toISOString(),
+        },
+      ],
+    ]);
+  const mkStats = (c5, cw, m5, mw, calls, lastActMs, sess10m) =>
+    new Map([
+      [
+        'Gemini',
+        {
+          exactCost5hUsd: +c5.toFixed(6),
+          exactCostWeeklyUsd: +cw.toFixed(6),
+          modelCosts5h: { ...m5 },
+          modelCostsWeekly: { ...mw },
+          cycle5h: { costUsd: +c5.toFixed(4), calls, unpricedCalls: 0, tokens: calls * 100_000 },
+          cycleWeekly: { costUsd: +cw.toFixed(4), calls, unpricedCalls: 0, tokens: calls * 100_000 },
+          recent10m: { lastActivityMs: lastActMs, activeSessionCount: sess10m, costUsd: 1.0 },
+        },
+      ],
+    ]);
+
+  let ts = BASE;
+  let u5 = 0.0;
+  let uw = 0.0;
+  let c5 = 0.0;
+  let cw = 0.0;
+  let calls = 0;
+  const m5 = { 'Gemini 4 Neon': 0, 'Gemini 4 Carbon': 0 };
+  const mw = { 'Gemini 4 Neon': 0, 'Gemini 4 Carbon': 0 };
+  let lastAct = ts;
+
+  const stepPoll = ({ du5 = 0, duw = 0, dc = 0, model = 'Gemini 4 Neon', dtMs = 17_000, sess10m = 1, running = dc > 0 }) => {
+    ts += dtMs;
+    u5 = +(u5 + du5).toFixed(4);
+    uw = +(uw + duw).toFixed(4);
+    if (dc > 0) {
+      c5 = +(c5 + dc).toFixed(4);
+      cw = +(cw + dc).toFixed(4);
+      m5[model] = +((m5[model] || 0) + dc).toFixed(4);
+      mw[model] = +((mw[model] || 0) + dc).toFixed(4);
+      calls += 1;
+      lastAct = ts;
+    }
+    const pools = mkPools(u5, uw);
+    tracker.updatePools({
+      endpointId: 'local',
+      accountScope: ACCOUNT,
+      quotaPoolsMap: pools,
+      poolCycleStats: mkStats(c5, cw, m5, mw, calls, lastAct, sess10m),
+      runningPoolKeys: running ? new Set(['Gemini']) : new Set(),
+      quotaFetchedAtMs: ts,
+      nowMs: ts,
+    });
+    return pools.get('Gemini');
+  };
+
+  // Seed baseline + calibrate 1x Neon (0.1667 / 0.0417 %/$) & 3x Carbon (0.500 / 0.125 %/$)
+  stepPoll({ du5: 0, duw: 0, dc: 0, dtMs: 0, running: false });
+  for (let i = 0; i < 4; i += 1) {
+    stepPoll({ du5: 0.1, duw: 0.025, dc: 0.6, model: 'Gemini 4 Neon' });
+  }
+  for (let i = 0; i < 4; i += 1) {
+    stepPoll({ du5: 0.15, duw: 0.0375, dc: 0.3, model: 'Gemini 4 Carbon' });
+  }
+
+  // A. Dual-window post-refund replica bounce (5h -0.323 / wk -0.081 -> idle refund -> 21s later exact 4:1 bounce back)
+  // Simulate a prior synced lease on both windows that drops via stale replica while idle, then snaps back
+  stepPoll({ du5: 0.323, duw: 0.081, dc: 0.05, model: 'Gemini 4 Carbon', running: true });
+  // Wait 6m idle -> stale replica drops both windows by -0.323% / -0.081% -> idle refund confirmed
+  stepPoll({ du5: -0.323, duw: -0.081, dc: 0, dtMs: 6 * 60_000, running: false });
+  stepPoll({ du5: 0, duw: 0, dc: 0, dtMs: 20_000, running: false });
+  const k5 = `local::${ACCOUNT}::Gemini::5h`;
+  const kw = `local::${ACCOUNT}::Gemini::weekly`;
+  assert.ok(tracker._buckets.get(k5).lastRefundAtMs > 0, '5h recorded idle refund');
+  assert.ok(tracker._buckets.get(kw).lastRefundAtMs > 0, 'weekly recorded idle refund');
+  // 21s later, load balancer returns to the fresh replica (+0.323% / +0.081%, exact 4:1, dCost = 0)
+  const gAfterBounce = stepPoll({ du5: 0.323, duw: 0.081, dc: 0, dtMs: 21_000, running: false });
+  assert.equal(tracker._buckets.get(k5).hasExternalUsage, false, 'dual-window post-refund replica bounce must not activate external usage on 5h');
+  assert.equal(tracker._buckets.get(kw).hasExternalUsage, false, 'dual-window post-refund replica bounce must not activate external usage on weekly');
+  assert.equal(gAfterBounce.externalUsedPct, 0);
+
+  // B. Red-team counterexample: 5h-only refund followed by REAL family-group 4:1 jump where weekly breaks its high water!
+  stepPoll({ du5: 1.0, duw: 0.0125, dc: 0.1, model: 'Gemini 4 Carbon', running: true }); // 5h-only lease
+  stepPoll({ du5: -1.0, duw: 0, dc: 0, dtMs: 6 * 60_000, running: false }); // 5h-only idle drop
+  stepPoll({ du5: 0, duw: 0, dc: 0, dtMs: 20_000, running: false }); // 5h-only refund confirmed (weekly did NOT refund here)
+  const gRealFamily = stepPoll({ du5: 0.4, duw: 0.1, dc: 0, dtMs: 30_000, running: false });
+  assert.equal(tracker._buckets.get(k5).hasExternalUsage, true, 'real family-group 4:1 jump breaking weekly high-water must still trigger external usage');
+  assert.ok(gRealFamily.externalUsedPct >= 0.4, `real family jump recorded (got ${gRealFamily.externalUsedPct})`);
+  const extBeforeConcurrent = tracker._buckets.get(k5).externalUsedPct;
+
+  // C. Concurrent Carbon 3x + 2 subagents (sess10m=3) under externalActiveRecently:
+  //    Server issues +1.0% tentative lease -> 2 normal Carbon steps in 33s must NOT evict -> 49s half-price absorption promotes cleanly!
+  const gTent = stepPoll({ du5: 1.0, duw: 0.025, dc: 0.2, model: 'Gemini 4 Carbon', dtMs: 20_000, sess10m: 3, running: true });
+  assert.equal(gTent.reservedPct, 0, 'tentative lease remains hidden in UI during shared-active window');
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 1);
+  assert.equal(tracker._buckets.get(k5).activeLeases[0].tentative, true);
+
+  // Tick +16s & +33s: main session settles 2 normal 1:1 Carbon steps (0.115% + 0.129% = 0.244%)
+  stepPoll({ du5: 0.115, duw: 0.0288, dc: 0.23, model: 'Gemini 4 Carbon', dtMs: 16_000, sess10m: 3, running: true });
+  stepPoll({ du5: 0.129, duw: 0.0323, dc: 0.258, model: 'Gemini 4 Carbon', dtMs: 17_000, sess10m: 3, running: true });
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 1, 'concurrent tentative lease survives 33s / 2 Carbon normal steps');
+  assert.equal(
+    tracker._buckets.get(k5).externalUsedPct,
+    extBeforeConcurrent,
+    'externalUsedPct untouched while concurrent tentative lease is still under observation'
+  );
+
+  // Tick +49s: subagent begins half-price absorption (dc=$0.50 -> exp 0.250%, dU=0.137% => shortfall 0.113%) -> promotes lease!
+  const gPromoted = stepPoll({ du5: 0.137, duw: 0.0625, dc: 0.5, model: 'Gemini 4 Carbon', dtMs: 16_000, sess10m: 3, running: true });
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 1);
+  assert.equal(tracker._buckets.get(k5).activeLeases[0].tentative, false, 'absorbed tentative lease promotes cleanly');
+  assert.equal(tracker._buckets.get(k5).activeLeases[0].confirmed, true);
+  assert.ok(gPromoted.reservedPct > 0.6, `promoted lease now visible as reservedPct (got ${gPromoted.reservedPct})`);
+
+  // D. Red-team counterexample: unbacked ghost tentative lease from another device under sess10m=3
+  //    is still evicted once age >= 90s, steps >= 4, and unabsorbed >= 45% of lease!
+  // Consume the remaining promoted lease exactly (keep real family externalUsedPct intact)
+  const remPromotedPct = tracker._buckets.get(k5).activeLeases[0].remainingPct;
+  const consumeCostUsd = +(remPromotedPct / 0.5).toFixed(4);
+  stepPoll({ du5: 0.0, duw: +(consumeCostUsd * 0.125).toFixed(4), dc: consumeCostUsd, model: 'Gemini 4 Carbon', dtMs: 30_000, sess10m: 3, running: true });
+  stepPoll({ du5: 0.0, duw: 0.0, dc: 0, dtMs: QR_CONSUME_LAG_GRACE_MS + 1_000, sess10m: 3, running: true });
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 0, 'promoted lease fully consumed cleanly');
+  const extBeforeGhost = tracker._buckets.get(k5).externalUsedPct;
+  assert.ok(extBeforeGhost >= 0.35, 'real family external usage still active before ghost tentative check');
+  // Advance past the 4m reversible-lag recovery window so the next +1.0% jump creates a clean new tentative lease
+  stepPoll({ du5: 1.0, duw: 0.0125, dc: 0.1, model: 'Gemini 4 Carbon', dtMs: QR_ABSORBED_LAG_RECOVER_TTL_MS + 10_000, sess10m: 3, running: true });
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 1);
+  assert.equal(tracker._buckets.get(k5).activeLeases[0].tentative, true);
+  // 4 unabsorbed 1:1 Carbon steps spaced 25s apart (total 100s >= 90s, 4 steps >= 4, 0.60% >= 0.45 * 0.95)
+  for (let i = 0; i < 4; i += 1) {
+    stepPoll({ du5: 0.15, duw: 0.0375, dc: 0.3, model: 'Gemini 4 Carbon', dtMs: 25_000, sess10m: 3, running: true });
+  }
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 0, 'unbacked concurrent ghost tentative lease evicted after >=90s and 4 unabsorbed steps');
+  assert.ok(
+    tracker._buckets.get(k5).externalUsedPct > extBeforeGhost + 0.5,
+    `evicted ghost tentative lease reconciles into externalUsedPct (before=${extBeforeGhost}, after=${tracker._buckets.get(k5).externalUsedPct})`
+  );
+
+  // E. Solo tentative lease (sess10m=1) must not evict at 33s / 2 steps, but evicts cleanly once age >= 45s & share >= 30%
+  stepPoll({ du5: 1.0, duw: 0.0125, dc: 0.1, model: 'Gemini 4 Carbon', dtMs: 20_000, sess10m: 1, running: true });
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 1);
+  assert.equal(tracker._buckets.get(k5).activeLeases[0].tentative, true);
+  stepPoll({ du5: 0.15, duw: 0.0375, dc: 0.3, model: 'Gemini 4 Carbon', dtMs: 16_000, sess10m: 1, running: true });
+  stepPoll({ du5: 0.15, duw: 0.0375, dc: 0.3, model: 'Gemini 4 Carbon', dtMs: 17_000, sess10m: 1, running: true });
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 1, 'solo tentative lease survives 33s age gate');
+  stepPoll({ du5: 0.15, duw: 0.0375, dc: 0.3, model: 'Gemini 4 Carbon', dtMs: 15_000, sess10m: 1, running: true });
+  assert.equal(tracker._buckets.get(k5).activeLeases.length, 0, 'solo ghost tentative lease evicts cleanly past 45s and >=30% lease share');
 });

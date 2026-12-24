@@ -9,6 +9,7 @@ import {
   requestSessionCleanupPreview,
   requestLocalSessionsDelete,
   requestLocalLedgerRedaction,
+  requestLocalSessionsSearch,
 } from '../api/sessionApi.js';
 import { requestQuotaReservationLog } from '../api/maintenanceApi.js';
 import { captureEndpointContext, fetchTelemetry } from './telemetryActions.js';
@@ -33,11 +34,13 @@ export async function fetchLocalSessionsList(optionsOrContext = undefined) {
     typeof optionsOrContext.onPage !== 'function' &&
     optionsOrContext.context === undefined &&
     optionsOrContext.includePreview === undefined &&
+    optionsOrContext.force === undefined &&
     optionsOrContext.isCurrent === undefined;
   const opts = isDirectContext ? { context: optionsOrContext } : (optionsOrContext || {});
   const context = opts.context || captureEndpointContext();
   const onPage = typeof opts.onPage === 'function' ? opts.onPage : null;
   const includePreview = opts.includePreview !== false;
+  const force = opts.force === true;
   const isCurrent = () =>
     (typeof opts.isCurrent === 'function' ? Boolean(opts.isCurrent()) : true) &&
     (!context || context.isValid());
@@ -49,7 +52,17 @@ export async function fetchLocalSessionsList(optionsOrContext = undefined) {
   let index = 0;
   let complete = false;
   const read = (extra) =>
-    requestLocalSessionsPage({ stream: true, scanId, index, includePreview, ...extra }, context);
+    requestLocalSessionsPage(
+      {
+        stream: true,
+        scanId,
+        index,
+        includePreview,
+        ...(force && !scanId ? { force: true } : {}),
+        ...extra,
+      },
+      context
+    );
 
   try {
     while (isCurrent()) {
@@ -114,4 +127,8 @@ export async function redactLocalLedgerPrivacy(context = captureEndpointContext(
     void fetchTelemetry({ force: true });
   }
   return res;
+}
+
+export function searchLocalSessionsAction(params = {}, context = captureEndpointContext()) {
+  return requestLocalSessionsSearch(params || {}, context);
 }

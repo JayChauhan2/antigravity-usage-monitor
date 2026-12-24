@@ -37,12 +37,14 @@ import {
 import {
   activeTasksMemo,
   liveActivityMemo,
+  matchesSqliteReconciledInputSig,
   readCachedActiveBackgroundTasks,
   remoteIncrementalCursorMap,
   sqliteIncrementalCursorMap,
+  sqliteReconciledInputSigMap,
 } from './incremental-activity.mjs';
 import {
-  brainDirListingMemo,
+  clearLocalDirListingMemos,
   clearScannerLiveCascadeIds,
   computeFallbackDiskInfo,
   discoverLocalConversationFiles,
@@ -67,7 +69,7 @@ import {
   finalizeScannerConversations,
 } from './conversation-family.mjs';
 import { existsSync } from 'node:fs';
-import { getEndpointCacheStore, getRegisteredRemoteEndpoint } from '../upstream/endpoints.mjs';
+import { getEndpointCacheStore, getRegisteredRemoteEndpoint, isTrueRemoteEndpoint } from '../upstream/endpoints.mjs';
 import { hasBuiltinNodeSqlite } from '../storage/sqlite/client.mjs';
 import {
   hasDroppedContextGroups,
@@ -80,8 +82,9 @@ import {
   sanitizeStandaloneForkCacheEntry,
 } from './trajectory-steps.mjs';
 import { localSummaryMemo, readLocalSummarySnapshot } from '../storage/sqlite/native-summary.mjs';
+import { isParkedOnSwarmWait } from '../metrics/activity.mjs';
 import { parseIsoMs } from '../metrics/measurement.mjs';
-import { transcriptBackfillMemo, transcriptTailMemo } from './transcript-recovery.mjs';
+import { readTranscriptTailSteps, transcriptBackfillMemo, transcriptTailMemo } from './transcript-recovery.mjs';
 
 const LEGACY_MIGRATION_BATCH_SIZE = 8;
 /**
@@ -105,7 +108,7 @@ const LS_SCAN_FOREGROUND_BUDGET = 16;
  * @returns {Set<string> | null}
  */
 export function collectAuthoritativeLiveCascadeIds(endpoint = null) {
-  if (endpoint && endpoint.isRemote) {
+  if (isTrueRemoteEndpoint(endpoint)) {
     return endpoint.lastKnownLiveCascadeIds instanceof Set
       ? new Set(endpoint.lastKnownLiveCascadeIds)
       : null;
@@ -118,7 +121,7 @@ export function collectAuthoritativeLiveCascadeIds(endpoint = null) {
   localSummaryMemo.sig = '';
   localSummaryMemo.byRootsKey.clear();
   localSummaryMemo.byDbPath.clear();
-  brainDirListingMemo.clear();
+  clearLocalDirListingMemos();
   knownExistingTranscriptPaths.clear();
   const diskConvMap = discoverLocalConversationFiles();
   const localSnap = readLocalSummarySnapshot();
@@ -185,10 +188,11 @@ export function clearScannerRuntimeMemos(endpointId = null, { totalHint = 0, arm
   transcriptBackfillMemo.clear();
   stepTitleProbeMemo.clear();
   sqliteIncrementalCursorMap.clear();
+  sqliteReconciledInputSigMap.clear();
   remoteIncrementalCursorMap.clear();
   activeTasksMemo.clear();
   swarmManifestMemo.clear();
-  brainDirListingMemo.clear();
+  clearLocalDirListingMemos();
   knownExistingTranscriptPaths.clear();
   localConversationFileSnapshot.clear();
   clearScannerLiveCascadeIds();
@@ -217,13 +221,14 @@ export async function enumerateAndSyncConversations({
   localSummaryIndex = null,
   sideQuestionParents = {},
   currentAccountName = '',
+  activeBillingChannel = '',
   requestedConvId = '',
   forceRefresh = false,
   progressiveLocalSync = false,
   expectedGeneration = null,
   endpoint = null,
 }) {
-  const isRemote = Boolean(endpoint && endpoint.isRemote);
+  const isRemote = isTrueRemoteEndpoint(endpoint);
   const scanGeneration =
     !isRemote && Number.isInteger(expectedGeneration)
       ? expectedGeneration
@@ -297,7 +302,7 @@ export async function enumerateAndSyncConversations({
     // 先处理已就绪的文件监听事件，再使用历史会话的文件元数据。
     if (!forceRefresh && hasActiveWatchers) await lsScanYieldMacrotask();
   }
-  const { diskConvMap, canonicalIdByLower, summariesByLower, mergedSideQuestionParents, localSummaryByLower, sqliteAvailable, observedLiveIds, hasConfirmedLocalAuthority, hiddenArchivedIds, hasAuthoritativeSourceSnapshot } = prepareScannerSourceSnapshot({
+  const { diskConvMap, canonicalIdByLower, summariesByLower, mergedSideQuestionParents, localSummaryByLower, sqliteAvailable, observedLiveIds, hasConfirmedLocalAuthority, hiddenArchivedIds, hasAuthoritativeSourceSnapshot, probedRequestedCidLower } = prepareScannerSourceSnapshot({
     diskScan,
     isRemote,
     forceRefresh,
@@ -311,6 +316,7 @@ export async function enumerateAndSyncConversations({
     cacheWriteState,
     summariesAvailable,
     endpoint,
+    requestedConvId,
   });
 
     const normalizedPollAccount = normalizeScannerOwnerAccount(currentAccountName);
@@ -433,7 +439,9 @@ export async function enumerateAndSyncConversations({
       nowSweepMs - latestLocalTouchMs <= STALE_LOCAL_RUNNING_MAX_AGE_MS
         ? 'CASCADE_RUN_STATUS_RUNNING'
         : 'IDLE';
-    const baseConvStatus = item ? (isKilled ? 'IDLE' : item?.status || '') : localStatus;
+    const localRunning = !isRemote && summariesFromLocalDb && localSum &&
+      item?.status === 'CASCADE_RUN_STATUS_RUNNING';
+    const baseConvStatus = !item || localRunning ? localStatus : isKilled ? 'IDLE' : item.status || '';
     let activeBackgroundTasks = [];
     let isBackgroundTaskOnly = false;
     if (
@@ -612,6 +620,7 @@ export async function enumerateAndSyncConversations({
         ...(workspaceUri ? { workspaceUri } : {}),
         inSummaries: false,
         needsInitialLoad: true,
+        ...(cidLower === probedRequestedCidLower ? { probedRequestedOnly: true } : {}),
         isSubagent,
         isSideQuestion,
         parentConversationId,
@@ -692,6 +701,7 @@ export async function enumerateAndSyncConversations({
     getPollSwarmManifest,
     activeLiveActivityMemo,
     currentAccountName,
+    activeBillingChannel,
     setEntry,
     cacheWriteState,
     diskConvMap,
@@ -817,8 +827,37 @@ export async function enumerateAndSyncConversations({
       cacheWriteState.cacheDirty = true;
       sigMatches = true;
     }
+    if (
+      !sigMatches &&
+      !isRemote &&
+      !conv.inSummaries &&
+      conv.dbPath &&
+      sqliteAvailable &&
+      matchesSqliteReconciledInputSig(lowerCid, conv.dbPath, sig, cached.signature)
+    ) {
+      sigMatches = true;
+    }
+    const isConfirmedParkedSwarmWait = () => {
+      if (isRemote || forceRefresh || !isRunning || !sigMatches) return false;
+      if (!conv.dbPath || !sqliteAvailable) return false;
+      if (cached.wasRunning || !cached.parkedOnSwarmWait) return false;
+      if (Array.isArray(conv.activeBackgroundTasks) && conv.activeBackgroundTasks.length > 0) {
+        return false;
+      }
+      const tailSteps = readTranscriptTailSteps(conv.cascadeId);
+      if (tailSteps.length > 0 && !isParkedOnSwarmWait(tailSteps)) {
+        return false;
+      }
+      conv.status = 'IDLE';
+      conv.liveActivity = null;
+      activeLiveActivityMemo.delete(lowerCid);
+      return true;
+    };
     if (!conv.inSummaries) {
       if (conv.dbPath && sqliteAvailable) {
+        if (isConfirmedParkedSwarmWait()) {
+          return false;
+        }
         if (
           Boolean(isRunning) !== Boolean(cached.wasRunning) ||
           !sigMatches ||
@@ -862,6 +901,9 @@ export async function enumerateAndSyncConversations({
           conv.appSource !== 'cli' ||
           (forceRefresh && lowerCid === reqLower));
       if (!isRemote && conv.dbPath && sqliteAvailable) {
+        if (!shouldRetryOfflineUpgrade && !missingSubagentRefs && isConfirmedParkedSwarmWait()) {
+          return false;
+        }
         if (
           shouldRetryOfflineUpgrade ||
           missingSubagentRefs ||
@@ -1080,7 +1122,15 @@ export async function enumerateAndSyncConversations({
       return false;
     }
     const sig = buildConvSig(conv);
-    if (curCached.signature !== sig) return false;
+    const curLower = conv.cascadeId.toLowerCase();
+    const sigOk =
+      curCached.signature === sig ||
+      (!isRemote &&
+        !conv.inSummaries &&
+        conv.dbPath &&
+        sqliteAvailable &&
+        matchesSqliteReconciledInputSig(curLower, conv.dbPath, sig, curCached.signature));
+    if (!sigOk) return false;
     if (
       conv.dbPath &&
       sqliteAvailable &&

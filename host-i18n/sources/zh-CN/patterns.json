@@ -289,12 +289,6 @@
       "hint": "Allow"
     },
     {
-      "source": "^Allow (.+?) to (.+?)\\?$",
-      "flags": "",
-      "replace": "允许 $1 $2？",
-      "hint": "Allow"
-    },
-    {
       "source": "^Allow (.+?)\\?$",
       "flags": "",
       "replace": "是否允许 $1？",
@@ -685,12 +679,6 @@
       "hint": "Couldn't switch to"
     },
     {
-      "source": "^Couldn't (.+?) conversation$",
-      "flags": "",
-      "replace": "无法$1对话",
-      "hint": "conversation"
-    },
-    {
       "source": "^Couldn't (.+?) (.+?) from (.+?)\\.$",
       "flags": "",
       "replace": "无法从 $3 $1 $2。",
@@ -979,12 +967,6 @@
       "hint": "Error while running:"
     },
     {
-      "source": "^Error while (.+?)$",
-      "flags": "",
-      "replace": "$1 时出错",
-      "hint": "Error while"
-    },
-    {
       "source": "^Error: (.+?)$",
       "flags": "",
       "replace": "错误：$1",
@@ -1229,12 +1211,6 @@
       "flags": "",
       "replace": "写入 $1 失败",
       "hint": "Failed to write"
-    },
-    {
-      "source": "^Failed to (.+?) conversation$",
-      "flags": "",
-      "replace": "$1对话失败",
-      "hint": "conversation"
     },
     {
       "source": "^File exceeds 262144 bytes \\((\\d+(?:\\.\\d+)?) bytes\\)$",
@@ -3605,12 +3581,6 @@
       "flags": "",
       "replace": "$1 秒",
       "hint": "seconds"
-    },
-    {
-      "source": "^(.+?) settings$",
-      "flags": "",
-      "replace": "$1 设置",
-      "hint": "settings"
     },
     {
       "source": "^(.+?) tab$",
@@ -6203,6 +6173,504 @@
       "flags": "",
       "replace": "· 已由 $1 验证",
       "hint": "· verified by"
+    },
+    {
+      "source": "^Accept invitation to (.+?)$",
+      "flags": "",
+      "replace": "接受 $1 的邀请",
+      "hint": "Accept invitation to"
+    },
+    {
+      "source": "^Add label for (.+?)$",
+      "flags": "",
+      "replace": "为 $1 添加标签",
+      "hint": "Add label for"
+    },
+    {
+      "source": "^Added (.+?)$",
+      "flags": "",
+      "replace": "已添加 $1",
+      "hint": "Added"
+    },
+    {
+      "source": "^Added (.+?) to sidebar$",
+      "flags": "",
+      "replace": "已将 $1 添加到侧边栏",
+      "hint": "to sidebar"
+    },
+    {
+      "source": "^Adding\\.\\.\\. (.+?)$",
+      "flags": "",
+      "replace": "正在添加... $1",
+      "hint": "Adding..."
+    },
+    {
+      "source": "^Allow (.+?)\\.$",
+      "flags": "",
+      "replace": "允许 $1。",
+      "hint": "Allow"
+    },
+    {
+      "source": "^Always allow (.+?)$",
+      "flags": "",
+      "replace": "始终允许 $1",
+      "hint": "Always allow"
+    },
+    {
+      "source": "^Back to modes, choose model for (.+?)$",
+      "flags": "",
+      "replace": "返回模式选择，为 $1 选择模型",
+      "hint": "Back to modes, choose model for"
+    },
+    {
+      "source": "^Branch, current: (.+?)$",
+      "flags": "",
+      "replace": "分支，当前：$1",
+      "hint": "Branch, current:"
+    },
+    {
+      "source": "^Branch, current: (.+?), (.+?)$",
+      "flags": "",
+      "replace": "分支，当前：$1，$2",
+      "hint": "Branch, current:"
+    },
+    {
+      "source": "^Change (.+?) model, currently (.+?)$",
+      "flags": "",
+      "replace": "更改 $1 模型，当前为 $2",
+      "hint": "model, currently"
+    },
+    {
+      "source": "^Choose model for (.+?)$",
+      "flags": "",
+      "replace": "为 $1 选择模型",
+      "hint": "Choose model for"
+    },
+    {
+      "source": "^Confirm action in (.+?)$",
+      "flags": "",
+      "replace": "在 $1 中确认操作",
+      "hint": "Confirm action in"
+    },
+    {
+      "source": "^Could not load the app view: (.+?)$",
+      "flags": "",
+      "replace": "无法加载应用视图：$1",
+      "hint": "Could not load the app view:"
+    },
+    {
+      "source": "^Could not load (.+?): (.+?)$",
+      "flags": "",
+      "replace": "无法加载 $1：$2",
+      "hint": "Could not load"
+    },
+    {
+      "source": "^Couldn't fetch the (.+?) link's title\\.$",
+      "flags": "",
+      "replace": "无法获取该 $1 链接的标题。",
+      "hint": "Couldn't fetch the"
+    },
+    {
+      "source": "^Couldn't load (.+?) link title$",
+      "flags": "",
+      "replace": "无法加载 $1 链接标题",
+      "hint": "Couldn't load"
+    },
+    {
+      "source": "^Couldn't switch accounts: (.+?)$",
+      "flags": "",
+      "replace": "无法切换账号：$1",
+      "hint": "Couldn't switch accounts:"
+    },
+    {
+      "source": "^Decline invitation to (.+?)$",
+      "flags": "",
+      "replace": "拒绝 $1 的邀请",
+      "hint": "Decline invitation to"
+    },
+    {
+      "source": "^Declined invite to (.+?)$",
+      "flags": "",
+      "replace": "已拒绝 $1 的邀请",
+      "hint": "Declined invite to"
+    },
+    {
+      "source": "^Domains: (.+?)$",
+      "flags": "",
+      "replace": "域名：$1",
+      "hint": "Domains:"
+    },
+    {
+      "source": "^Download (.+?)$",
+      "flags": "",
+      "replace": "下载 $1",
+      "hint": "Download"
+    },
+    {
+      "source": "^Enter credentials directly in (.+?), then reply in chat\\.$",
+      "flags": "",
+      "replace": "请直接在 $1 中输入凭据，然后在对话中回复。",
+      "hint": "Enter credentials directly in"
+    },
+    {
+      "source": "^Error ID: (.+?)$",
+      "flags": "",
+      "replace": "错误 ID：$1",
+      "hint": "Error ID:"
+    },
+    {
+      "source": "^Failed to delete project: (.+?)$",
+      "flags": "",
+      "replace": "删除项目失败：$1",
+      "hint": "Failed to delete project:"
+    },
+    {
+      "source": "^Failed to delete workspace: (.+?)$",
+      "flags": "",
+      "replace": "删除工作区失败：$1",
+      "hint": "Failed to delete workspace:"
+    },
+    {
+      "source": "^Failed to (.+?) invitation\\.$",
+      "flags": "",
+      "replace": "无法 $1 邀请。",
+      "hint": "invitation."
+    },
+    {
+      "source": "^Handler #(.+?)$",
+      "flags": "",
+      "replace": "处理程序 #$1",
+      "hint": "Handler #"
+    },
+    {
+      "source": "^Hidden (.+?) from sidebar$",
+      "flags": "",
+      "replace": "已从侧边栏隐藏 $1",
+      "hint": "from sidebar"
+    },
+    {
+      "source": "^Hide (.+?) from sidebar$",
+      "flags": "",
+      "replace": "从侧边栏隐藏 $1",
+      "hint": "from sidebar"
+    },
+    {
+      "source": "^Invalid HTTP status (.+?)$",
+      "flags": "",
+      "replace": "无效的 HTTP 状态码 $1",
+      "hint": "Invalid HTTP status"
+    },
+    {
+      "source": "^Invalid embed: (.+?)$",
+      "flags": "",
+      "replace": "无效的嵌入内容：$1",
+      "hint": "Invalid embed:"
+    },
+    {
+      "source": "^Invalid embed: (.+?) \\((.+?)\\)$",
+      "flags": "",
+      "replace": "无效的嵌入内容：$1（$2）",
+      "hint": "Invalid embed:"
+    },
+    {
+      "source": "^Joined (.+?)$",
+      "flags": "",
+      "replace": "已加入 $1",
+      "hint": "Joined"
+    },
+    {
+      "source": "^Live chat, (.+?)$",
+      "flags": "",
+      "replace": "实时对话，$1",
+      "hint": "Live chat,"
+    },
+    {
+      "source": "^Loading (.+?)$",
+      "flags": "",
+      "replace": "正在加载 $1",
+      "hint": "Loading"
+    },
+    {
+      "source": "^MCP App: (.+?)$",
+      "flags": "",
+      "replace": "MCP 应用：$1",
+      "hint": "MCP App:"
+    },
+    {
+      "source": "^Message queued\\. (.+?) messages in queue\\. (.+?) Actions available: Send Now, Edit, Delete\\.$",
+      "flags": "",
+      "replace": "消息已排队。队列中共有 $1 条消息。$2 可用操作：立即发送、编辑、删除。",
+      "hint": "Actions available: Send Now, Edi"
+    },
+    {
+      "source": "^Move (.+?) earlier$",
+      "flags": "",
+      "replace": "将 $1 前移",
+      "hint": "earlier"
+    },
+    {
+      "source": "^Move (.+?) later$",
+      "flags": "",
+      "replace": "将 $1 后移",
+      "hint": "later"
+    },
+    {
+      "source": "^No messages in last (.+?) steps, load older, showing (.+?) of (.+?)$",
+      "flags": "",
+      "replace": "最近 $1 个步骤中没有消息，加载更早的消息，当前显示 $2 / $3",
+      "hint": "steps, load older, showing"
+    },
+    {
+      "source": "^Open Live transcript, (.+?)$",
+      "flags": "",
+      "replace": "打开实时转写，$1",
+      "hint": "Open Live transcript,"
+    },
+    {
+      "source": "^Open Live transcript, (.+?)\\. Summarizing call$",
+      "flags": "",
+      "replace": "打开实时转写，$1。正在总结通话",
+      "hint": "Open Live transcript,"
+    },
+    {
+      "source": "^Open Live transcript, (.+?)\\. (.+?)$",
+      "flags": "",
+      "replace": "打开实时转写，$1。$2",
+      "hint": "Open Live transcript,"
+    },
+    {
+      "source": "^Open Voice transcript, (.+?)$",
+      "flags": "",
+      "replace": "打开语音转写，$1",
+      "hint": "Open Voice transcript,"
+    },
+    {
+      "source": "^Open Voice transcript, (.+?)\\. Summarizing call$",
+      "flags": "",
+      "replace": "打开语音转写，$1。正在总结通话",
+      "hint": "Open Voice transcript,"
+    },
+    {
+      "source": "^Open Voice transcript, (.+?)\\. (.+?)$",
+      "flags": "",
+      "replace": "打开语音转写，$1。$2",
+      "hint": "Open Voice transcript,"
+    },
+    {
+      "source": "^Question (.+?) of (.+?)$",
+      "flags": "",
+      "replace": "第 $1 / $2 个问题",
+      "hint": "Question"
+    },
+    {
+      "source": "^Relaunch the app for (.+?)$",
+      "flags": "",
+      "replace": "重新启动应用以启用 $1",
+      "hint": "Relaunch the app for"
+    },
+    {
+      "source": "^Rename (.+?)$",
+      "flags": "",
+      "replace": "重命名 $1",
+      "hint": "Rename"
+    },
+    {
+      "source": "^Select (.+?)$",
+      "flags": "",
+      "replace": "选择 $1",
+      "hint": "Select"
+    },
+    {
+      "source": "^Show (.+?) More$",
+      "flags": "",
+      "replace": "展开其余 $1 项",
+      "hint": "Show"
+    },
+    {
+      "source": "^Show (.+?) in sidebar$",
+      "flags": "",
+      "replace": "在侧边栏中显示 $1",
+      "hint": "in sidebar"
+    },
+    {
+      "source": "^Showing latest (\\d+(?:\\.\\d+)?) computer steps$",
+      "flags": "",
+      "replace": "正在显示最近 $1 个电脑操作步骤",
+      "hint": "Showing latest"
+    },
+    {
+      "source": "^Snoozed \"(.+?)\"$",
+      "flags": "",
+      "replace": "已暂停提醒“$1”",
+      "hint": "Snoozed \""
+    },
+    {
+      "source": "^Task \"(.+?)\" not found\\.$",
+      "flags": "",
+      "replace": "未找到任务“$1”。",
+      "hint": "\" not found."
+    },
+    {
+      "source": "^Thinking for (.+?)s$",
+      "flags": "",
+      "replace": "思考中 $1 秒",
+      "hint": "Thinking for"
+    },
+    {
+      "source": "^Timed out fetching the (.+?) link's title\\.$",
+      "flags": "",
+      "replace": "获取该 $1 链接的标题超时。",
+      "hint": "Timed out fetching the"
+    },
+    {
+      "source": "^Turn (.+?)$",
+      "flags": "",
+      "replace": "第 $1 轮",
+      "hint": "Turn"
+    },
+    {
+      "source": "^Unable to load PDF: (.+?)$",
+      "flags": "",
+      "replace": "无法加载 PDF：$1",
+      "hint": "Unable to load PDF:"
+    },
+    {
+      "source": "^Used for: (.+?)$",
+      "flags": "",
+      "replace": "用途：$1",
+      "hint": "Used for:"
+    },
+    {
+      "source": "^Voice Speed, (.+?)x$",
+      "flags": "",
+      "replace": "语速，$1x",
+      "hint": "Voice Speed,"
+    },
+    {
+      "source": "^Voice mode, (.+?)$",
+      "flags": "",
+      "replace": "语音模式，$1",
+      "hint": "Voice mode,"
+    },
+    {
+      "source": "^Voice speed, (.+?)x$",
+      "flags": "",
+      "replace": "语速，$1x",
+      "hint": "Voice speed,"
+    },
+    {
+      "source": "^You don't have access to this (.+?) link, so its title couldn't be added\\.$",
+      "flags": "",
+      "replace": "您无权访问此 $1 链接，因此无法添加其标题。",
+      "hint": "link, so its title couldn't be a"
+    },
+    {
+      "source": "^Your plan: (.+?) \\(ADC\\)$",
+      "flags": "",
+      "replace": "您的方案：$1 (ADC)",
+      "hint": "Your plan:"
+    },
+    {
+      "source": "^pid (.+?)$",
+      "flags": "",
+      "replace": "PID $1",
+      "hint": "pid"
+    },
+    {
+      "source": "^(.+?) Pick a model to change it\\.$",
+      "flags": "",
+      "replace": "$1 选择一个模型以更改。",
+      "hint": "Pick a model to change it."
+    },
+    {
+      "source": "^(.+?) actions$",
+      "flags": "",
+      "replace": "$1 项操作",
+      "hint": "actions"
+    },
+    {
+      "source": "^(.+?) computer steps$",
+      "flags": "",
+      "replace": "$1 个电脑操作步骤",
+      "hint": "computer steps"
+    },
+    {
+      "source": "^(.+?) invites$",
+      "flags": "",
+      "replace": "$1 个邀请",
+      "hint": "invites"
+    },
+    {
+      "source": "^(.+?) needs a few details from you before it can run\\.$",
+      "flags": "",
+      "replace": "$1 在运行前需要您提供一些详细信息。",
+      "hint": "needs a few details from you bef"
+    },
+    {
+      "source": "^(.+?) project invitations$",
+      "flags": "",
+      "replace": "$1 个项目邀请",
+      "hint": "project invitations"
+    },
+    {
+      "source": "^(.+?) turns?$",
+      "flags": "",
+      "replace": "$1 轮",
+      "hint": "turn"
+    },
+    {
+      "source": "^(.+?), review project invitations$",
+      "flags": "",
+      "replace": "$1，查看项目邀请",
+      "hint": ", review project invitations"
+    },
+    {
+      "source": "^(.+?), voice (.+?) of (.+?)$",
+      "flags": "",
+      "replace": "$1，第 $2 / $3 个音色",
+      "hint": ", voice"
+    },
+    {
+      "source": "^(.+?)\\. Hide plan$",
+      "flags": "",
+      "replace": "$1。隐藏计划",
+      "hint": ". Hide plan"
+    },
+    {
+      "source": "^(.+?)\\. Show plan$",
+      "flags": "",
+      "replace": "$1。显示计划",
+      "hint": ". Show plan"
+    },
+    {
+      "source": "^(.+?)px horizontally$",
+      "flags": "",
+      "replace": "水平 $1px",
+      "hint": "px horizontally"
+    },
+    {
+      "source": "^(.+?)px horizontally,(.+?)px vertically$",
+      "flags": "",
+      "replace": "水平 $1px，垂直 $2px",
+      "hint": "px horizontally,"
+    },
+    {
+      "source": "^(.+?)px vertically$",
+      "flags": "",
+      "replace": "垂直 $1px",
+      "hint": "px vertically"
+    },
+    {
+      "source": "^(.+?)’s server IP address could not be found\\.$",
+      "flags": "",
+      "replace": "找不到 $1 的服务器 IP 地址。",
+      "hint": "’s server IP address could not b"
+    },
+    {
+      "source": "^⚠️ Failed to render LaTeX: (.+?)$",
+      "flags": "",
+      "replace": "⚠️ 渲染 LaTeX 失败：$1",
+      "hint": "⚠️ Failed to render LaTeX:"
     }
   ],
   "light": [
@@ -6659,7 +7127,7 @@
     {
       "source": "^Telemetry is turned off for your account\\. This means (.+?) does not collect any of your prompts, content, or model responses, but will still collect general usage patterns \\(e\\.g\\., feature adoption, active user counts\\)\\.$",
       "flags": "",
-      "replace": "你的账号已关闭 Telemetry。这意味着 $1 不会收集你的任何 Prompt、内容或模型回复，但仍会收集常规使用模式（例如功能使用情况、活跃用户数）。",
+      "replace": "你的账号已关闭 遥测。这意味着 $1 不会收集你的任何 Prompt、内容或模型回复，但仍会收集常规使用模式（例如功能使用情况、活跃用户数）。",
       "hint": "does not collect any of your pro"
     },
     {
@@ -7129,6 +7597,48 @@
       "flags": "",
       "replace": "Context 窗口已使用 $1%",
       "hint": "% of the context window used"
+    },
+    {
+      "source": "^Added (.+?) team agents to sidebar$",
+      "flags": "",
+      "replace": "已将 $1 个团队 Agent 添加到侧边栏",
+      "hint": "team agents to sidebar"
+    },
+    {
+      "source": "^Error: Artifacts from (.+?) conversations are not available here\\.$",
+      "flags": "",
+      "replace": "错误：此处无法使用来自 $1 对话的 Artifact。",
+      "hint": "conversations are not available"
+    },
+    {
+      "source": "^Hidden (.+?) team agents from sidebar$",
+      "flags": "",
+      "replace": "已从侧边栏隐藏 $1 个团队 Agent",
+      "hint": "team agents from sidebar"
+    },
+    {
+      "source": "^Workflow app access \\((.+?)\\)$",
+      "flags": "",
+      "replace": "Workflow 应用访问权限（$1）",
+      "hint": "Workflow app access ("
+    },
+    {
+      "source": "^Workflow confirmation \\((.+?)\\)$",
+      "flags": "",
+      "replace": "Workflow 确认（$1）",
+      "hint": "Workflow confirmation ("
+    },
+    {
+      "source": "^(.+?) new agents available$",
+      "flags": "",
+      "replace": "有 $1 个新 Agent 可用",
+      "hint": "new agents available"
+    },
+    {
+      "source": "^(.+?) new team agents available$",
+      "flags": "",
+      "replace": "有 $1 个新团队 Agent 可用",
+      "hint": "new team agents available"
     }
   ],
   "deep": [
@@ -8055,6 +8565,48 @@
       "flags": "",
       "replace": "上下文窗口已使用 $1%",
       "hint": "% of the context window used"
+    },
+    {
+      "source": "^Added (.+?) team agents to sidebar$",
+      "flags": "",
+      "replace": "已将 $1 个团队智能体添加到侧边栏",
+      "hint": "team agents to sidebar"
+    },
+    {
+      "source": "^Error: Artifacts from (.+?) conversations are not available here\\.$",
+      "flags": "",
+      "replace": "错误：此处无法使用来自 $1 对话的产物。",
+      "hint": "conversations are not available"
+    },
+    {
+      "source": "^Hidden (.+?) team agents from sidebar$",
+      "flags": "",
+      "replace": "已从侧边栏隐藏 $1 个团队智能体",
+      "hint": "team agents from sidebar"
+    },
+    {
+      "source": "^Workflow app access \\((.+?)\\)$",
+      "flags": "",
+      "replace": "工作流应用访问权限（$1）",
+      "hint": "Workflow app access ("
+    },
+    {
+      "source": "^Workflow confirmation \\((.+?)\\)$",
+      "flags": "",
+      "replace": "工作流确认（$1）",
+      "hint": "Workflow confirmation ("
+    },
+    {
+      "source": "^(.+?) new agents available$",
+      "flags": "",
+      "replace": "有 $1 个新智能体可用",
+      "hint": "new agents available"
+    },
+    {
+      "source": "^(.+?) new team agents available$",
+      "flags": "",
+      "replace": "有 $1 个新团队智能体可用",
+      "hint": "new team agents available"
     }
   ]
 }

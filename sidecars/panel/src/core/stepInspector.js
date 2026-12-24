@@ -4,9 +4,20 @@
  */
 
 import { classifyTtftTier, evaluateMetricStage } from '../../shared/telemetry-display-rules.mjs';
-import { formatAnomalyKindLabel, formatTimingDetailSec, speedReasonText } from '../domain/stepDiagnostics.js';
+import {
+  formatAnomalyKindLabel,
+  formatCacheDiagnosisReasonDetail,
+  formatCacheMissKindLabel,
+  formatCachePenaltyCost,
+  formatTimingDetailSec,
+  hasStepCacheDiagnosis,
+  speedReasonText,
+} from '../domain/stepDiagnostics.js';
 import { formatCompactDateTime, formatMetric, formatPctNumber, formatSpeedMetric, formatTokensPrecise, formatUsd } from './formatters.js';
 import { resolveModelDisplayInfo } from '../domain/modelPresentation.js';
+import { findStepInsertion } from '../domain/telemetrySelectors.js';
+import { buildModelDisplaySettingsSig } from '../../shared/settings-normalization.mjs';
+import { getEffectiveLocale } from '../i18n/index.js';
 
 export const STEP_LOW_CACHE_MIN_PROMPT_TOKENS = 2000;
 export const STEP_LOW_CACHE_MAX_PCT = 50;
@@ -55,17 +66,35 @@ export function isSlowTtftStep(st, settings = null) {
   return classifyTtftTier(st.ttftSec) === 'danger';
 }
 
+export function isCacheAnomalyStep(st) {
+  return hasStepCacheDiagnosis(st);
+}
+
 /**
  * 单遍 O(N) 统计当前步骤集中各诊断快捷筛选芯片的命中数量。
  *
  * @param {Array<object>} steps
  * @param {object|null} [displaySettings]
- * @returns {{ anomaly: number, compaction: number, low_cache: number, slow_ttft: number }}
+ * @returns {{ anomaly: number, compaction: number, cache_miss: number, slow_ttft: number }}
  */
+const chipCountsMemo = new WeakMap();
+let lastFilterMemo = null;
+
+function buildInspectorSettingsSig(settings) {
+  return JSON.stringify([getEffectiveLocale(), buildModelDisplaySettingsSig(settings), settings?.metricStageRules]);
+}
+
 export function computeStepQuickChipCounts(steps, displaySettings = null) {
+  const settingsSig = buildInspectorSettingsSig(displaySettings);
+  if (Array.isArray(steps)) {
+    const prev = chipCountsMemo.get(steps);
+    if (prev && prev.len === steps.length && prev.settingsSig === settingsSig) {
+      return prev.counts;
+    }
+  }
   let anomaly = 0;
   let compaction = 0;
-  let lowCache = 0;
+  let cacheMiss = 0;
   let slowTtft = 0;
   if (Array.isArray(steps)) {
     for (let i = 0; i < steps.length; i += 1) {
@@ -73,16 +102,20 @@ export function computeStepQuickChipCounts(steps, displaySettings = null) {
       if (!st) continue;
       if (st.anomaly && Number(st.anomaly.count) > 0) anomaly += 1;
       if (st.isCompactionStep) compaction += 1;
-      if (isLowCacheStep(st, displaySettings)) lowCache += 1;
+      if (isCacheAnomalyStep(st)) cacheMiss += 1;
       if (isSlowTtftStep(st, displaySettings)) slowTtft += 1;
     }
   }
-  return {
+  const counts = {
     anomaly,
     compaction,
-    low_cache: lowCache,
+    cache_miss: cacheMiss,
     slow_ttft: slowTtft,
   };
+  if (Array.isArray(steps)) {
+    chipCountsMemo.set(steps, { len: steps.length, settingsSig, counts });
+  }
+  return counts;
 }
 
 /**
@@ -109,12 +142,26 @@ export function filterStepsBySearchAndChip(
     return steps;
   }
 
-  const out = [];
-  for (let i = 0; i < steps.length; i += 1) {
+  const normalizedQuery = rawTerms.join(' ');
+  const settingsSig = buildInspectorSettingsSig(displaySettings);
+  const previous = lastFilterMemo &&
+    lastFilterMemo.len === lastFilterMemo.steps.length &&
+    lastFilterMemo.query === normalizedQuery &&
+    lastFilterMemo.chip === chip &&
+    lastFilterMemo.kind === kind &&
+    lastFilterMemo.settingsSig === settingsSig ? lastFilterMemo : null;
+  if (previous?.steps === steps) return previous.out;
+
+  const added = findStepInsertion(steps, previous?.steps);
+  const end = added ? added.offset + added.count : steps.length;
+  let out = [];
+  for (let i = added?.offset || 0; i < end; i += 1) {
     const st = steps[i];
     if (!st) continue;
 
-    if (chip === 'anomaly' || kind) {
+    if (kind === 'cache_miss' || chip === 'cache_miss') {
+      if (!isCacheAnomalyStep(st)) continue;
+    } else if (chip === 'anomaly' || kind) {
       const a = st.anomaly;
       if (!a || !(Number(a.count) > 0)) continue;
       if (kind && !(Number(a.kinds?.[kind] || 0) > 0)) continue;
@@ -152,11 +199,15 @@ export function filterStepsBySearchAndChip(
         st.rawModelId || '',
         st.upstreamName || '',
         st.turnPrompt || '',
+        st.turnPromptClean || '',
         st.rootTurnPrompt || '',
+        st.rootTurnPromptClean || '',
         st.agentLabel || '',
         st.agentRole || '',
         st.agentBadge || '',
         st.isCompactionStep ? 'compaction 压缩' : '',
+        st.cacheDiagnosis?.kind || '',
+        st.cacheDiagnosis?.changedStaticChannel || '',
         anomalyKinds,
         anomalyEventsText,
         anomalyItemsText,
@@ -176,6 +227,19 @@ export function filterStepsBySearchAndChip(
 
     out.push(st);
   }
+  if (added) {
+    if (!out.length) out = previous.out;
+    else out = added.offset ? previous.out.concat(out) : out.concat(previous.out);
+  }
+  lastFilterMemo = {
+    steps,
+    len: steps.length,
+    query: normalizedQuery,
+    chip,
+    kind,
+    settingsSig,
+    out,
+  };
   return out;
 }
 
@@ -318,6 +382,18 @@ export function buildStepDiagnosticMarkdown(
       .map(([k, v]) => `${formatAnomalyKindLabel(k)}×${v}`)
       .join(', ');
     lines.push(`- **Anomalies (${st.anomaly.count})**: ${kinds || st.anomaly.primaryKind || 'error'}`);
+  }
+  if (st.cacheDiagnosis && st.cacheDiagnosis.kind) {
+    const cd = st.cacheDiagnosis;
+    const pen = formatCachePenaltyCost(cd.penaltyUsd, null, { includeSecondary: false });
+    const detail = formatCacheDiagnosisReasonDetail(cd);
+    const parts = [
+      formatCacheMissKindLabel(cd.kind),
+      ...(detail ? [detail] : []),
+      ...(Number(cd.missedTokens) > 0 ? [`Missed ${formatTokensPrecise(cd.missedTokens)}`] : []),
+      ...(pen ? [pen] : []),
+    ];
+    lines.push(`- **Cache Miss**: ${parts.join(' | ')}`);
   }
   const sr = st.safetyReview;
   if (sr && (Number(sr.lightCalls) > 0 || Number(sr.heavyCalls) > 0)) {

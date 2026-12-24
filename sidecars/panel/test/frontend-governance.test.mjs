@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Script } from 'node:vm';
 import { stripModuleSyntax } from '../scripts/build-bundle.mjs';
 import { buildBundle, checkBundle, generateBundle } from '../scripts/build-bundle.mjs';
 import { checkFrontend, parseCssDeclarations, scanFrontendModule } from '../scripts/check-frontend.mjs';
@@ -14,6 +15,28 @@ import { formatAnomalyKindLabel, formatAnomalyTagText } from '../src/domain/step
 import { formatLiveActivityLabel } from '../src/domain/agentPresentation.js';
 import { resolveLocalizedRangeLabel } from '../src/reports/exportCommon.js';
 import { ACCOUNT_ERROR_CODES } from '../src/features/accounts/accountController.js';
+
+test('classic bundle reconstructs every frozen locale in order with synchronous translations', () => {
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const end = app.indexOf('// --- src/core/disposableScope.js ---');
+  assert.ok(end > app.indexOf('// --- src/i18n/index.js ---'));
+  const script = new Script(app.slice(0, end) + '\nreturn { I18N_DICTIONARIES, setI18nLanguage, t };\n})();');
+  const bundle = script.runInNewContext({ navigator: { language: 'en-US' }, queueMicrotask });
+  assert.deepEqual(Object.keys(bundle.I18N_DICTIONARIES), Object.keys(I18N_DICTIONARIES));
+  const vars = { name: 'A', count: 0, value: 3, model: 'B', label: 'C' };
+  for (const [locale, dict] of Object.entries(I18N_DICTIONARIES)) {
+    assert.equal(bundle.setI18nLanguage(locale), locale);
+    const packed = bundle.I18N_DICTIONARIES[locale];
+    assert.ok(Object.isFrozen(packed));
+    assert.deepEqual(Object.keys(packed), Object.keys(dict));
+    for (const [key, message] of Object.entries(dict)) {
+      assert.equal(packed[key], message);
+      assert.equal(bundle.t(key), message);
+      assert.equal(bundle.t(key, vars), tForLocale(locale, key, vars));
+    }
+    assert.equal(bundle.t('missing.key'), 'missing.key');
+  }
+});
 
 test('frontend:F14: module callbacks cover side effects, multiline imports and named re-exports', () => {
   const imports = [], exports = [];

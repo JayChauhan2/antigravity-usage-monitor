@@ -7,12 +7,18 @@
 import { defineComponent } from '../core/component.js';
 import { h, patchAttr, patchClasses } from '../core/domPatch.js';
 import { i18nStore, t } from '../i18n/index.js';
-import { isRiskyFeaturesGateOpen } from '../../shared/settings-normalization.mjs';
+import { isRiskyAccountEntryOpen } from '../../shared/settings-normalization.mjs';
 import { telemetryStore } from '../store/telemetryState.js';
-import { consumeSettingsFocusTarget, getVisibleMonitorView, uiStore } from '../store/uiStore.js';
+import {
+  consumeSettingsFocusTarget,
+  getVisibleMonitorView,
+  lockDeepDeveloperMode,
+  uiStore,
+} from '../store/uiStore.js';
 import { CustomScrollbar } from '../components/ui/CustomScrollbar.js';
 import { SegmentedControl } from '../components/ui/SegmentedControl.js';
 import { SettingsAccountTab } from './settings/SettingsAccountTab.js';
+import { SettingsDeveloperTab } from './settings/SettingsDeveloperTab.js';
 import { SettingsGeneralTab } from './settings/SettingsGeneralTab.js';
 import { SettingsOtherTab } from './settings/SettingsOtherTab.js';
 import { SettingsSessionsTab } from './settings/SettingsSessionsTab.js';
@@ -21,15 +27,47 @@ import { SettingsStructureTab } from './settings/SettingsStructureTab.js';
 export const SHOW_ACCOUNT_TAB = true;
 
 function isAccountTabVisible(settings) {
-  return Boolean(SHOW_ACCOUNT_TAB && isRiskyFeaturesGateOpen(settings));
+  return Boolean(SHOW_ACCOUNT_TAB && isRiskyAccountEntryOpen(settings));
 }
 
-function getSettingsSubTabOptions(showAccount) {
+function buildPromptCacheAutoCompactSig(pc) {
+  if (!pc || typeof pc !== 'object') return '';
+  const ac = pc.autoCompact || null;
+  const lr = ac?.lastResult || null;
+  return [
+    pc.cascadeId || '',
+    Number(pc.lastTouchMs || 0),
+    pc.isMainRunning ? 1 : 0,
+    pc.hasRunningSubagents ? 1 : 0,
+    pc.waitingApproval ? 1 : 0,
+    pc.lastStepIsCompaction ? 1 : 0,
+    Math.round(Number(pc.contextPct || 0)),
+    pc.modelGroupId || '',
+    ac?.active ? 1 : 0,
+    ac?.state || '',
+    ac?.skipped ? 1 : 0,
+    ac?.supportedEndpoint === false ? 0 : 1,
+    lr?.status || '',
+    lr?.reason || '',
+    lr?.cycleKey || '',
+  ].join('|');
+}
+
+function isDeveloperTabVisible(settings, uiState = uiStore.getState()) {
+  return Boolean(
+    settings &&
+      settings.developerModeEnabled === true &&
+      uiState?.deepDeveloperUnlocked === true
+  );
+}
+
+function getSettingsSubTabOptions(showAccount, showDeveloper) {
   return [
     { value: 'general', label: t('settings.subTab.general') },
     { value: 'structure', label: t('settings.subTab.structure') },
     { value: 'sessions', label: t('settings.subTab.sessions') },
     ...(showAccount ? [{ value: 'account', label: t('settings.subTab.account') }] : []),
+    ...(showDeveloper ? [{ value: 'developer', label: t('settings.subTab.developer') }] : []),
     { value: 'other', label: t('settings.subTab.other') },
   ];
 }
@@ -37,15 +75,20 @@ function getSettingsSubTabOptions(showAccount) {
 export const SettingsView = defineComponent({
   name: 'SettingsView',
   setup({ onCleanup }) {
-    let accountTabVisible = isAccountTabVisible(telemetryStore.getState().telemetry?.settings);
+    const initTelemetry = telemetryStore.getState().telemetry;
+    let accountTabVisible = isAccountTabVisible(initTelemetry?.settings);
+    let developerTabVisible = isDeveloperTabVisible(initTelemetry?.settings);
     const rawInitialSubTab = uiStore.getState().settingsSubTab || 'general';
     const initialSubTab =
-      rawInitialSubTab === 'account' && !accountTabVisible ? 'general' : rawInitialSubTab;
+      (rawInitialSubTab === 'account' && !accountTabVisible) ||
+      (rawInitialSubTab === 'developer' && !developerTabVisible)
+        ? 'general'
+        : rawInitialSubTab;
 
     const subNavSwitch = SegmentedControl({
       ariaLabel: t('settings.subTab.aria'),
       modelValue: initialSubTab,
-      options: getSettingsSubTabOptions(accountTabVisible),
+      options: getSettingsSubTabOptions(accountTabVisible, developerTabVisible),
       onUpdateModelValue: (nextSubTab) => {
         uiStore.setState({ settingsSubTab: nextSubTab }, { sync: true });
       },
@@ -64,6 +107,10 @@ export const SettingsView = defineComponent({
     const structureTab = SettingsStructureTab({ onLayoutChange: refreshScroll });
     const sessionsTab = SettingsSessionsTab({ onLayoutChange: refreshScroll });
     const accountTab = SettingsAccountTab({ onLayoutChange: refreshScroll });
+    const developerTab = SettingsDeveloperTab({ onLayoutChange: refreshScroll });
+    if (initTelemetry?.settings) {
+      developerTab.refs.renderSettings(initTelemetry.settings);
+    }
     const otherTab = SettingsOtherTab({ onLayoutChange: refreshScroll });
 
     let showingGeneral = false;
@@ -74,7 +121,8 @@ export const SettingsView = defineComponent({
         subTab === 'structure' ||
         subTab === 'sessions' ||
         subTab === 'other' ||
-        (accountTab && accountTabVisible && subTab === 'account')
+        (accountTab && accountTabVisible && subTab === 'account') ||
+        (developerTab && developerTabVisible && subTab === 'developer')
           ? subTab
           : 'general';
       const nextShowingGeneral = target === 'general' && activeView === 'settings';
@@ -90,6 +138,14 @@ export const SettingsView = defineComponent({
       patchAttr(otherTab.el, 'hidden', target !== 'other');
       if (target === 'sessions' && activeView === 'settings') {
         void sessionsTab.refs.ensureLoaded();
+      }
+      if (developerTab) {
+        const showDev = Boolean(developerTabVisible && target === 'developer');
+        patchAttr(developerTab.el, 'hidden', !showDev);
+        patchAttr(developerTab.refs.thirdNavBar, 'hidden', !showDev);
+        if (showDev && activeView === 'settings') {
+          void developerTab.refs.ensureLoaded();
+        }
       }
       if (accountTab) {
         patchAttr(accountTab.el, 'hidden', !accountTabVisible || target !== 'account');
@@ -114,20 +170,28 @@ export const SettingsView = defineComponent({
           nextSubTab === 'structure' ||
           nextSubTab === 'sessions' ||
           nextSubTab === 'other' ||
-          (accountTabVisible && nextSubTab === 'account')
+          (accountTabVisible && nextSubTab === 'account') ||
+          (developerTabVisible && nextSubTab === 'developer')
             ? nextSubTab
             : 'general';
         subNavSwitch.setProps({
           ariaLabel: t('settings.subTab.aria'),
           modelValue: normalizedTarget,
-          options: getSettingsSubTabOptions(accountTabVisible),
+          options: getSettingsSubTabOptions(accountTabVisible, developerTabVisible),
         });
         return;
       }
+      if (settings.developerModeEnabled !== true && uiStore.getState().deepDeveloperUnlocked) {
+        lockDeepDeveloperMode({ fallbackSubTab: 'other' });
+      }
       const nextVisible = isAccountTabVisible(settings);
-      const changed = nextVisible !== accountTabVisible;
+      const nextDevVisible = isDeveloperTabVisible(settings);
+      const changed =
+        nextVisible !== accountTabVisible ||
+        nextDevVisible !== developerTabVisible;
       if (!changed && !forceNavRefresh) return;
       accountTabVisible = nextVisible;
+      developerTabVisible = nextDevVisible;
       const ui = uiStore.getState();
       const activeView = getVisibleMonitorView(ui);
       let nextSubTab = ui.settingsSubTab || 'general';
@@ -139,29 +203,32 @@ export const SettingsView = defineComponent({
           uiStore.setState({ settingsSubTab: 'general' }, { sync: true });
         }
       }
+      if (!developerTabVisible && nextSubTab === 'developer') {
+        nextSubTab = 'other';
+        uiStore.setState({ settingsSubTab: 'other' }, { sync: true });
+      }
       const normalizedTarget =
         nextSubTab === 'structure' ||
         nextSubTab === 'sessions' ||
         nextSubTab === 'other' ||
-        (accountTabVisible && nextSubTab === 'account')
+        (accountTabVisible && nextSubTab === 'account') ||
+        (developerTabVisible && nextSubTab === 'developer')
           ? nextSubTab
           : 'general';
       subNavSwitch.setProps({
         ariaLabel: t('settings.subTab.aria'),
         modelValue: normalizedTarget,
-        options: getSettingsSubTabOptions(accountTabVisible),
+        options: getSettingsSubTabOptions(accountTabVisible, developerTabVisible),
       });
-      if (changed) {
-        applyActiveSubTab(normalizedTarget, activeView);
-      }
+      applyActiveSubTab(normalizedTarget, activeView);
     }
 
     const contentContainer = h(
       'div',
       {},
       accountTab
-        ? [generalTab.el, structureTab.el, sessionsTab.el, accountTab.el, otherTab.el]
-        : [generalTab.el, structureTab.el, sessionsTab.el, otherTab.el]
+        ? [generalTab.el, structureTab.el, sessionsTab.el, accountTab.el, developerTab.el, otherTab.el]
+        : [generalTab.el, structureTab.el, sessionsTab.el, developerTab.el, otherTab.el]
     );
     viewScrollbar = CustomScrollbar({
       contentEl: contentContainer,
@@ -174,6 +241,7 @@ export const SettingsView = defineComponent({
       subNavBar,
       structureTab.refs.thirdNavBar,
       sessionsTab.refs.thirdNavBar,
+      developerTab.refs.thirdNavBar,
       viewScrollbar.el,
     ]);
 
@@ -189,10 +257,14 @@ export const SettingsView = defineComponent({
         lastEndpointId = endpointId;
         sessionsTab.refs.markStale?.();
         accountTab.refs.markStale();
+        developerTab.refs.markStale();
         preloadedAccountOnce = false;
       }
       if (endpointId) lastEndpointId = endpointId;
       const settings = telemetry?.settings;
+      if (settings) {
+        developerTab.refs.renderSettings(settings);
+      }
       syncAccountTabVisibility(settings);
       if (getVisibleMonitorView(ui) !== 'settings') return;
       const settingsSubTab = uiStore.getState().settingsSubTab;
@@ -211,6 +283,10 @@ export const SettingsView = defineComponent({
         }
       } else if (settingsSubTab === 'sessions') {
         void sessionsTab.refs.ensureLoaded();
+      } else if (settingsSubTab === 'developer') {
+        if (developerTabVisible) {
+          void developerTab.refs.ensureLoaded();
+        }
       } else if (settingsSubTab === 'other') {
         if (settings) {
           otherTab.refs.renderSettings(
@@ -222,7 +298,9 @@ export const SettingsView = defineComponent({
             telemetry?.cacheRebuild,
             telemetry?.networkProxy,
             telemetry?.cliStatusLine,
-            telemetry?.cliUsageHook
+            telemetry?.cliUsageHook,
+            telemetry?.activeConversation?.promptCache || null,
+            telemetry?.endpoint || null
           );
         }
       } else if (settingsSubTab !== 'account') {
@@ -247,8 +325,12 @@ export const SettingsView = defineComponent({
         settings: st.telemetry?.settings,
         windowBridge: st.telemetry?.windowBridge,
         cloudCodeProxy: st.telemetry?.cloudCodeProxy,
+        developerRadar: st.telemetry?.developerRadar,
         cliStatusLine: st.telemetry?.cliStatusLine,
         cliUsageHook: st.telemetry?.cliUsageHook,
+        promptCacheAutoCompactSig: buildPromptCacheAutoCompactSig(
+          st.telemetry?.activeConversation?.promptCache
+        ),
         hostPlatform: st.telemetry?.hostPlatform,
         cloudStatus: st.telemetry?.cloudStatus,
         fxStatus: st.telemetry?.fxStatus,
@@ -333,9 +415,11 @@ export const SettingsView = defineComponent({
       (st) => ({
         activeView: getVisibleMonitorView(st),
         settingsSubTab: st.settingsSubTab,
+        deepDeveloperUnlocked: st.deepDeveloperUnlocked,
         settingsFocusTarget: st.settingsFocusTarget,
       }),
       (slice) => {
+        syncAccountTabVisibility(telemetryStore.getState().telemetry?.settings);
         applyActiveSubTab(slice.settingsSubTab, slice.activeView);
         syncActiveTab();
         focusRequestedSettingsSection();
@@ -352,6 +436,7 @@ export const SettingsView = defineComponent({
         structureTab.refs.refreshLabels();
         sessionsTab.refs.refreshLabels();
         accountTab?.refs.refreshLabels();
+        developerTab?.refs.refreshLabels();
         otherTab.refs.refreshLabels();
         refreshScroll();
       }
@@ -368,6 +453,7 @@ export const SettingsView = defineComponent({
       structureTab.destroy();
       sessionsTab.destroy();
       accountTab?.destroy();
+      developerTab?.destroy();
       otherTab.destroy();
       viewScrollbar.destroy();
     });
@@ -380,6 +466,7 @@ export const SettingsView = defineComponent({
         structureTab,
         sessionsTab,
         accountTab,
+        developerTab,
         otherTab,
         viewScrollbar,
         // Convenience aliases for external callers / tests

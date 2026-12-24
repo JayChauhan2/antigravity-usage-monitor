@@ -70,20 +70,20 @@ test('ConsumptionView: two stack columns keep the single-column order, and the p
   view = ConsumptionView({});
   document.body.appendChild(view.el);
 
-  const stack = view.el.querySelector('.cons-content-stack');
-  const cols = stack.children;
+  const modulesHost = view.el.querySelector('.cons-modules-host');
+  const cols = modulesHost.children;
   assert.equal(cols.length, 2);
   assert.ok(cols[0].classList.contains('cons-stack-col') && cols[0].classList.contains('is-main'));
   assert.ok(cols[1].classList.contains('cons-stack-col') && cols[1].classList.contains('is-side'));
 
   const panelKinds = (col) =>
     col.children.map((el) =>
-      ['cons-summary-panel', 'cons-trend-panel', 'cons-sources-panel', 'cons-ranking-panel', 'cons-monthly-panel', 'safety-monitor-panel'].find(
+      ['cons-summary-panel', 'cons-trend-panel', 'cons-sources-panel', 'cons-ranking-panel', 'model-congestion-panel', 'cons-monthly-panel', 'safety-monitor-panel'].find(
         (cls) => el.classList.contains(cls)
       )
     );
   assert.deepEqual(panelKinds(cols[0]), ['cons-summary-panel', 'cons-trend-panel', 'cons-sources-panel']);
-  assert.deepEqual(panelKinds(cols[1]), ['cons-ranking-panel', 'cons-monthly-panel', 'safety-monitor-panel']);
+  assert.deepEqual(panelKinds(cols[1]), ['cons-ranking-panel', 'model-congestion-panel', 'cons-monthly-panel', 'safety-monitor-panel']);
 
   // 下拉框和分段控件是同一组选项、同一个当前值
   const select = view.refs.timeRangeSelect;

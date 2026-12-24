@@ -331,7 +331,7 @@
     "Loading subagent...": "Subagent 로드 중...",
     "Loading worktrees...": "Worktree 로드 중...",
     "Log in to use the agent": "Agent를 사용하려면 로그인하세요",
-    "Logs each telemetry event to the browser's DevTools console as it fires, with the click or key that caused it. Stays on across reloads until you turn it off.": "Telemetry 이벤트가 발생할 때마다 원인이 된 클릭 또는 키 입력과 함께 Browser의 DevTools 콘솔에 기록합니다. 끌 때까지 다시 로드해도 유지됩니다.",
+    "Logs each telemetry event to the browser's DevTools console as it fires, with the click or key that caused it. Stays on across reloads until you turn it off.": "원격 분석 이벤트가 발생할 때마다 원인이 된 클릭 또는 키 입력과 함께 Browser의 DevTools 콘솔에 기록합니다. 끌 때까지 다시 로드해도 유지됩니다.",
     "Lost connection to the language server. Agent features may not work.": "언어 서버와의 연결이 끊어졌습니다. Agent 기능이 작동하지 않을 수 있습니다.",
     "Main Agent": "기본 Agent",
     "Markdown Artifact Width": "Markdown Artifact 너비",

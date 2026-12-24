@@ -143,10 +143,15 @@ export function auditCatalogAgainstPack(catalog, packObj, ignoreLists = { exact:
     }
     const deepHit = deepMatcher.match(str);
     const lightHit = lightMatcher.match(str);
-    if (!deepHit && !lightHit) {
+    const hasExactCoverage =
+      (deepHit && deepHit.kind !== 'pattern') ||
+      (lightHit && lightHit.kind !== 'pattern');
+    if (!hasExactCoverage) {
       missingExact.push(str);
-    } else if (deepHit?.kind === 'pattern' && !deepPayload.exact[str]) {
-      coveredExactByPattern.push({ text: str, translated: deepHit.value, by: deepHit.source });
+      if (deepHit?.kind === 'pattern' || lightHit?.kind === 'pattern') {
+        const patHit = deepHit?.kind === 'pattern' ? deepHit : lightHit;
+        coveredExactByPattern.push({ text: str, translated: patHit.value, by: patHit.source });
+      }
     }
   }
 

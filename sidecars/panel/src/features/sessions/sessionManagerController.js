@@ -23,6 +23,7 @@ function loadCleanupPrefs() {
     redactLedger: true,
     clearBrowserCache: false,
     hideIndexOnly: true,
+    ftsEnabled: true,
     sortBy: 'time_desc',
   };
   try {
@@ -34,6 +35,7 @@ function loadCleanupPrefs() {
       redactLedger: parsed?.redactLedger !== false,
       clearBrowserCache: Boolean(parsed?.clearBrowserCache),
       hideIndexOnly: parsed?.hideIndexOnly !== false,
+      ftsEnabled: parsed?.ftsEnabled !== false,
       sortBy: normalizeSessionSortKey(parsed?.sortBy),
     };
   } catch (error) {
@@ -253,8 +255,9 @@ export function createSessionManagerController({ getProps, ui }) {
     }
   }
 
-  async function reload() {
+  async function reload(options = undefined) {
     if (disposed) return;
+    const force = options?.force !== false;
     const seq = ++reloadSeq;
     const context = captureEndpointContext(() => !disposed && seq === reloadSeq);
     clearTimeout(previewTimer);
@@ -273,27 +276,79 @@ export function createSessionManagerController({ getProps, ui }) {
         const previewClients = new Set();
         const previewRows = [];
         const byClient = {};
+        const previewMigClientsById = new Map();
+        const previewMigSessionsByClient = {};
+        const previewMigDesktopProjects = [];
+        let previewMigSqliteSupported = true;
         const showPreview = !state.loadedOnce;
         let lastPaint = -Infinity;
+
+        const buildPreviewMigrationCatalog = () => {
+          if (previewMigClientsById.size === 0) return null;
+          const clients = Array.from(previewMigClientsById.values());
+          const detected = clients.filter((c) => c?.exists);
+          const hasAnyTarget = detected.some((c) => c?.canBeTarget);
+          const sessionsByClient = {};
+          for (const client of clients) {
+            sessionsByClient[client.id] = [...(previewMigSessionsByClient[client.id] || [])];
+          }
+          return {
+            available: Boolean(previewMigSqliteSupported && detected.length >= 2 && hasAnyTarget),
+            sqliteSupported: previewMigSqliteSupported,
+            partial: true,
+            clients,
+            sessionsByClient,
+            desktopProjects: [...previewMigDesktopProjects],
+          };
+        };
+
         const res = await resolveApi().loadList({
           context,
           includePreview: showPreview,
+          force,
           isCurrent: () => context.isValid(),
           onPage(page) {
-            if (!context.isValid() || !showPreview || !Array.isArray(page?.sessions) || !page.sessions.length) {
+            if (!context.isValid() || !showPreview || !page) {
               return;
             }
             if (page.preview) previewClients.add(page.clientId);
             if (!page.preview && previewClients.has(page.clientId)) return;
-            previewRows.push(...page.sessions);
+
+            let hasVisualUpdate = false;
+            if (page.migClient && page.clientId) {
+              previewMigClientsById.set(page.clientId, page.migClient);
+              if (typeof page.migSqliteSupported === 'boolean') {
+                previewMigSqliteSupported = page.migSqliteSupported;
+              }
+              hasVisualUpdate = true;
+            }
+            if (page.clientId && Array.isArray(page.moves) && page.moves.length > 0) {
+              (previewMigSessionsByClient[page.clientId] ??= []).push(...page.moves);
+              hasVisualUpdate = true;
+            }
+            if (Array.isArray(page.projects) && page.projects.length > 0) {
+              previewMigDesktopProjects.push(...page.projects);
+              hasVisualUpdate = true;
+            }
+            if (Array.isArray(page.sessions) && page.sessions.length > 0) {
+              previewRows.push(...page.sessions);
+              byClient[page.clientId] = (byClient[page.clientId] || 0) + page.sessions.length;
+              state.catalog = { sessions: previewRows, counts: { total: previewRows.length, byClient } };
+              hasVisualUpdate = true;
+            }
+            if (!hasVisualUpdate) return;
             state.partial = true;
-            byClient[page.clientId] = (byClient[page.clientId] || 0) + page.sessions.length;
-            state.catalog = { sessions: previewRows, counts: { total: previewRows.length, byClient } };
             const now = Date.now();
             const paint = () => {
               previewTimer = null;
               if (!context.isValid() || !state.partial) return;
-              ui.refreshPreview?.();
+              if (previewRows.length > 0) {
+                ui.refreshPreview?.();
+              }
+              const previewMig = buildPreviewMigrationCatalog();
+              if (previewMig) {
+                getProps()?.onCatalogPreview?.(previewMig);
+              }
               lastPaint = Date.now();
             };
             if (now - lastPaint >= 70) {
@@ -340,7 +395,7 @@ export function createSessionManagerController({ getProps, ui }) {
         state.loadError = err?.message || 'scan_failed';
         state.resultBanner = { ok: false, text: state.loadError };
         ui.renderResultBanner();
-        getProps()?.onCatalogError?.(state.loadError);
+        getProps()?.onCatalogError?.(state.loadError, err);
       } finally {
         if (inFlightReloadPromise === run) {
           inFlightReloadPromise = null;
@@ -362,7 +417,7 @@ export function createSessionManagerController({ getProps, ui }) {
   async function ensureLoaded() {
     if (disposed || state.loadedOnce) return;
     if (inFlightReloadPromise) return inFlightReloadPromise;
-    await reload();
+    await reload({ force: false });
   }
 
   function markStale() {

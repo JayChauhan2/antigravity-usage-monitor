@@ -94,6 +94,9 @@ export const THEME_ACCENT_KEYS = Object.freeze([
 
 export const FONT_SCALE_KEYS = Object.freeze(['sm', 'md', 'lg', 'xl']);
 
+export const TOKEN_UNIT_MODES = Object.freeze(['compact', 'cjk', 'auto']);
+export const DEFAULT_TOKEN_UNIT_MODE = 'compact';
+
 export const TOPBAR_SLOT_KEYS = Object.freeze([
   'context',
   'tps',
@@ -103,11 +106,15 @@ export const TOPBAR_SLOT_KEYS = Object.freeze([
   'cost',
   'session_cost',
   'cache_hit',
+  'cache_ttl',
   'session_tokens',
   'quota_auto',
+  'quota_current',
+  'gemini_quota',
+  'claude_quota',
+  'argon_weekly',
   'gemini_5h',
   'gemini_weekly',
-  'argon_weekly',
   'claude_5h',
   'claude_weekly',
 ]);
@@ -219,7 +226,6 @@ export const DEFAULT_STEP_TABLE_COLUMNS = Object.freeze([
   'tokens_combo',
   'cache',
   'cost',
-  'time',
 ]);
 
 export const DEFAULT_STEP_TOKEN_COMBO_FORMAT = 'context:in:cache';
@@ -328,11 +334,39 @@ export function normalizeFontScale(scale) {
 }
 
 /**
- * 归一化模型名称展示模式（`'short'` | `'upstream_compact'` | `'upstream'`），兼容历史 `showUpstreamModel`。
+ * 归一化 Token 用量单位模式（默认 `'compact'` 国际简写 k/M/B；支持 `'cjk'` 万/亿 与 `'auto'` 跟随界面语言）。
+ *
+ * @param {unknown} mode
+ * @returns {'compact'|'cjk'|'auto'}
+ */
+export function normalizeTokenUnitMode(mode) {
+  const clean = String(mode ?? '').trim().toLowerCase();
+  if (clean === 'cjk' || clean === 'zh' || clean === 'cn' || clean === 'wanyi' || clean === 'wan_yi') {
+    return 'cjk';
+  }
+  if (clean === 'auto' || clean === 'system' || clean === 'locale') {
+    return 'auto';
+  }
+  if (clean === 'compact' || clean === 'en' || clean === 'intl' || clean === 'kmb' || clean === 'short') {
+    return 'compact';
+  }
+  return DEFAULT_TOKEN_UNIT_MODE;
+}
+
+export const MODEL_DISPLAY_MODES = Object.freeze([
+  'label',
+  'upstream',
+  'upstream_compact',
+]);
+export const MODEL_PLACEHOLDER_CODE_MODES = Object.freeze(['off', 'append', 'only']);
+export const DEFAULT_MODEL_PLACEHOLDER_CODE_MODE = 'off';
+
+/**
+ * 归一化模型名称展示模式（`'label'` | `'upstream'`，兼容历史 `'short'` -> `'label'`、`'upstream_compact'` 与 `showUpstreamModel`）。
  *
  * @param {unknown} mode
  * @param {unknown} [legacyShowUpstream]
- * @returns {'short'|'upstream_compact'|'upstream'}
+ * @returns {'label'|'upstream'|'upstream_compact'}
  */
 export function normalizeModelDisplayMode(mode, legacyShowUpstream) {
   const m = String(mode ?? '').trim().toLowerCase();
@@ -340,9 +374,109 @@ export function normalizeModelDisplayMode(mode, legacyShowUpstream) {
   if (m === 'upstream_compact' || m === 'compact_upstream' || m === 'trimmed') {
     return 'upstream_compact';
   }
-  if (m === 'short') return 'short';
+  if (m === 'label' || m === 'official' || m === 'name' || m === 'display' || m === 'short') {
+    return 'label';
+  }
   if (legacyShowUpstream === true) return 'upstream';
-  return 'short';
+  return 'label';
+}
+
+/**
+ * 归一化是否隐藏模型厂商前缀（默认 `false`；历史 `'upstream_compact'` 且未显式指定时自动视为 `true`）。
+ *
+ * @param {unknown} raw
+ * @param {unknown} [rawMode]
+ * @returns {boolean}
+ */
+export function normalizeModelHideVendorPrefix(raw, rawMode = undefined) {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'on') return true;
+    if (lower === 'false' || lower === '0' || lower === 'off') return false;
+  }
+  if (rawMode !== undefined && normalizeModelDisplayMode(rawMode) === 'upstream_compact') {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 归一化宿主原始模型编号（如 `M429`）展示模式（`'off'` | `'append'` | `'only'`，默认 `'off'`）。
+ *
+ * @param {unknown} raw
+ * @returns {'off'|'append'|'only'}
+ */
+export function normalizeModelPlaceholderCodeMode(raw) {
+  if (raw === true) return 'append';
+  const m = String(raw ?? '').trim().toLowerCase();
+  if (m === 'only' || m === 'code_only' || m === 'id_only') return 'only';
+  if (m === 'append' || m === 'short' || m === 'code' || m === 'show' || m === 'true' || m === 'on') {
+    return 'append';
+  }
+  return DEFAULT_MODEL_PLACEHOLDER_CODE_MODE;
+}
+
+/**
+ * 归一化是否隐藏模型推理档位后缀（如 `(High)` / `-high` / `(Thinking)`，默认 `false`）。
+ *
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+export function normalizeModelHideEffortSuffix(raw) {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    return lower === 'true' || lower === '1' || lower === 'on';
+  }
+  return false;
+}
+
+/**
+ * 统一解析生效的模型标识显示组合参数（兼容旧布尔 `showUpstreamModel` 与历史 `'upstream_compact'`）。
+ *
+ * @param {object|boolean|null|undefined} settings
+ */
+export function resolveEffectiveModelDisplaySettings(settings) {
+  if (typeof settings === 'boolean') {
+    return {
+      modelDisplayMode: settings ? 'upstream' : 'label',
+      baseMode: settings ? 'upstream' : 'label',
+      showUpstreamModel: settings,
+      modelHideVendorPrefix: false,
+      modelPlaceholderCodeMode: DEFAULT_MODEL_PLACEHOLDER_CODE_MODE,
+      modelHideEffortSuffix: false,
+    };
+  }
+  const s = settings && typeof settings === 'object' ? settings : {};
+  const modelDisplayMode = normalizeModelDisplayMode(s.modelDisplayMode, s.showUpstreamModel);
+  const isLegacyCompact = modelDisplayMode === 'upstream_compact';
+  const baseMode = isLegacyCompact ? 'upstream' : modelDisplayMode;
+  const modelHideVendorPrefix = normalizeModelHideVendorPrefix(
+    s.modelHideVendorPrefix,
+    modelDisplayMode
+  );
+  const modelPlaceholderCodeMode = normalizeModelPlaceholderCodeMode(s.modelPlaceholderCodeMode);
+  const modelHideEffortSuffix = normalizeModelHideEffortSuffix(s.modelHideEffortSuffix);
+  return {
+    modelDisplayMode,
+    baseMode,
+    showUpstreamModel: baseMode === 'upstream',
+    modelHideVendorPrefix,
+    modelPlaceholderCodeMode,
+    modelHideEffortSuffix,
+  };
+}
+
+/**
+ * 构建模型标识显示配置的稳定缓存签名，供表格、图表、汇总视图与对账器复用。
+ *
+ * @param {object|boolean|null|undefined} settings
+ * @returns {string}
+ */
+export function buildModelDisplaySettingsSig(settings) {
+  const eff = resolveEffectiveModelDisplaySettings(settings);
+  return `${eff.baseMode}:${eff.modelHideVendorPrefix ? 1 : 0}:${eff.modelPlaceholderCodeMode}:${eff.modelHideEffortSuffix ? 1 : 0}`;
 }
 
 /**
@@ -1439,6 +1573,23 @@ export function normalizeEnableRemoteSshTelemetry(val) {
 }
 
 /**
+ * 归一化标准 VS Code / VS Code Insiders 集成开关（控制 `argv.json` 维护、端口探测和窗口胶囊注入，默认 `true`）。
+ *
+ * @param {unknown} val
+ * @returns {boolean}
+ */
+export function normalizeEnableVsCodeIntegration(val) {
+  if (val === undefined || val === null || val === '') return true;
+  if (typeof val === 'string') {
+    const lower = val.trim().toLowerCase();
+    if (lower === 'false' || lower === '0' || lower === 'off') return false;
+    if (lower === 'true' || lower === '1' || lower === 'on') return true;
+    return true;
+  }
+  return Boolean(val);
+}
+
+/**
  * 归一化 Antigravity CLI `#usage` / `#history` `PreInvocation` Hook 开关（默认 `false`，按需显式开启）。
  *
  * @param {unknown} val
@@ -1464,6 +1615,166 @@ export function normalizeDeveloperModeEnabled(val) {
   return val === true;
 }
 
+export const DEVELOPER_EXPERIMENT_VALUE_TYPES = Object.freeze([
+  'string',
+  'json',
+  'bool',
+  'int',
+  'double',
+]);
+
+export const MAX_DEVELOPER_EXPERIMENT_MODELS = 64;
+export const MAX_DEVELOPER_EXPERIMENTS_PER_MODEL = 64;
+export const MAX_DEVELOPER_UNIGNORE_PER_MODEL = 64;
+export const MAX_DEVELOPER_EXPERIMENT_VALUE_LEN = 8192;
+
+const DEV_EXP_MODEL_TARGET_RE = /^(?:\*|MODEL_[A-Z0-9_]{1,120}|[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119})$/;
+const DEV_EXP_KEY_RE = /^[a-zA-Z0-9._:/-]{1,160}$/;
+
+function normalizeSingleDeveloperExperimentRule(rawRule) {
+  if (!rawRule || typeof rawRule !== 'object' || Array.isArray(rawRule)) return null;
+  const mode = rawRule.mode === 'delete' ? 'delete' : 'override';
+  if (mode === 'delete') {
+    return { mode: 'delete' };
+  }
+  const rawType = String(rawRule.valueType || 'string').trim().toLowerCase();
+  const valueType = DEVELOPER_EXPERIMENT_VALUE_TYPES.includes(rawType) ? rawType : 'string';
+  const rawVal = rawRule.value;
+  if (valueType === 'bool') {
+    const asBool =
+      rawVal === true ||
+      String(rawVal || '').trim().toLowerCase() === 'true' ||
+      String(rawVal || '').trim() === '1';
+    return { mode: 'override', valueType: 'bool', value: asBool ? 'true' : 'false' };
+  }
+  if (valueType === 'int') {
+    const num = Number(String(rawVal ?? '').trim());
+    if (!Number.isFinite(num) || !Number.isSafeInteger(Math.trunc(num))) return null;
+    return { mode: 'override', valueType: 'int', value: String(Math.trunc(num)) };
+  }
+  if (valueType === 'double') {
+    const num = Number(String(rawVal ?? '').trim());
+    if (!Number.isFinite(num)) return null;
+    return { mode: 'override', valueType: 'double', value: String(num) };
+  }
+  if (valueType === 'json') {
+    const text = typeof rawVal === 'string' ? rawVal.trim() : JSON.stringify(rawVal ?? {});
+    if (!text || text.length > MAX_DEVELOPER_EXPERIMENT_VALUE_LEN) return null;
+    try {
+      const parsed = JSON.parse(text);
+      const canonical = JSON.stringify(parsed);
+      if (canonical.length > MAX_DEVELOPER_EXPERIMENT_VALUE_LEN) return null;
+      return { mode: 'override', valueType: 'json', value: canonical };
+    } catch {
+      return null;
+    }
+  }
+  const strVal = String(rawVal ?? '');
+  if (strVal.length > MAX_DEVELOPER_EXPERIMENT_VALUE_LEN) return null;
+  return { mode: 'override', valueType: 'string', value: strVal };
+}
+
+/**
+ * 归一化开发者模式下的 CloudCode 云端实验参数覆盖配置（按模型键或 `'*'` 全局通配）。
+ *
+ * @param {unknown} raw
+ * @returns {Record<string, { unignore: string[], experiments: Record<string, { mode: 'override'|'delete', valueType?: string, value?: string }> }>}
+ */
+export function normalizeDeveloperExperimentOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  let modelCount = 0;
+  for (const [rawModelKey, rawEntry] of Object.entries(raw)) {
+    if (modelCount >= MAX_DEVELOPER_EXPERIMENT_MODELS) break;
+    const modelKey = String(rawModelKey || '').trim();
+    if (!DEV_EXP_MODEL_TARGET_RE.test(modelKey)) continue;
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue;
+
+    const unignore = [];
+    const seenUnignore = new Set();
+    if (Array.isArray(rawEntry.unignore)) {
+      for (const item of rawEntry.unignore) {
+        if (unignore.length >= MAX_DEVELOPER_UNIGNORE_PER_MODEL) break;
+        const clean = String(item || '').trim();
+        if (!clean || seenUnignore.has(clean)) continue;
+        if (clean !== '*' && !DEV_EXP_KEY_RE.test(clean)) continue;
+        seenUnignore.add(clean);
+        unignore.push(clean);
+      }
+    }
+
+    const experiments = {};
+    let expCount = 0;
+    if (
+      rawEntry.experiments &&
+      typeof rawEntry.experiments === 'object' &&
+      !Array.isArray(rawEntry.experiments)
+    ) {
+      for (const [rawExpKey, rawRule] of Object.entries(rawEntry.experiments)) {
+        if (expCount >= MAX_DEVELOPER_EXPERIMENTS_PER_MODEL) break;
+        const expKey = String(rawExpKey || '').trim();
+        if (!DEV_EXP_KEY_RE.test(expKey)) continue;
+        const normRule = normalizeSingleDeveloperExperimentRule(rawRule);
+        if (!normRule) continue;
+        experiments[expKey] = normRule;
+        expCount += 1;
+      }
+    }
+
+    if (unignore.length > 0 || expCount > 0) {
+      out[modelKey] = { unignore, experiments };
+      modelCount += 1;
+    }
+  }
+  return out;
+}
+
+export function countDeveloperExperimentOverrides(overrides) {
+  const norm = normalizeDeveloperExperimentOverrides(overrides);
+  let total = 0;
+  for (const entry of Object.values(norm)) {
+    total += entry.unignore.length + Object.keys(entry.experiments).length;
+  }
+  return total;
+}
+
+export function hasDeveloperExperimentOverrides(overrides) {
+  return countDeveloperExperimentOverrides(overrides) > 0;
+}
+
+export function isDeveloperExperimentFeatureActive(settings) {
+  return Boolean(
+    isRiskyFeaturesGateOpen(settings) && settings.developerExperimentRiskAccepted === true
+  );
+}
+
+export function getActiveDeveloperExperimentOverrides(settings) {
+  if (!isDeveloperExperimentFeatureActive(settings)) return {};
+  return normalizeDeveloperExperimentOverrides(settings.developerExperimentOverrides);
+}
+
+export function getActiveDeveloperProxyOptions(settings) {
+  if (!isDeveloperExperimentFeatureActive(settings)) {
+    return {
+      observeEnabled: false,
+      blockTelemetry: false,
+    };
+  }
+  return {
+    observeEnabled: settings.developerProxyObserveEnabled === true,
+    blockTelemetry: settings.developerProxyBlockTelemetry === true,
+  };
+}
+
+export function hasActiveDeveloperExperimentOverrides(settings) {
+  if (!isDeveloperExperimentFeatureActive(settings)) return false;
+  return Boolean(
+    settings.developerProxyObserveEnabled === true ||
+      settings.developerProxyBlockTelemetry === true ||
+      hasDeveloperExperimentOverrides(settings.developerExperimentOverrides)
+  );
+}
+
 /**
  * 归一化高风险功能总开关（必须同时开启开发者模式，默认 `false`）。
  *
@@ -1473,6 +1784,25 @@ export function normalizeDeveloperModeEnabled(val) {
  */
 export function normalizeRiskyFeaturesEnabled(val, developerModeEnabled = false) {
   return developerModeEnabled === true && val === true;
+}
+
+/**
+ * 归一化高风险功能下的单项模块入口开关（账号凭证 / 模型上下文 / 自动压缩）。
+ * 兼容旧版配置：当该入口键未显式落盘时，若旧版对应风险确认键已为 `true` 则自动视为开启。
+ *
+ * @param {unknown} val
+ * @param {unknown} [riskyFeaturesEnabled=false]
+ * @param {unknown} [legacyRiskAccepted=false]
+ * @returns {boolean}
+ */
+export function normalizeRiskySubFeatureEnabled(
+  val,
+  riskyFeaturesEnabled = false,
+  legacyRiskAccepted = false
+) {
+  if (riskyFeaturesEnabled !== true) return false;
+  if (val === undefined) return legacyRiskAccepted === true;
+  return val === true;
 }
 
 /**
@@ -1490,26 +1820,70 @@ export function isRiskyFeaturesGateOpen(settings) {
 }
 
 /**
- * 判断非官方模型上下文覆写能力是否已同时通过双层闸门与风险确认。
+ * 判断高风险「多账号和凭证」入口是否已开启（兼容未含入口键的旧配置）。
+ *
+ * @param {Record<string, unknown> | null | undefined} settings
+ * @returns {boolean}
+ */
+export function isRiskyAccountEntryOpen(settings) {
+  return Boolean(
+    isRiskyFeaturesGateOpen(settings) &&
+      (settings.riskyAccountEnabled === true ||
+        (settings.riskyAccountEnabled === undefined && settings.accountSwitchRiskAccepted === true))
+  );
+}
+
+/**
+ * 判断高风险「模型上下文窗口覆写」入口是否已开启（兼容未含入口键的旧配置）。
+ *
+ * @param {Record<string, unknown> | null | undefined} settings
+ * @returns {boolean}
+ */
+export function isRiskyContextWindowEntryOpen(settings) {
+  return Boolean(
+    isRiskyFeaturesGateOpen(settings) &&
+      (settings.riskyContextWindowEnabled === true ||
+        (settings.riskyContextWindowEnabled === undefined &&
+          settings.contextWindowRiskAccepted === true))
+  );
+}
+
+/**
+ * 判断高风险「主会话缓存临期自动 `/compact`」入口是否已开启（兼容未含入口键的旧配置）。
+ *
+ * @param {Record<string, unknown> | null | undefined} settings
+ * @returns {boolean}
+ */
+export function isRiskyAutoCompactEntryOpen(settings) {
+  return Boolean(
+    isRiskyFeaturesGateOpen(settings) &&
+      (settings.riskyAutoCompactEnabled === true ||
+        (settings.riskyAutoCompactEnabled === undefined &&
+          settings.promptCacheAutoCompactRiskAccepted === true))
+  );
+}
+
+/**
+ * 判断非官方模型上下文覆写能力是否已同时通过三层闸门和风险确认。
  *
  * @param {Record<string, unknown> | null | undefined} settings
  * @returns {boolean}
  */
 export function isContextWindowFeatureActive(settings) {
   return Boolean(
-    isRiskyFeaturesGateOpen(settings) && settings.contextWindowRiskAccepted === true
+    isRiskyContextWindowEntryOpen(settings) && settings.contextWindowRiskAccepted === true
   );
 }
 
 /**
- * 判断非官方多账号凭证切换能力是否已同时通过双层闸门与风险确认。
+ * 判断非官方多账号凭证切换能力是否已同时通过三层闸门和风险确认。
  *
  * @param {Record<string, unknown> | null | undefined} settings
  * @returns {boolean}
  */
 export function isAccountSwitchFeatureActive(settings) {
   return Boolean(
-    isRiskyFeaturesGateOpen(settings) && settings.accountSwitchRiskAccepted === true
+    isRiskyAccountEntryOpen(settings) && settings.accountSwitchRiskAccepted === true
   );
 }
 
@@ -1656,12 +2030,23 @@ export const CAPSULE_PCT_SLOT_KEYS = Object.freeze([
   'context',
   'cache_hit',
   'quota_auto',
+  'quota_current',
+  'gemini_quota',
+  'claude_quota',
+  'argon_weekly',
   'gemini_5h',
   'gemini_weekly',
-  'argon_weekly',
   'claude_5h',
   'claude_weekly',
 ]);
+export const CAPSULE_QUOTA_WINDOW_SLOT_KEYS = Object.freeze([
+  'quota_current',
+  'gemini_quota',
+  'claude_quota',
+  'argon_weekly',
+]);
+export const CAPSULE_QUOTA_WINDOW_MODES = Object.freeze(['both', '5h', 'weekly']);
+export const DEFAULT_CAPSULE_QUOTA_WINDOW = 'both';
 export const CAPSULE_GRAPHIC_MODES = Object.freeze(['ring', 'bar', 'text']);
 export const CAPSULE_CONTEXT_HOVER_LEGEND_MODES = Object.freeze([
   'detailed_list',
@@ -1689,6 +2074,12 @@ export const STEP_UNIT_COLUMN_KEYS = Object.freeze([
   'cost',
 ]);
 
+export const STEP_DENSITY_COLUMN_KEYS = Object.freeze([
+  'step',
+  'time',
+  ...STEP_UNIT_COLUMN_KEYS,
+]);
+
 export const MAX_CUSTOM_STRUCTURE_PRESETS = 8;
 
 export const DEFAULT_MODULE_CONFIGS = Object.freeze({
@@ -1705,6 +2096,7 @@ export const DEFAULT_MODULE_CONFIGS = Object.freeze({
     showAgentPills: true,
     legendMode: 'detailed',
     hideZeroChannels: false,
+    showLegendPct: false,
     showFreeChannel: false,
     hiddenChannels: Object.freeze([]),
   }),
@@ -1850,12 +2242,15 @@ export function resolveMetricStageRule(family, settings = null) {
 export function resolveMetricStageFamilyForKey(key) {
   const k = String(key || '').trim();
   if (k === 'tps' || k === 'stream_tps' || k === 'avg_tps') return 'speed';
-  if (k === 'ttft') return 'ttft';
+  if (k === 'ttft' || k === 'avg_ttft') return 'ttft';
   if (k === 'cost' || k === 'step_cost' || k === 'session_cost') return 'cost';
-  if (k === 'cache_hit' || k === 'cache') return 'cache';
+  if (k === 'cache_hit' || k === 'cache' || k === 'cache_hit_rate') return 'cache';
   if (k === 'context' || k === 'context_usage') return 'context';
   if (
     k === 'quota_auto' ||
+    k === 'quota_current' ||
+    k === 'gemini_quota' ||
+    k === 'claude_quota' ||
     k === 'quota_tightest' ||
     k === 'gemini_5h' ||
     k === 'gemini_weekly' ||
@@ -1921,10 +2316,22 @@ export function normalizeCapsuleContextHoverLegendMode(raw) {
   return DEFAULT_CAPSULE_CONTEXT_HOVER_LEGEND_MODE;
 }
 
+export function normalizeCapsuleQuotaWindow(raw) {
+  const val = String(raw ?? '')
+    .trim()
+    .toLowerCase();
+  if (val === '5h' || val === 'five_hour' || val === '5hour') return '5h';
+  if (val === 'weekly' || val === 'week' || val === 'wk') return 'weekly';
+  return DEFAULT_CAPSULE_QUOTA_WINDOW;
+}
+
 export function getDefaultCapsuleSlotConfig(slotKey) {
   const hasRingDefault =
     slotKey === 'context' ||
     slotKey === 'quota_auto' ||
+    slotKey === 'quota_current' ||
+    slotKey === 'gemini_quota' ||
+    slotKey === 'claude_quota' ||
     slotKey === 'gemini_5h' ||
     slotKey === 'gemini_weekly' ||
     slotKey === 'argon_weekly' ||
@@ -1937,6 +2344,9 @@ export function getDefaultCapsuleSlotConfig(slotKey) {
   if (slotKey === 'context') {
     base.hoverLegendMode = DEFAULT_CAPSULE_CONTEXT_HOVER_LEGEND_MODE;
   }
+  if (CAPSULE_QUOTA_WINDOW_SLOT_KEYS.includes(slotKey)) {
+    base.quotaWindow = DEFAULT_CAPSULE_QUOTA_WINDOW;
+  }
   return base;
 }
 
@@ -1948,11 +2358,14 @@ export function resolveCapsuleSlotConfig(slotKey, settings = null) {
   const canGraphic = CAPSULE_PCT_SLOT_KEYS.includes(slotKey);
   const graphic =
     canGraphic && CAPSULE_GRAPHIC_MODES.includes(raw.graphic) ? raw.graphic : def.graphic;
+  const out = { density, graphic };
   if (slotKey === 'context') {
-    const hoverLegendMode = normalizeCapsuleContextHoverLegendMode(raw.hoverLegendMode);
-    return { density, graphic, hoverLegendMode };
+    out.hoverLegendMode = normalizeCapsuleContextHoverLegendMode(raw.hoverLegendMode);
   }
-  return { density, graphic };
+  if (CAPSULE_QUOTA_WINDOW_SLOT_KEYS.includes(slotKey)) {
+    out.quotaWindow = normalizeCapsuleQuotaWindow(raw.quotaWindow);
+  }
+  return out;
 }
 
 export function normalizeCapsuleSlotConfigs(raw) {
@@ -1972,26 +2385,236 @@ export function normalizeCapsuleSlotConfigs(raw) {
         ? normalizeCapsuleContextHoverLegendMode(val.hoverLegendMode)
         : undefined;
     const legendChanged = key === 'context' && hoverLegendMode !== def.hoverLegendMode;
-    if (density !== def.density || graphic !== def.graphic || legendChanged) {
-      out[key] = legendChanged ? { density, graphic, hoverLegendMode } : { density, graphic };
+    const hasQuotaWindow = CAPSULE_QUOTA_WINDOW_SLOT_KEYS.includes(key);
+    const quotaWindow = hasQuotaWindow ? normalizeCapsuleQuotaWindow(val.quotaWindow) : undefined;
+    const windowChanged = hasQuotaWindow && quotaWindow !== def.quotaWindow;
+    if (density !== def.density || graphic !== def.graphic || legendChanged || windowChanged) {
+      const entry = { density, graphic };
+      if (legendChanged) entry.hoverLegendMode = hoverLegendMode;
+      if (windowChanged) entry.quotaWindow = quotaWindow;
+      out[key] = entry;
     }
   }
   return out;
+}
+
+export const DEFAULT_COMPOSER_MOUNT_ZONE = 'composer_right_start';
+
+export const COMPOSER_MOUNT_ZONES = Object.freeze([
+  'composer_left_start',
+  'composer_left_mid',
+  'composer_left_end',
+  'composer_right_start',
+  'composer_right_after_mode',
+  'composer_right_after_context',
+  'composer_right_before_send',
+]);
+
+export const CAPSULE_MOUNT_ZONES = Object.freeze(['topbar', ...COMPOSER_MOUNT_ZONES]);
+
+export const CAPSULE_ZONE_ITEM_KEYS = Object.freeze(['multi', ...TOPBAR_SLOT_KEYS]);
+
+export function isComposerMountZone(zoneId) {
+  return COMPOSER_MOUNT_ZONES.includes(zoneId);
+}
+
+export function isValidCapsuleMountZone(zoneId) {
+  return CAPSULE_MOUNT_ZONES.includes(zoneId);
+}
+
+export function normalizeCapsuleItemZones(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, zoneId] of Object.entries(raw)) {
+    if (!CAPSULE_ZONE_ITEM_KEYS.includes(key)) continue;
+    if (!isValidCapsuleMountZone(zoneId)) continue;
+    out[key] = zoneId;
+  }
+  return out;
+}
+
+export function resolveEffectiveCapsuleItemZone(itemKey, settings = null, options = undefined) {
+  const forceZone = isValidCapsuleMountZone(options?.forceZone) ? options.forceZone : null;
+  if (forceZone) return forceZone;
+  const raw = settings?.capsuleItemZones?.[itemKey];
+  if (isValidCapsuleMountZone(raw)) return raw;
+  const mountMode =
+    options?.mountMode ||
+    normalizeWindowMountMode(settings?.windowMountMode, settings?.enableWindowOverlay);
+  return mountMode === 'composer' ? DEFAULT_COMPOSER_MOUNT_ZONE : 'topbar';
+}
+
+export function groupCapsuleItemsByZone(settings = null, options = undefined) {
+  const slots = normalizeTopbarCapsuleSlots(
+    options?.slots !== undefined ? options.slots : settings?.topbarCapsuleSlots
+  );
+  const includeMulti =
+    options?.includeMulti !== undefined
+      ? Boolean(options.includeMulti)
+      : normalizeTopbarMultiSessionMode(
+          settings?.topbarMultiSessionMode,
+          settings?.showTopbarMultiSession
+        ) !== 'hide';
+  const mountMode =
+    options?.mountMode ||
+    normalizeWindowMountMode(settings?.windowMountMode, settings?.enableWindowOverlay);
+  const forceZone = isValidCapsuleMountZone(options?.forceZone) ? options.forceZone : null;
+  const fallbackZone =
+    forceZone || (mountMode === 'composer' ? DEFAULT_COMPOSER_MOUNT_ZONE : 'topbar');
+  const rawZones = forceZone ? {} : normalizeCapsuleItemZones(settings?.capsuleItemZones);
+
+  const byZone = new Map();
+  const ensureZone = (zoneId) => {
+    let bucket = byZone.get(zoneId);
+    if (!bucket) {
+      bucket = { zoneId, hasMulti: false, slots: [] };
+      byZone.set(zoneId, bucket);
+    }
+    return bucket;
+  };
+
+  if (includeMulti) {
+    const mz = rawZones.multi || fallbackZone;
+    ensureZone(mz).hasMulti = true;
+  }
+  for (const slotKey of slots) {
+    const sz = rawZones[slotKey] || fallbackZone;
+    ensureZone(sz).slots.push(slotKey);
+  }
+
+  const orderedZones = [];
+  for (const zoneId of CAPSULE_MOUNT_ZONES) {
+    const bucket = byZone.get(zoneId);
+    if (bucket && (bucket.hasMulti || bucket.slots.length > 0)) {
+      orderedZones.push(bucket);
+    }
+  }
+  const topbarBucket = byZone.get('topbar') || null;
+  const composerZones = orderedZones.filter((b) => isComposerMountZone(b.zoneId));
+  return {
+    mountMode,
+    fallbackZone,
+    byZone,
+    orderedZones,
+    topbarBucket,
+    composerZones,
+    hasTopbarItems: Boolean(
+      topbarBucket && (topbarBucket.hasMulti || topbarBucket.slots.length > 0)
+    ),
+    hasComposerItems: composerZones.length > 0,
+    isSplitAcrossZones: orderedZones.length > 1,
+  };
+}
+
+export function hasActiveComposerZoneItems(settings = null, options = undefined) {
+  const mountMode =
+    options?.mountMode ||
+    normalizeWindowMountMode(settings?.windowMountMode, settings?.enableWindowOverlay);
+  if (mountMode === 'sidebar') return false;
+  return groupCapsuleItemsByZone(settings, { ...options, mountMode }).hasComposerItems;
+}
+
+export function hasActiveTopbarZoneItems(settings = null, options = undefined) {
+  const mountMode =
+    options?.mountMode ||
+    normalizeWindowMountMode(settings?.windowMountMode, settings?.enableWindowOverlay);
+  if (mountMode === 'sidebar') return false;
+  return groupCapsuleItemsByZone(settings, { ...options, mountMode }).hasTopbarItems;
+}
+
+export function deriveMountSettingsFromItemZones(
+  itemZonesByKey,
+  slots,
+  options = undefined
+) {
+  const normalizedSlots = normalizeTopbarCapsuleSlots(slots);
+  const includeMulti = options?.includeMulti !== false;
+  const fallbackZone = isValidCapsuleMountZone(options?.fallbackZone)
+    ? options.fallbackZone
+    : 'topbar';
+  const activeKeys = includeMulti ? ['multi', ...normalizedSlots] : [...normalizedSlots];
+  const resolved = {};
+  let hasTopbar = false;
+  let hasComposer = false;
+  let allDefaultComposer = true;
+  let allTopbar = true;
+
+  for (const key of activeKeys) {
+    const raw = itemZonesByKey?.[key];
+    const zoneId = isValidCapsuleMountZone(raw) ? raw : fallbackZone;
+    resolved[key] = zoneId;
+    if (isComposerMountZone(zoneId)) {
+      hasComposer = true;
+      allTopbar = false;
+      if (zoneId !== DEFAULT_COMPOSER_MOUNT_ZONE) {
+        allDefaultComposer = false;
+      }
+    } else {
+      hasTopbar = true;
+      allDefaultComposer = false;
+    }
+  }
+
+  if (allTopbar || (!hasComposer && !hasTopbar)) {
+    return {
+      windowMountMode: 'dual',
+      enableWindowOverlay: true,
+      capsuleItemZones: {},
+    };
+  }
+  if (allDefaultComposer) {
+    return {
+      windowMountMode: 'composer',
+      enableWindowOverlay: true,
+      capsuleItemZones: {},
+    };
+  }
+  if (!hasTopbar && hasComposer) {
+    const nextZones = {};
+    for (const key of activeKeys) {
+      if (resolved[key] !== DEFAULT_COMPOSER_MOUNT_ZONE) {
+        nextZones[key] = resolved[key];
+      }
+    }
+    return {
+      windowMountMode: 'composer',
+      enableWindowOverlay: true,
+      capsuleItemZones: nextZones,
+    };
+  }
+  const nextZones = {};
+  for (const key of activeKeys) {
+    if (resolved[key] !== 'topbar') {
+      nextZones[key] = resolved[key];
+    }
+  }
+  return {
+    windowMountMode: 'dual',
+    enableWindowOverlay: true,
+    capsuleItemZones: nextZones,
+  };
 }
 
 export function getDefaultCliSlotConfig(slotKey) {
   const hasGaugeDefault =
     slotKey === 'context' ||
     slotKey === 'quota_auto' ||
+    slotKey === 'quota_current' ||
+    slotKey === 'gemini_quota' ||
+    slotKey === 'claude_quota' ||
     slotKey === 'gemini_5h' ||
     slotKey === 'gemini_weekly' ||
     slotKey === 'argon_weekly' ||
     slotKey === 'claude_5h' ||
     slotKey === 'claude_weekly';
-  return {
+  const base = {
     density: 'full',
     graphic: hasGaugeDefault ? 'pill' : 'text',
   };
+  if (CAPSULE_QUOTA_WINDOW_SLOT_KEYS.includes(slotKey)) {
+    base.quotaWindow = DEFAULT_CAPSULE_QUOTA_WINDOW;
+  }
+  return base;
 }
 
 export function resolveCliSlotConfig(slotKey, settings = null) {
@@ -2002,7 +2625,11 @@ export function resolveCliSlotConfig(slotKey, settings = null) {
   const canGraphic = CAPSULE_PCT_SLOT_KEYS.includes(slotKey);
   const graphic =
     canGraphic && CLI_GRAPHIC_MODES.includes(raw.graphic) ? raw.graphic : def.graphic;
-  return { density, graphic };
+  const out = { density, graphic };
+  if (CAPSULE_QUOTA_WINDOW_SLOT_KEYS.includes(slotKey)) {
+    out.quotaWindow = normalizeCapsuleQuotaWindow(raw.quotaWindow);
+  }
+  return out;
 }
 
 export function normalizeCliSlotConfigs(raw) {
@@ -2017,8 +2644,11 @@ export function normalizeCliSlotConfigs(raw) {
     const canGraphic = CAPSULE_PCT_SLOT_KEYS.includes(key);
     const graphic =
       canGraphic && CLI_GRAPHIC_MODES.includes(val.graphic) ? val.graphic : def.graphic;
-    if (density !== def.density || graphic !== def.graphic) {
-      out[key] = { density, graphic };
+    const hasQuotaWindow = CAPSULE_QUOTA_WINDOW_SLOT_KEYS.includes(key);
+    const quotaWindow = hasQuotaWindow ? normalizeCapsuleQuotaWindow(val.quotaWindow) : undefined;
+    const windowChanged = hasQuotaWindow && quotaWindow !== def.quotaWindow;
+    if (density !== def.density || graphic !== def.graphic || windowChanged) {
+      out[key] = windowChanged ? { density, graphic, quotaWindow } : { density, graphic };
     }
   }
   return out;
@@ -2099,6 +2729,7 @@ export function normalizeModuleConfigs(raw) {
       'showBar',
       'showAgentPills',
       'hideZeroChannels',
+      'showLegendPct',
       'showFreeChannel',
     ]) {
       if (typeof src[boolKey] === 'boolean' && src[boolKey] !== def[boolKey]) {
@@ -2224,7 +2855,7 @@ export function normalizeStepColumnConfigs(raw) {
     if (STEP_COLORABLE_COLUMN_KEYS.includes(colKey) && typeof cfg.color === 'boolean') {
       entry.color = cfg.color;
     }
-    if (STEP_UNIT_COLUMN_KEYS.includes(colKey) && cfg.density === 'compact') {
+    if (STEP_DENSITY_COLUMN_KEYS.includes(colKey) && cfg.density === 'compact') {
       entry.density = 'compact';
     }
     if (Object.keys(entry).length > 0) {
@@ -2232,6 +2863,463 @@ export function normalizeStepColumnConfigs(raw) {
     }
   }
   return out;
+}
+
+export const CONSUMPTION_MODULE_KEYS = Object.freeze([
+  'overview',
+  'trend',
+  'ranking',
+  'congestion',
+  'sources',
+  'monthly',
+  'safety',
+]);
+export const DEFAULT_CONSUMPTION_MODULES = CONSUMPTION_MODULE_KEYS;
+
+export const CONSUMPTION_OVERVIEW_METRIC_KEYS = Object.freeze([
+  'total_tokens',
+  'est_cost',
+  'cache_hit_rate',
+  'new_input',
+  'cache_read',
+  'output_usage',
+  'saved_cost',
+  'thinking_tokens',
+  'response_tokens',
+  'avg_tokens_call',
+  'avg_cost_call',
+  'avg_tps',
+  'avg_ttft',
+]);
+export const DEFAULT_CONSUMPTION_OVERVIEW_METRICS = Object.freeze([
+  'total_tokens',
+  'est_cost',
+  'cache_hit_rate',
+  'new_input',
+  'cache_read',
+  'output_usage',
+]);
+export const MIN_CONSUMPTION_OVERVIEW_METRICS = 1;
+export const MAX_CONSUMPTION_OVERVIEW_METRICS = 9;
+
+export const CONSUMPTION_TIME_RANGE_KEYS = Object.freeze([
+  'cycle',
+  'today',
+  '24h',
+  '7d',
+  '14d',
+  '30d',
+  'all',
+  'custom',
+]);
+export const DEFAULT_CONSUMPTION_TIME_RANGES = CONSUMPTION_TIME_RANGE_KEYS;
+
+export const CONSUMPTION_DEFAULT_RANGE_KEYS = Object.freeze([
+  'last',
+  'cycle',
+  'today',
+  '24h',
+  '7d',
+  '14d',
+  '30d',
+  'all',
+]);
+export const DEFAULT_CONSUMPTION_DEFAULT_RANGE = 'last';
+
+export const CONSUMPTION_RANKING_TAB_KEYS = Object.freeze(['models', 'workspaces', 'sessions']);
+export const CONSUMPTION_MODELS_SORT_KEYS = Object.freeze(['tokens', 'cost', 'speed', 'calls']);
+export const CONSUMPTION_OTHER_SORT_KEYS = Object.freeze(['cost', 'tokens']);
+export const CONSUMPTION_HEATMAP_MODES = Object.freeze(['day', 'week', 'month', 'all']);
+export const CONSUMPTION_TREND_THRESHOLD_MODES = Object.freeze(['auto', 'line']);
+export const CONSUMPTION_LIST_LIMIT_OPTIONS = Object.freeze([3, 5, 10, 0]);
+
+export const DEFAULT_CONSUMPTION_MODULE_CONFIGS = Object.freeze({
+  toolbar: Object.freeze({
+    showDateSpan: true,
+    showExport: true,
+  }),
+  overview: Object.freeze({
+    showHeader: true,
+    showSegBar: true,
+  }),
+  trend: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    showRangeBadge: true,
+    showHint: true,
+    heatmapThresholdMode: 'auto',
+    defaultHeatmapMode: 'day',
+  }),
+  ranking: Object.freeze({
+    showHeader: true,
+    visibleTabs: CONSUMPTION_RANKING_TAB_KEYS,
+    defaultTab: 'models',
+    showSortBar: true,
+    defaultModelsSort: 'tokens',
+    defaultOtherSort: 'cost',
+    modelsLimit: 5,
+    showSharePill: true,
+    showTotalTokens: true,
+    showCost: true,
+    showSegBar: true,
+    showTokenFoot: true,
+    showPerfFoot: true,
+  }),
+  congestion: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    showRangeBadge: true,
+    showLegend: true,
+    showColHeader: true,
+    showBaselineCol: true,
+    modelsLimit: 5,
+  }),
+  sources: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    showHint: true,
+    showSharePill: true,
+    showTotalTokens: true,
+    showCost: true,
+    showSegBar: true,
+    showCalls: true,
+  }),
+  monthly: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    showYearBadge: true,
+    showHint: true,
+    showTopCost: true,
+    showBottomTokens: true,
+  }),
+  safety: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    showRangeBadge: true,
+    showAlertBanner: true,
+    showBottomRow: true,
+    showSegBar: true,
+  }),
+});
+
+const CONSUMPTION_MODULE_KEY_SET = new Set(CONSUMPTION_MODULE_KEYS);
+const CONSUMPTION_OVERVIEW_METRIC_SET = new Set(CONSUMPTION_OVERVIEW_METRIC_KEYS);
+const CONSUMPTION_TIME_RANGE_SET = new Set(CONSUMPTION_TIME_RANGE_KEYS);
+const CONSUMPTION_DEFAULT_RANGE_SET = new Set(CONSUMPTION_DEFAULT_RANGE_KEYS);
+const CONSUMPTION_RANKING_TAB_SET = new Set(CONSUMPTION_RANKING_TAB_KEYS);
+const CONSUMPTION_MODELS_SORT_SET = new Set(CONSUMPTION_MODELS_SORT_KEYS);
+const CONSUMPTION_OTHER_SORT_SET = new Set(CONSUMPTION_OTHER_SORT_KEYS);
+const CONSUMPTION_HEATMAP_MODE_SET = new Set(CONSUMPTION_HEATMAP_MODES);
+const CONSUMPTION_TREND_THRESHOLD_SET = new Set(CONSUMPTION_TREND_THRESHOLD_MODES);
+const CONSUMPTION_LIST_LIMIT_SET = new Set(CONSUMPTION_LIST_LIMIT_OPTIONS);
+
+export function normalizeConsumptionModules(raw) {
+  if (!Array.isArray(raw)) return [...DEFAULT_CONSUMPTION_MODULES];
+  if (raw.length === 0) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const key = String(item || '').trim();
+    if (!CONSUMPTION_MODULE_KEY_SET.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out.length > 0 ? out : [...DEFAULT_CONSUMPTION_MODULES];
+}
+
+export function normalizeConsumptionOverviewMetrics(raw) {
+  if (!Array.isArray(raw)) return [...DEFAULT_CONSUMPTION_OVERVIEW_METRICS];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const key = String(item || '').trim();
+    if (!CONSUMPTION_OVERVIEW_METRIC_SET.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+    if (out.length >= MAX_CONSUMPTION_OVERVIEW_METRICS) break;
+  }
+  return out.length >= MIN_CONSUMPTION_OVERVIEW_METRICS
+    ? out
+    : [...DEFAULT_CONSUMPTION_OVERVIEW_METRICS];
+}
+
+export function normalizeConsumptionTimeRanges(raw) {
+  if (!Array.isArray(raw)) return [...DEFAULT_CONSUMPTION_TIME_RANGES];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const key = String(item || '').trim();
+    if (!CONSUMPTION_TIME_RANGE_SET.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out.length > 0 ? out : [...DEFAULT_CONSUMPTION_TIME_RANGES];
+}
+
+export function normalizeConsumptionDefaultRange(raw) {
+  const key = String(raw || '').trim();
+  return CONSUMPTION_DEFAULT_RANGE_SET.has(key) ? key : DEFAULT_CONSUMPTION_DEFAULT_RANGE;
+}
+
+function normalizeConsumptionListLimit(raw, fallback = 5) {
+  const n = Number(raw);
+  return Number.isInteger(n) && CONSUMPTION_LIST_LIMIT_SET.has(n) ? n : fallback;
+}
+
+function normalizeConsumptionBoolDiffs(src, def, keys) {
+  const out = {};
+  for (const key of keys) {
+    if (typeof src[key] === 'boolean' && src[key] !== def[key]) {
+      out[key] = src[key];
+    }
+  }
+  return out;
+}
+
+export function normalizeConsumptionModuleConfigs(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+
+  if (raw.toolbar && typeof raw.toolbar === 'object' && !Array.isArray(raw.toolbar)) {
+    const tb = normalizeConsumptionBoolDiffs(
+      raw.toolbar,
+      DEFAULT_CONSUMPTION_MODULE_CONFIGS.toolbar,
+      ['showDateSpan', 'showExport']
+    );
+    if (Object.keys(tb).length > 0) out.toolbar = tb;
+  }
+
+  if (raw.overview && typeof raw.overview === 'object' && !Array.isArray(raw.overview)) {
+    const ov = normalizeConsumptionBoolDiffs(
+      raw.overview,
+      DEFAULT_CONSUMPTION_MODULE_CONFIGS.overview,
+      ['showHeader', 'showSegBar']
+    );
+    if (Object.keys(ov).length > 0) out.overview = ov;
+  }
+
+  if (raw.trend && typeof raw.trend === 'object' && !Array.isArray(raw.trend)) {
+    const src = raw.trend;
+    const def = DEFAULT_CONSUMPTION_MODULE_CONFIGS.trend;
+    const tr = normalizeConsumptionBoolDiffs(src, def, [
+      'showHeader',
+      'showTitle',
+      'showRangeBadge',
+      'showHint',
+    ]);
+    const tm = String(src.heatmapThresholdMode || '').trim();
+    if (CONSUMPTION_TREND_THRESHOLD_SET.has(tm) && tm !== def.heatmapThresholdMode) {
+      tr.heatmapThresholdMode = tm;
+    }
+    const hm = String(src.defaultHeatmapMode || '').trim();
+    if (CONSUMPTION_HEATMAP_MODE_SET.has(hm) && hm !== def.defaultHeatmapMode) {
+      tr.defaultHeatmapMode = hm;
+    }
+    if (Object.keys(tr).length > 0) out.trend = tr;
+  }
+
+  if (raw.ranking && typeof raw.ranking === 'object' && !Array.isArray(raw.ranking)) {
+    const src = raw.ranking;
+    const def = DEFAULT_CONSUMPTION_MODULE_CONFIGS.ranking;
+    const rk = normalizeConsumptionBoolDiffs(src, def, [
+      'showHeader',
+      'showSortBar',
+      'showSharePill',
+      'showTotalTokens',
+      'showCost',
+      'showSegBar',
+      'showTokenFoot',
+      'showPerfFoot',
+    ]);
+    if (Array.isArray(src.visibleTabs)) {
+      const seen = new Set();
+      const tabs = [];
+      for (const item of src.visibleTabs) {
+        const k = String(item || '').trim();
+        if (!CONSUMPTION_RANKING_TAB_SET.has(k) || seen.has(k)) continue;
+        seen.add(k);
+        tabs.push(k);
+      }
+      if (
+        tabs.length > 0 &&
+        (tabs.length !== def.visibleTabs.length || tabs.some((t, i) => t !== def.visibleTabs[i]))
+      ) {
+        rk.visibleTabs = tabs;
+      }
+    }
+    const effectiveTabs = rk.visibleTabs || def.visibleTabs;
+    const dt = String(src.defaultTab || '').trim();
+    if (CONSUMPTION_RANKING_TAB_SET.has(dt) && effectiveTabs.includes(dt) && dt !== def.defaultTab) {
+      rk.defaultTab = dt;
+    } else if (!effectiveTabs.includes(def.defaultTab) && effectiveTabs[0] !== def.defaultTab) {
+      rk.defaultTab = effectiveTabs[0];
+    }
+    const ms = String(src.defaultModelsSort || '').trim();
+    if (CONSUMPTION_MODELS_SORT_SET.has(ms) && ms !== def.defaultModelsSort) {
+      rk.defaultModelsSort = ms;
+    }
+    const os = String(src.defaultOtherSort || '').trim();
+    if (CONSUMPTION_OTHER_SORT_SET.has(os) && os !== def.defaultOtherSort) {
+      rk.defaultOtherSort = os;
+    }
+    if (src.modelsLimit !== undefined) {
+      const lim = normalizeConsumptionListLimit(src.modelsLimit, def.modelsLimit);
+      if (lim !== def.modelsLimit) rk.modelsLimit = lim;
+    }
+    if (Object.keys(rk).length > 0) out.ranking = rk;
+  }
+
+  if (raw.congestion && typeof raw.congestion === 'object' && !Array.isArray(raw.congestion)) {
+    const src = raw.congestion;
+    const def = DEFAULT_CONSUMPTION_MODULE_CONFIGS.congestion;
+    const cg = normalizeConsumptionBoolDiffs(src, def, [
+      'showHeader',
+      'showTitle',
+      'showRangeBadge',
+      'showLegend',
+      'showColHeader',
+      'showBaselineCol',
+    ]);
+    if (src.modelsLimit !== undefined) {
+      const lim = normalizeConsumptionListLimit(src.modelsLimit, def.modelsLimit);
+      if (lim !== def.modelsLimit) cg.modelsLimit = lim;
+    }
+    if (Object.keys(cg).length > 0) out.congestion = cg;
+  }
+
+  if (raw.sources && typeof raw.sources === 'object' && !Array.isArray(raw.sources)) {
+    const sc = normalizeConsumptionBoolDiffs(
+      raw.sources,
+      DEFAULT_CONSUMPTION_MODULE_CONFIGS.sources,
+      [
+        'showHeader',
+        'showTitle',
+        'showHint',
+        'showSharePill',
+        'showTotalTokens',
+        'showCost',
+        'showSegBar',
+        'showCalls',
+      ]
+    );
+    if (Object.keys(sc).length > 0) out.sources = sc;
+  }
+
+  if (raw.monthly && typeof raw.monthly === 'object' && !Array.isArray(raw.monthly)) {
+    const mo = normalizeConsumptionBoolDiffs(
+      raw.monthly,
+      DEFAULT_CONSUMPTION_MODULE_CONFIGS.monthly,
+      ['showHeader', 'showTitle', 'showYearBadge', 'showHint', 'showTopCost', 'showBottomTokens']
+    );
+    if (Object.keys(mo).length > 0) out.monthly = mo;
+  }
+
+  if (raw.safety && typeof raw.safety === 'object' && !Array.isArray(raw.safety)) {
+    const sf = normalizeConsumptionBoolDiffs(
+      raw.safety,
+      DEFAULT_CONSUMPTION_MODULE_CONFIGS.safety,
+      [
+        'showHeader',
+        'showTitle',
+        'showRangeBadge',
+        'showAlertBanner',
+        'showBottomRow',
+        'showSegBar',
+      ]
+    );
+    if (Object.keys(sf).length > 0) out.safety = sf;
+  }
+
+  return out;
+}
+
+export function resolveEffectiveConsumptionModuleConfigs(settings = {}) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  const sparse = normalizeConsumptionModuleConfigs(s.consumptionModuleConfigs);
+  const rankTabs = sparse.ranking?.visibleTabs
+    ? [...sparse.ranking.visibleTabs]
+    : [...DEFAULT_CONSUMPTION_MODULE_CONFIGS.ranking.visibleTabs];
+  const rawDefaultTab = sparse.ranking?.defaultTab || DEFAULT_CONSUMPTION_MODULE_CONFIGS.ranking.defaultTab;
+  return {
+    toolbar: { ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.toolbar, ...(sparse.toolbar || {}) },
+    overview: { ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.overview, ...(sparse.overview || {}) },
+    trend: { ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.trend, ...(sparse.trend || {}) },
+    ranking: {
+      ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.ranking,
+      ...(sparse.ranking || {}),
+      visibleTabs: rankTabs,
+      defaultTab: rankTabs.includes(rawDefaultTab) ? rawDefaultTab : rankTabs[0],
+    },
+    congestion: { ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.congestion, ...(sparse.congestion || {}) },
+    sources: { ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.sources, ...(sparse.sources || {}) },
+    monthly: { ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.monthly, ...(sparse.monthly || {}) },
+    safety: { ...DEFAULT_CONSUMPTION_MODULE_CONFIGS.safety, ...(sparse.safety || {}) },
+  };
+}
+
+export const ALL_CONSUMPTION_COMPUTE_FLAGS = Object.freeze({
+  any: true,
+  overview: true,
+  trend: true,
+  ranking: true,
+  congestion: true,
+  sources: true,
+  monthly: true,
+  safety: true,
+  modelBreakdown: true,
+  topConversations: true,
+  topWorkspaces: true,
+  presetRanges: Object.freeze(['cycle', 'today', '24h', '7d', '14d', '30d', 'all']),
+  sig: '11111111111|cycle,today,24h,7d,14d,30d,all',
+});
+
+export function resolveConsumptionComputeFlags(settings) {
+  if (!settings || typeof settings !== 'object') return ALL_CONSUMPTION_COMPUTE_FLAGS;
+  const mods = normalizeConsumptionModules(settings.consumptionModules);
+  const modSet = new Set(mods);
+  const any = mods.length > 0;
+  const overview = modSet.has('overview');
+  const trend = modSet.has('trend');
+  const ranking = modSet.has('ranking');
+  const congestion = modSet.has('congestion');
+  const sources = modSet.has('sources');
+  const monthly = modSet.has('monthly');
+  const safety = modSet.has('safety');
+  const effCfgs = any ? resolveEffectiveConsumptionModuleConfigs(settings) : null;
+  const rankTabs = ranking && Array.isArray(effCfgs?.ranking?.visibleTabs)
+    ? effCfgs.ranking.visibleTabs
+    : [];
+  const topConversations = ranking && rankTabs.includes('sessions');
+  const topWorkspaces = ranking && rankTabs.includes('workspaces');
+  const rankingModels = ranking && rankTabs.includes('models');
+  const showExport = Boolean(any && effCfgs?.toolbar?.showExport !== false);
+  const ovMetrics = overview
+    ? normalizeConsumptionOverviewMetrics(settings.consumptionOverviewMetrics)
+    : [];
+  const overviewNeedsModelSpeed =
+    overview && (ovMetrics.includes('avg_tps') || ovMetrics.includes('avg_ttft'));
+  const modelBreakdown = Boolean(
+    any && (rankingModels || overviewNeedsModelSpeed || showExport)
+  );
+  const presetRanges = any
+    ? normalizeConsumptionTimeRanges(settings.consumptionTimeRanges).filter((k) => k !== 'custom')
+    : [];
+  const sig = `${any ? 1 : 0}${overview ? 1 : 0}${trend ? 1 : 0}${ranking ? 1 : 0}${congestion ? 1 : 0}${sources ? 1 : 0}${monthly ? 1 : 0}${safety ? 1 : 0}${modelBreakdown ? 1 : 0}${topConversations ? 1 : 0}${topWorkspaces ? 1 : 0}|${presetRanges.join(',')}`;
+  return {
+    any,
+    overview,
+    trend,
+    ranking,
+    congestion,
+    sources,
+    monthly,
+    safety,
+    modelBreakdown,
+    topConversations,
+    topWorkspaces,
+    presetRanges,
+    sig,
+  };
 }
 
 export function normalizeStructurePresetSnapshot(raw) {
@@ -2250,6 +3338,7 @@ export function normalizeStructurePresetSnapshot(raw) {
     multiSessionCapsuleStyle: normalizeMultiSessionCapsuleStyle(s.multiSessionCapsuleStyle),
     topbarCapsuleSlots: normalizeTopbarCapsuleSlots(s.topbarCapsuleSlots),
     capsuleSlotConfigs: normalizeCapsuleSlotConfigs(s.capsuleSlotConfigs),
+    capsuleItemZones: normalizeCapsuleItemZones(s.capsuleItemZones),
     capsuleHoverMode: normalizeCapsuleHoverMode(s.capsuleHoverMode),
     hoverInteractive: normalizeHoverInteractive(s.hoverInteractive),
     capsuleClickAction: normalizeCapsuleClickAction(s.capsuleClickAction),
@@ -2271,6 +3360,11 @@ export function normalizeStructurePresetSnapshot(raw) {
     quotaDisplayMode: normalizeQuotaDisplayMode(s.quotaDisplayMode),
     quotaResetTimeFormat: normalizeQuotaResetTimeFormat(s.quotaResetTimeFormat),
     quotaPaceMarker: normalizeQuotaPaceMarker(s.quotaPaceMarker),
+    consumptionModules: normalizeConsumptionModules(s.consumptionModules),
+    consumptionOverviewMetrics: normalizeConsumptionOverviewMetrics(s.consumptionOverviewMetrics),
+    consumptionTimeRanges: normalizeConsumptionTimeRanges(s.consumptionTimeRanges),
+    consumptionDefaultRange: normalizeConsumptionDefaultRange(s.consumptionDefaultRange),
+    consumptionModuleConfigs: normalizeConsumptionModuleConfigs(s.consumptionModuleConfigs),
     stepTableColumns: normalizeStepTableColumns(s.stepTableColumns),
     stepColumnConfigs: normalizeStepColumnConfigs(s.stepColumnConfigs),
     metricStageRules: normalizeMetricStageRules(s.metricStageRules),
@@ -2334,6 +3428,13 @@ export const BUILT_IN_STRUCTURE_PRESETS = Object.freeze({
         },
       },
       quotaDisplayMode: 'remaining',
+      consumptionModules: ['overview', 'trend', 'ranking'],
+      consumptionTimeRanges: ['cycle', 'today', '7d', '30d', 'all'],
+      consumptionOverviewMetrics: ['total_tokens', 'est_cost', 'cache_hit_rate'],
+      consumptionModuleConfigs: {
+        overview: { showSegBar: false },
+        ranking: { visibleTabs: ['models'], showTokenFoot: false, showPerfFoot: false },
+      },
     })
   ),
 });
@@ -2480,27 +3581,7 @@ export function isValidNetworkProxyBypass(raw) {
 }
 
 /**
- * 归一化强制 HTTP/1.1（`GODEBUG=http2client=0`）缓解开关（默认 `false`）。
- *
- * @param {unknown} val
- * @returns {boolean}
- */
-export function normalizeNetworkProxyForceHttp1(val) {
-  return val === true;
-}
-
-/**
- * 归一化冷启动自动重启并注入代理开关（默认 `false`）。
- *
- * @param {unknown} val
- * @returns {boolean}
- */
-export function normalizeNetworkProxyAutoRelaunch(val) {
-  return val === true;
-}
-
-/**
- * 判断应用独立代理功能是否可用（已作为常规功能常驻开放，保留导出以维持向后兼容）。
+ * 判断插件代理功能是否可用（已作为常规功能常驻开放，保留导出以维持向后兼容）。
  *
  * @returns {boolean}
  */
@@ -2509,7 +3590,7 @@ export function isNetworkProxyGateOpen() {
 }
 
 /**
- * 判断应用独立代理当前是否处于有效启用状态（非 `'off'` 且手动模式具有有效地址）。
+ * 判断插件代理当前是否处于有效启用状态（非 `'off'` 且手动模式具有有效地址）。
  *
  * @param {Record<string, unknown> | null | undefined} settings
  * @returns {boolean}
@@ -2520,4 +3601,286 @@ export function isNetworkProxyFeatureActive(settings) {
   if (mode === 'system') return true;
   if (mode === 'manual') return Boolean(normalizeNetworkProxyUrl(settings.networkProxyUrl));
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// 主会话 Prompt Cache 临期预警设置（纯本地估算、默认关闭、在运行设置中手动开启）
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_PROMPT_CACHE_ALERT_ENABLED = false;
+export const DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT = 50;
+export const PROMPT_CACHE_MIN_CONTEXT_PCT_PRESETS = Object.freeze([
+  0,
+  20,
+  30,
+  40,
+  50,
+  60,
+  70,
+  80,
+  90,
+]);
+export const DEFAULT_PROMPT_CACHE_WARN_BEFORE_SEC = 60;
+export const PROMPT_CACHE_WARN_BEFORE_PRESETS = Object.freeze([30, 60, 90, 120, 180]);
+export const DEFAULT_PROMPT_CACHE_OVERLAY_ALERT = true;
+export const DEFAULT_PROMPT_CACHE_OVERLAY_GLOW = true;
+export const DEFAULT_PROMPT_CACHE_DESKTOP_NOTIFY = false;
+export const DEFAULT_PROMPT_CACHE_AUTO_COMPACT_ENABLED = false;
+export const DEFAULT_PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT = 60;
+export const PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT_PRESETS = Object.freeze([
+  30,
+  40,
+  50,
+  60,
+  70,
+  80,
+  90,
+]);
+export const DEFAULT_PROMPT_CACHE_AUTO_COMPACT_BEFORE_SEC = 30;
+export const PROMPT_CACHE_AUTO_COMPACT_BEFORE_PRESETS = Object.freeze([
+  15,
+  20,
+  30,
+  45,
+  60,
+  90,
+  120,
+]);
+export const PROMPT_CACHE_FAMILIES = Object.freeze(['Claude', 'Gemini', 'GPT', 'Other']);
+export const DEFAULT_PROMPT_CACHE_FAMILY_TTL_SEC = Object.freeze({
+  Claude: 300,
+  Gemini: 300,
+  GPT: 300,
+  Other: 0,
+});
+export const PROMPT_CACHE_TTL_PRESET_SECONDS = Object.freeze([
+  0,
+  120,
+  180,
+  240,
+  300,
+  480,
+  600,
+  900,
+  1800,
+  3600,
+]);
+export const MIN_PROMPT_CACHE_TTL_SEC = 60;
+export const MAX_PROMPT_CACHE_TTL_SEC = 7200;
+const MAX_PROMPT_CACHE_MODEL_OVERRIDES = 128;
+const PROMPT_CACHE_MODEL_KEY_RE =
+  /^(?:model:[a-z0-9][a-z0-9._-]{0,119}|MODEL_[A-Z0-9_]{1,120})$/;
+
+export function normalizePromptCacheAlertEnabled(val) {
+  return val === true;
+}
+
+export function normalizePromptCacheMinContextPct(val) {
+  if (val === undefined || val === null || val === '') {
+    return DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT;
+  }
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT;
+  return Math.min(100, Math.round(num));
+}
+
+export function normalizePromptCacheWarnBeforeSec(val) {
+  if (val === undefined || val === null || val === '') {
+    return DEFAULT_PROMPT_CACHE_WARN_BEFORE_SEC;
+  }
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_PROMPT_CACHE_WARN_BEFORE_SEC;
+  return Math.max(15, Math.min(600, Math.round(num)));
+}
+
+export function normalizePromptCacheOverlayAlert(val) {
+  return val !== false;
+}
+
+export function normalizePromptCacheOverlayGlow(val, fallback = DEFAULT_PROMPT_CACHE_OVERLAY_GLOW) {
+  if (val === undefined || val === null) {
+    return fallback !== false;
+  }
+  return val !== false;
+}
+
+export function normalizePromptCacheDesktopNotify(val) {
+  return val === true;
+}
+
+export function normalizePromptCacheAutoCompactEnabled(val) {
+  return val === true;
+}
+
+export function normalizePromptCacheAutoCompactMinContextPct(val) {
+  if (val === undefined || val === null || val === '') {
+    return DEFAULT_PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT;
+  }
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return DEFAULT_PROMPT_CACHE_AUTO_COMPACT_MIN_CONTEXT_PCT;
+  return Math.min(100, Math.round(num));
+}
+
+export function normalizePromptCacheAutoCompactBeforeSec(val) {
+  if (val === undefined || val === null || val === '') {
+    return DEFAULT_PROMPT_CACHE_AUTO_COMPACT_BEFORE_SEC;
+  }
+  const num = Number(val);
+  if (!Number.isFinite(num) || num <= 0) return DEFAULT_PROMPT_CACHE_AUTO_COMPACT_BEFORE_SEC;
+  return Math.max(15, Math.min(300, Math.round(num)));
+}
+
+export function isPromptCacheAutoCompactGateOpen(settings) {
+  return Boolean(
+    isRiskyAutoCompactEntryOpen(settings) && settings.promptCacheAutoCompactRiskAccepted === true
+  );
+}
+
+export function isPromptCacheAutoCompactActive(settings) {
+  return (
+    isPromptCacheAutoCompactGateOpen(settings) &&
+    normalizePromptCacheAutoCompactEnabled(settings?.promptCacheAutoCompactEnabled)
+  );
+}
+
+export function normalizePromptCacheTtlSeconds(val, fallback = null) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  if (num === 0) return 0;
+  return Math.max(MIN_PROMPT_CACHE_TTL_SEC, Math.min(MAX_PROMPT_CACHE_TTL_SEC, Math.round(num)));
+}
+
+export function normalizePromptCacheFamilyTtlSec(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const out = {};
+  for (const family of PROMPT_CACHE_FAMILIES) {
+    const defVal = DEFAULT_PROMPT_CACHE_FAMILY_TTL_SEC[family];
+    const parsed = normalizePromptCacheTtlSeconds(src[family], defVal);
+    out[family] = parsed === null ? defVal : parsed;
+  }
+  return out;
+}
+
+export function normalizePromptCacheModelTtlSec(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const out = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(src)) {
+    if (count >= MAX_PROMPT_CACHE_MODEL_OVERRIDES) break;
+    const key = String(rawKey || '').trim();
+    if (!PROMPT_CACHE_MODEL_KEY_RE.test(key)) continue;
+    const parsed = normalizePromptCacheTtlSeconds(rawVal, null);
+    if (parsed === null) continue;
+    out[key] = parsed;
+    count += 1;
+  }
+  return out;
+}
+
+export function normalizePromptCacheFamilyName(rawFamily) {
+  const text = String(rawFamily || '').trim().toLowerCase();
+  if (text === 'claude' || text.includes('anthropic')) return 'Claude';
+  if (text === 'gemini' || text.includes('google')) return 'Gemini';
+  if (text === 'gpt' || text.includes('openai')) return 'GPT';
+  return 'Other';
+}
+
+/**
+ * 将主会话模型标识归一为与上下文窗口配置一致的 `model:<baseId>` 模型组 ID
+ * （例如 `gemini-4-carbon-high` -> `model:gemini-4-carbon`、`claude-opus-5-5-max` -> `model:claude-opus-5-5`）。
+ *
+ * @param {{ modelKey?: string, modelUpstream?: string, modelLabel?: string }} [info]
+ * @returns {string}
+ */
+export function derivePromptCacheModelGroupId({
+  modelKey = '',
+  modelUpstream = '',
+  modelLabel = '',
+} = {}) {
+  const cleanUpstream = String(modelUpstream || '')
+    .trim()
+    .replace(/·(?:压缩|Compact)\s*$/iu, '')
+    .replace(/\s*\[[^\]]+\]\s*$/, '')
+    .trim()
+    .toLowerCase();
+  const pickSlug = (raw) => {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s || /^model_placeholder_/i.test(s) || s === 'unknown') return '';
+    const stripped = s
+      .replace(/-(?:extra-high|extra-low|low|medium|high|xhigh|extra|max)$/i, '')
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    return stripped && /^[a-z0-9][a-z0-9._-]{0,119}$/.test(stripped) ? `model:${stripped}` : '';
+  };
+  const fromUpstream = pickSlug(cleanUpstream);
+  if (fromUpstream) return fromUpstream;
+
+  const cleanKey = String(modelKey || '').trim();
+  if (/^MODEL_[A-Z0-9_]{1,120}$/.test(cleanKey) && cleanKey !== 'MODEL_UNSPECIFIED' && cleanKey !== 'MODEL_UNKNOWN') {
+    return cleanKey;
+  }
+  const fromKey = pickSlug(cleanKey);
+  if (fromKey) return fromKey;
+
+  const cleanLabel = String(modelLabel || '')
+    .trim()
+    .replace(/\s*\[[^\]]+\]\s*$/, '')
+    .replace(/\s*\((?:Max|XHigh|High|Medium|Low|Extra[ -]High|Extra[ -]Low|Extra)\)\s*$/i, '')
+    .trim();
+  return pickSlug(cleanLabel);
+}
+
+/**
+ * 按「模型组精确覆盖 > 原始模型键覆盖 > 模型家族默认」解析主会话当前模型的参考缓存时间（秒）。
+ *
+ * @param {{ modelGroupId?: string, modelKey?: string, modelFamily?: string } | null | undefined} info
+ * @param {Record<string, unknown> | null | undefined} settings
+ * @returns {{ ttlSec: number, source: 'model' | 'family' | 'disabled', family: string, familyDefaultSec: number }}
+ */
+export function resolvePromptCacheTtlSec(info, settings = null) {
+  const family = normalizePromptCacheFamilyName(info?.modelFamily);
+  const familyMap = normalizePromptCacheFamilyTtlSec(settings?.promptCacheFamilyTtlSec);
+  const modelMap = normalizePromptCacheModelTtlSec(settings?.promptCacheModelTtlSec);
+  const familyDefaultSec = Number(familyMap[family] ?? 0);
+  const groupId = String(info?.modelGroupId || '').trim();
+  const modelKey = String(info?.modelKey || '').trim();
+
+  if (groupId && Object.prototype.hasOwnProperty.call(modelMap, groupId)) {
+    const val = Number(modelMap[groupId]);
+    return {
+      ttlSec: val,
+      source: val > 0 ? 'model' : 'disabled',
+      family,
+      familyDefaultSec,
+    };
+  }
+  if (groupId.endsWith('-thinking')) {
+    const baseGroupId = groupId.slice(0, -'-thinking'.length);
+    if (baseGroupId && Object.prototype.hasOwnProperty.call(modelMap, baseGroupId)) {
+      const val = Number(modelMap[baseGroupId]);
+      return {
+        ttlSec: val,
+        source: val > 0 ? 'model' : 'disabled',
+        family,
+        familyDefaultSec,
+      };
+    }
+  }
+  if (modelKey && Object.prototype.hasOwnProperty.call(modelMap, modelKey)) {
+    const val = Number(modelMap[modelKey]);
+    return {
+      ttlSec: val,
+      source: val > 0 ? 'model' : 'disabled',
+      family,
+      familyDefaultSec,
+    };
+  }
+  return {
+    ttlSec: familyDefaultSec,
+    source: familyDefaultSec > 0 ? 'family' : 'disabled',
+    family,
+    familyDefaultSec,
+  };
 }

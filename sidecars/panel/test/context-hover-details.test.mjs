@@ -447,3 +447,273 @@ test('positionFloatingPopup clamps maxHeight to available side space so rich hov
     globalThis.window = origWin;
   }
 });
+
+test('Issue #148: multi-image and large tool-output breakdowns (<0.5 ratio) rescale to API prompt tokens while anchoring static channels, surviving 5-min cache expiry, and rejecting omitted-cache partial gateways', async () => {
+  const mkBreakdownGroups = ({ toolResults = 455_900, assistant = 60_500, checkpoint = 10_000 } = {}) => [
+    { type: 'TOKEN_TYPE_SYSTEM_PROMPT', name: 'System Prompt', numTokens: 8_800 },
+    { type: 'TOKEN_TYPE_TOOLS', name: 'Tools', numTokens: 9_600 },
+    { type: 'TOKEN_TYPE_RULES', name: 'Rules', numTokens: 7_700 },
+    { type: 'TOKEN_TYPE_SKILLS', name: 'Skills', numTokens: 3_500 },
+    { type: 'TOKEN_TYPE_MCP_TOOLS', name: 'Mcp Tools', numTokens: 124 },
+    {
+      type: 'TOKEN_TYPE_CHAT_MESSAGES',
+      name: 'Chat Messages',
+      numTokens: checkpoint + toolResults + assistant,
+      children: [
+        ...(checkpoint > 0 ? [{ name: '199: CHECKPOINT', numTokens: checkpoint }] : []),
+        ...(toolResults > 0 ? [{ name: '250: VIEW_FILE', numTokens: toolResults }] : []),
+        ...(assistant > 0 ? [{ name: '252: PLANNER_RESPONSE', numTokens: assistant }] : []),
+      ],
+    },
+  ];
+
+  // Reproduce screenshot & Issue #148 scenario:
+  // #199 compaction -> #200 clean post-compaction anchor (29,400 API vs 39,724 offline = 0.740) ->
+  // #253 heavy screenshot/tool-output turn (199,200 API prompt + 1,650 output = 200,850 vs 556,124 offline = 0.358 < 0.5),
+  // even when trailing generatorMetadata uses stepIndices: []
+  const cid = 'conv-issue-148-multi-image';
+  const steps = [
+    {
+      type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-12-11T01:17:49Z',
+        completedAt: '2026-12-11T01:17:52Z',
+        sourceTrajectoryStepInfo: { stepIndex: 199 },
+        modelUsage: {
+          model: 'MODEL_PLACEHOLDER_M427',
+          apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+          inputTokens: '5900',
+          cacheReadTokens: '440800',
+          outputTokens: '8600',
+          responseOutputTokens: '8600',
+        },
+      },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-12-11T01:18:57Z',
+        completedAt: '2026-12-11T01:19:00Z',
+        sourceTrajectoryStepInfo: { stepIndex: 200 },
+        modelUsage: {
+          model: 'MODEL_PLACEHOLDER_M427',
+          apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+          inputTokens: '29400',
+          cacheReadTokens: '0',
+          outputTokens: '265',
+        },
+      },
+      plannerResponse: { response: 'starting frontend inspection', toolCalls: [{ name: 'read_file' }] },
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      metadata: {
+        createdAt: '2026-12-11T01:27:17Z',
+        completedAt: '2026-12-11T01:27:26Z',
+        sourceTrajectoryStepInfo: { stepIndex: 253 },
+        modelUsage: {
+          model: 'MODEL_PLACEHOLDER_M427',
+          apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+          inputTokens: '3300',
+          cacheReadTokens: '195900',
+          outputTokens: '1650',
+        },
+      },
+      plannerResponse: { response: 'done inspecting screenshots' },
+    },
+  ];
+  const generatorMetadata = [
+    {
+      stepIndices: [200],
+      chatModel: {
+        responseModel: 'gemini-4-neon',
+        chatStartMetadata: {
+          contextWindowMetadata: {
+            estimatedTokensUsed: 39_724,
+            maxContextTokens: 512_000,
+            tokenBreakdown: {
+              groups: mkBreakdownGroups({ toolResults: 0, assistant: 0, checkpoint: 10_000 }),
+            },
+          },
+        },
+      },
+    },
+    {
+      stepIndices: [],
+      chatModel: {
+        responseModel: 'gemini-4-neon',
+        chatStartMetadata: {
+          contextWindowMetadata: {
+            estimatedTokensUsed: 556_124,
+            maxContextTokens: 512_000,
+            tokenBreakdown: {
+              groups: mkBreakdownGroups({ toolResults: 455_900, assistant: 60_500, checkpoint: 10_000 }),
+            },
+          },
+        },
+      },
+    },
+  ];
+
+  const h = backendHarness({
+    summaries: {
+      [cid]: {
+        annotations: { title: 'Frontend And Commercialization Update' },
+        stepCount: 3,
+        lastModifiedTime: '2026-12-11T01:27:26Z',
+        status: 'CASCADE_RUN_STATUS_IDLE',
+      },
+    },
+    trajectories: {
+      [cid]: { trajectory: { steps, generatorMetadata } },
+    },
+  });
+
+  const p1 = await h.buildTelemetryPayloadInternal(cid);
+  const ctx1 = p1.activeConversation.context;
+  const latestRow = p1.activeConversation.recentSteps[0];
+
+  // 1. Live Monitor context total matches Step Details single-step contextTokens (200,850, 39.2% of 512k, NOT 556.1k / 100%)
+  assert.equal(latestRow.contextTokens, 200_850);
+  assert.equal(ctx1.totalTokens, 200_850);
+  assert.equal(ctx1.usedPct, 39.2);
+  assert.equal(p1.conversations[0].contextUsedPct, 39.2);
+
+  // 2. Static + checkpoint channels remain anchored near their true ~29.4k post-compaction measurement (NOT crushed in half to ~14.2k)
+  const anchorSum =
+    ctx1.systemPromptTokens +
+    ctx1.systemToolsTokens +
+    ctx1.userRulesTokens +
+    ctx1.skillsTokens +
+    ctx1.mcpToolsTokens +
+    ctx1.checkpointTokens;
+  assert.ok(anchorSum >= 28_000 && anchorSum <= 30_500, `anchorSum=${anchorSum} should stay near ~29.4k`);
+  assert.ok(ctx1.toolResultsTokens >= 145_000 && ctx1.toolResultsTokens <= 156_000, `toolResults=${ctx1.toolResultsTokens}`);
+  const sum10 =
+    anchorSum +
+    ctx1.userInputTokens +
+    ctx1.assistantTokens +
+    ctx1.toolResultsTokens +
+    ctx1.subagentTokens;
+  assert.equal(sum10, 200_850);
+
+  // 3. After a >5-min idle pause, Prompt Cache expires (cacheReadTokens = 0, inputTokens = 202,000 full prompt vs 560,124 offline):
+  //    still rescales smoothly without spiking back to 560k!
+  steps.push({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: {
+      createdAt: '2026-12-11T01:35:00Z',
+      completedAt: '2026-12-11T01:35:08Z',
+      sourceTrajectoryStepInfo: { stepIndex: 255 },
+      modelUsage: {
+        model: 'MODEL_PLACEHOLDER_M427',
+        apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+        inputTokens: '202000',
+        cacheReadTokens: '0',
+        outputTokens: '900',
+      },
+    },
+    plannerResponse: { response: 'resumed after 8-min pause' },
+  });
+  generatorMetadata[1].stepIndices = [253];
+  generatorMetadata.push({
+    stepIndices: [255],
+    chatModel: {
+      responseModel: 'gemini-4-neon',
+      chatStartMetadata: {
+        contextWindowMetadata: {
+          estimatedTokensUsed: 560_124,
+          maxContextTokens: 512_000,
+          tokenBreakdown: {
+            groups: mkBreakdownGroups({ toolResults: 459_900, assistant: 60_500, checkpoint: 10_000 }),
+          },
+        },
+      },
+    },
+  });
+  h.state.summaries[cid].stepCount = 4;
+  h.state.summaries[cid].lastModifiedTime = '2026-12-11T01:35:08Z';
+
+  const p2 = await h.buildTelemetryPayloadInternal(cid);
+  assert.equal(p2.activeConversation.context.totalTokens, 202_900);
+  assert.equal(p2.activeConversation.context.usedPct, 39.6);
+
+  // 4. Broken reverse-proxy omitting cacheReadTokens (inputTokens = 3,100 delta only, cacheReadTokens = 0 vs 564,124 offline):
+  //    must NOT collapse the 200k+ context bar down to 3,100!
+  steps.push({
+    type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: {
+      createdAt: '2026-12-11T01:36:00Z',
+      completedAt: '2026-12-11T01:36:05Z',
+      sourceTrajectoryStepInfo: { stepIndex: 257 },
+      modelUsage: {
+        model: 'MODEL_PLACEHOLDER_M427',
+        apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+        inputTokens: '3100',
+        cacheReadTokens: '0',
+        outputTokens: '500',
+      },
+    },
+    plannerResponse: { response: 'partial proxy omitted cacheReadTokens' },
+  });
+  generatorMetadata.push({
+    stepIndices: [257],
+    chatModel: {
+      responseModel: 'gemini-4-neon',
+      chatStartMetadata: {
+        contextWindowMetadata: {
+          estimatedTokensUsed: 564_124,
+          maxContextTokens: 512_000,
+          tokenBreakdown: {
+            groups: mkBreakdownGroups({ toolResults: 463_900, assistant: 60_500, checkpoint: 10_000 }),
+          },
+        },
+      },
+    },
+  });
+  h.state.summaries[cid].stepCount = 5;
+  h.state.summaries[cid].lastModifiedTime = '2026-12-11T01:36:05Z';
+
+  const p3 = await h.buildTelemetryPayloadInternal(cid);
+  assert.equal(p3.activeConversation.context.totalTokens, 564_124);
+
+  // 5. Subsequent auto-compaction inherits realistic anchored static channels (~21k–23k), not unscaled 29.7k or crushed 10.6k
+  steps.pop();
+  generatorMetadata.pop();
+  steps.push({
+    type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: {
+      createdAt: '2026-12-11T01:37:00Z',
+      completedAt: '2026-12-11T01:37:06Z',
+      sourceTrajectoryStepInfo: { stepIndex: 258 },
+      modelUsage: {
+        model: 'MODEL_PLACEHOLDER_M427',
+        apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
+        inputTokens: '2500',
+        cacheReadTokens: '202000',
+        outputTokens: '7200',
+        responseOutputTokens: '7200',
+      },
+    },
+  });
+  h.state.summaries[cid].stepCount = 5;
+  h.state.summaries[cid].lastModifiedTime = '2026-12-11T01:37:06Z';
+
+  const p4 = await h.buildTelemetryPayloadInternal(cid);
+  const ctx4 = p4.activeConversation.context;
+  const inheritedStatic =
+    ctx4.systemPromptTokens +
+    ctx4.systemToolsTokens +
+    ctx4.userRulesTokens +
+    ctx4.skillsTokens +
+    ctx4.mcpToolsTokens;
+  assert.ok(inheritedStatic >= 20_500 && inheritedStatic <= 23_000, `inheritedStatic=${inheritedStatic}`);
+  assert.equal(ctx4.checkpointTokens, 7_200);
+  assert.equal(ctx4.totalTokens, inheritedStatic + 7_200);
+});

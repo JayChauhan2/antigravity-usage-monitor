@@ -3,6 +3,7 @@
  * SVG spline/polyline path builders and step metric formatters shared by the step charts.
  */
 
+import { getCanonicalModelGroupKey } from '../../../shared/telemetry-display-rules.mjs';
 import { formatAgentBadgeText } from '../../domain/agentPresentation.js';
 import { formatMetric, formatPctNumber, formatSpeedMetric, formatTokens, formatTokensPrecise, formatUsd } from '../../core/formatters.js';
 import { t } from '../../i18n/index.js';
@@ -17,6 +18,8 @@ export const MODEL_COLOR_VARS = Object.freeze([
   'var(--ctx-subagent-msg)',
 ]);
 
+const normalizedGroupLabels = new Map();
+
 /**
  * 提取步骤所属的基础模型分组键（和后端 `usage-aggregator.mjs` 中 `modelBreakdown[].label` 严格一致），
  * 且不受“精简代号 / 原始模型 ID”或“自动压缩”后缀切换影响。
@@ -26,10 +29,17 @@ export const MODEL_COLOR_VARS = Object.freeze([
  */
 export function getStepModelGroupKey(step) {
   if (!step || typeof step !== 'object') return t('fmt.unknownModel');
-  const rawLabel = String(step.baseModelLabel || step.modelLabel || step.label || '')
-    .replace(/\s*\[自动压缩\]\s*$/u, '')
-    .replace(/\s*\((?:Max|XHigh|High|Medium|Low|Thinking|Extra Low|Tiered)\)\s*$/i, '')
-    .trim();
+  const label = String(step.baseModelLabel || step.modelLabel || step.label || '');
+  let rawLabel = normalizedGroupLabels.get(label);
+  if (rawLabel === undefined) {
+    const stripped = label
+      .replace(/\s*\[自动压缩\]\s*$/u, '')
+      .replace(/\s*\((?:Max|XHigh|High|Medium|Low|Thinking|Extra Low|Tiered)\)\s*$/i, '')
+      .trim();
+    rawLabel = stripped ? getCanonicalModelGroupKey(stripped) || stripped : '';
+    if (normalizedGroupLabels.size >= 256) normalizedGroupLabels.clear();
+    if (label.length <= 256) normalizedGroupLabels.set(label, rawLabel);
+  }
   if (rawLabel) return rawLabel;
   const rawShort = String(step.baseModelShort || step.modelShort || step.shortName || '')
     .replace(/·(?:压缩|Compact)\s*$/iu, '')

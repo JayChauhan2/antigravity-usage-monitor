@@ -13,6 +13,130 @@ const BRIDGE_MAX_BODY_BYTES = 64 * 1024;
 // 8 MiB 原始导出文件经 Base64 (4/3x) 编码和 JSON 封装后约 10.7 MiB，预留 12 MiB 请求体上限
 const BRIDGE_MAX_EXPORT_BODY_BYTES = 12 * 1024 * 1024;
 const ALLOWED_BRIDGE_PATHS = new Set(BRIDGE_API_PATHS);
+const MAX_ALLOWED_DYNAMIC_ORIGINS = 64;
+const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/i;
+
+/**
+ * 将已核验的回环窗口 `Origin` 有界写入动态白名单，防止长期端口轮换引发集合无限增长。
+ *
+ * @param {Set<string>|null|undefined} allowedDynamicOrigins
+ * @param {unknown} rawOrigin
+ * @returns {boolean}
+ */
+export function rememberAllowedDynamicOrigin(allowedDynamicOrigins, rawOrigin) {
+  if (!(allowedDynamicOrigins instanceof Set)) return false;
+  const origin = String(rawOrigin || '').trim();
+  if (!origin || !LOOPBACK_ORIGIN_RE.test(origin)) return false;
+  if (allowedDynamicOrigins.size >= MAX_ALLOWED_DYNAMIC_ORIGINS && !allowedDynamicOrigins.has(origin)) {
+    const oldest = allowedDynamicOrigins.values().next().value;
+    if (oldest !== undefined) allowedDynamicOrigins.delete(oldest);
+  }
+  allowedDynamicOrigins.add(origin);
+  return true;
+}
+
+/**
+ * 通过非长连接回环 HTTP 拉取指定 CDP 端口的 `/json/list` 原始文本，防范待机唤醒后的失效连接池复连。
+ */
+export function fetchLocalCdpJsonList(http, cdpPort, timeoutMs = 1500) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const req = http.get(
+      {
+        hostname: '127.0.0.1',
+        port: cdpPort,
+        path: '/json/list',
+        agent: false,
+        headers: { Connection: 'close' },
+      },
+      (res) => {
+        res.on('error', (err) => finish(err));
+        res.on('aborted', () => finish(new Error('CDP list aborted')));
+        if (res.statusCode !== 200) {
+          res.resume();
+          finish(new Error(`CDP HTTP ${res.statusCode}`));
+          return;
+        }
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          text += chunk;
+        });
+        res.on('end', () => {
+          if (res.complete === false) {
+            finish(new Error('CDP list incomplete'));
+            return;
+          }
+          finish(null, text);
+        });
+        res.on('close', () => {
+          if (!settled && res.complete === false) {
+            finish(new Error('CDP list incomplete'));
+          }
+        });
+      }
+    );
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('CDP list timeout')));
+    req.on('error', (err) => finish(err));
+  });
+}
+
+/**
+ * 针对 Antigravity 2.40.0+ 明文 HTTP 桌面窗口做运行时二次核验：
+ * 非本机 Hub 端口且已探活确认缺失 `window.__APP_CONFIG__` 的页面按内置预览页剔除，
+ * 其余已确认窗口同步登记其回环 `Origin` 供桥接 HTTP 直连。
+ */
+export function filterVerifiedDesktopHttpTargets({
+  targets,
+  desktopTargets,
+  probedByWsUrl,
+  localHubInfo,
+  allowedDynamicOrigins,
+}) {
+  const rejectedHttpWsUrls = new Set();
+  for (const target of desktopTargets) {
+    const rawUrl = String(target?.url || '').trim();
+    if (!/^http:\/\//i.test(rawUrl)) continue;
+    const wsUrl = String(target.webSocketDebuggerUrl || '');
+    const probedInfo = probedByWsUrl.get(wsUrl) || null;
+    let origin = String(probedInfo?.origin || '').trim();
+    if (!origin) {
+      try {
+        origin = new URL(rawUrl).origin;
+      } catch {
+        origin = '';
+      }
+    }
+    const originPort = Number(LOOPBACK_ORIGIN_RE.exec(origin)?.[1] || 0);
+    const isKnownLocalHub = Boolean(originPort > 0 && localHubInfo?.allPorts?.has(originPort));
+    if (
+      !isKnownLocalHub &&
+      probedInfo &&
+      typeof probedInfo === 'object' &&
+      probedInfo.appConfig === null
+    ) {
+      rejectedHttpWsUrls.add(wsUrl);
+      continue;
+    }
+    rememberAllowedDynamicOrigin(allowedDynamicOrigins, origin);
+  }
+  if (rejectedHttpWsUrls.size === 0) {
+    return { targets, desktopTargets, rejectedCount: 0 };
+  }
+  return {
+    targets: targets.filter((t) => !rejectedHttpWsUrls.has(String(t.webSocketDebuggerUrl || ''))),
+    desktopTargets: desktopTargets.filter(
+      (t) => !rejectedHttpWsUrls.has(String(t.webSocketDebuggerUrl || ''))
+    ),
+    rejectedCount: rejectedHttpWsUrls.size,
+  };
+}
 /**
  * 校验桥接请求的 `Origin` 是否来自本机 Antigravity 2.0 HTTPS 回环源或 Antigravity IDE `vscode-file` 源。
  *
@@ -57,12 +181,22 @@ export function createBridgeTransports({
   saveLeaseWithPeers,
   scheduleRoutePingSync,
   allowedDynamicOrigins,
+  getLocalHubPortsFn = null,
   normalizeEndpointId,
   WebSocketImpl,
   cdpTimeoutMs,
 }) {
   const CDP_CHUNK_SIZE = 512 * 1024;
   const CDP_CHUNK_THRESHOLD = 1000 * 1000;
+
+  function isAllowedLocalHubHttpOrigin(origin) {
+    const match = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/i.exec(origin);
+    if (!match || typeof getLocalHubPortsFn !== 'function') return false;
+    const port = Number(match[1]);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+    const hubInfo = getLocalHubPortsFn();
+    return Boolean(hubInfo?.httpPorts?.has(port) || hubInfo?.allPorts?.has(port));
+  }
 
   async function loadNodeDeps() {
     if (!bridgeHttpState.nodeDepsPromise) {
@@ -94,8 +228,13 @@ export function createBridgeTransports({
     return handleApiRequest(pathname, method, data, { endpointId: authoritativeEndpointId });
   }
 
-  async function executeRpcBatch(rpcBatch, authoritativeEndpointId = LOCAL_ENDPOINT_ID) {
-    const tasks = rpcBatch.map(async (item) => {
+  async function executeRpcBatch(
+    rpcBatch,
+    authoritativeEndpointId = LOCAL_ENDPOINT_ID,
+    { onDeferredResult = null, inlineWaitMs = 450 } = {}
+  ) {
+    if (!Array.isArray(rpcBatch) || rpcBatch.length === 0) return [];
+    const runItem = async (item) => {
       const reqId = String(item?.id || '');
       if (!reqId) return null;
       try {
@@ -141,9 +280,39 @@ export function createBridgeTransports({
           error: err?.message || 'Internal bridge error',
         };
       }
+    };
+
+    if (typeof onDeferredResult !== 'function') {
+      const settled = await Promise.all(rpcBatch.map(runItem));
+      return settled.filter(Boolean);
+    }
+
+    const inlineResults = [];
+    let inlineWindowClosed = false;
+    const tasks = rpcBatch.map((item) =>
+      runItem(item).then((resItem) => {
+        if (!resItem) return null;
+        if (!inlineWindowClosed) {
+          inlineResults.push(resItem);
+          return resItem;
+        }
+        Promise.resolve(onDeferredResult(resItem)).catch(() => {});
+        return null;
+      })
+    );
+    let waitTimer = null;
+    const allDone = Promise.all(tasks).then(() => true);
+    const waitBudget = new Promise((resolve) => {
+      waitTimer = setTimeout(() => resolve(false), Math.max(20, Number(inlineWaitMs) || 450));
+      waitTimer.unref?.();
     });
-    const settled = await Promise.all(tasks);
-    return settled.filter(Boolean);
+    await Promise.race([allDone, waitBudget]);
+    if (waitTimer) {
+      clearTimeout(waitTimer);
+      waitTimer = null;
+    }
+    inlineWindowClosed = true;
+    return inlineResults;
   }
 
   async function ensureBridgeServer() {
@@ -168,7 +337,11 @@ export function createBridgeTransports({
         // 注意：主窗口为 https://127.0.0.1，桥接为 http://127.0.0.1，跨协议请求在 Chromium 中必然携带
         // Sec-Fetch-Site: cross-site；此处通过严格 Origin 白名单 + Host 校验 + 256-bit 随机令牌保障回环安全。
         const origin = String(req.headers.origin || '').trim();
-        if (!isAllowedBridgeOrigin(origin) && !allowedDynamicOrigins.has(origin)) {
+        if (
+          !isAllowedBridgeOrigin(origin) &&
+          !allowedDynamicOrigins.has(origin) &&
+          !isAllowedLocalHubHttpOrigin(origin)
+        ) {
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Forbidden origin' }));
           return;

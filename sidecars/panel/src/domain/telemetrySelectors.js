@@ -4,6 +4,17 @@
 
 import { normalizeContextAgentMode } from "../../shared/settings-normalization.mjs";
 
+// 正序和倒序列表都可增量更新。只有旧行引用和顺序完全一致时才复用。
+export function findStepInsertion(rows, previous) {
+  const extra = rows.length - (previous?.length || 0);
+  if (!previous?.length || extra <= 0) return null;
+  const offset = rows[0] === previous[0] && rows[extra] !== previous[0] ? 0 : extra;
+  for (let i = 0; i < previous.length; i++) {
+    if (rows[i + offset] !== previous[i]) return null;
+  }
+  return { offset: offset ? 0 : previous.length, count: extra };
+}
+
 export function getDefaultCtxInspectorAgentId(settings) {
   return normalizeContextAgentMode(settings?.contextAgentMode) === 'auto' ? 'auto' : 'main';
 }
@@ -81,6 +92,7 @@ export function resolveHostRouteMatch(telemetry, rawRouteId) {
  * @param {boolean} [includeSteps=false] 是否组装调用明细所需的步骤列表
  */
 const scopedStepProjectionMemo = new WeakMap();
+let lastMergedMultiAgentSteps = null;
 
 export function resolveScopedConversation(
   telemetry,
@@ -114,17 +126,36 @@ export function resolveScopedConversation(
           Array.isArray(active.recentSteps) ||
           nextAgents.some((ag) => Array.isArray(ag?.recentSteps));
         if (hasAnyRecentSteps) {
-          const combined = [];
+          const stepRefs = [];
           for (const ag of nextAgents) {
-            const steps = ag.isMain ? ag.recentSteps || active.recentSteps || [] : ag.recentSteps || [];
-            for (const step of steps) combined.push(step);
+            stepRefs.push(ag.isMain ? ag.recentSteps || active.recentSteps || null : ag.recentSteps || null);
           }
-          combined.sort(
-            (a, b) =>
-              (b.createdAtMs || 0) - (a.createdAtMs || 0) ||
-              (b.agentIndex || 0) - (a.agentIndex || 0) ||
-              (b.stepIndex || 0) - (a.stepIndex || 0)
-          );
+          let combined = null;
+          if (
+            lastMergedMultiAgentSteps &&
+            lastMergedMultiAgentSteps.refs.length === stepRefs.length &&
+            lastMergedMultiAgentSteps.refs.every((r, i) => r === stepRefs[i] && (r ? r.length : 0) === lastMergedMultiAgentSteps.lens[i])
+          ) {
+            combined = lastMergedMultiAgentSteps.combined;
+          } else {
+            combined = [];
+            for (let i = 0; i < stepRefs.length; i += 1) {
+              const steps = stepRefs[i];
+              if (!steps) continue;
+              for (let j = 0; j < steps.length; j += 1) combined.push(steps[j]);
+            }
+            combined.sort(
+              (a, b) =>
+                (b.createdAtMs || 0) - (a.createdAtMs || 0) ||
+                (b.agentIndex || 0) - (a.agentIndex || 0) ||
+                (b.stepIndex || 0) - (a.stepIndex || 0)
+            );
+            lastMergedMultiAgentSteps = {
+              refs: stepRefs,
+              lens: stepRefs.map((r) => (r ? r.length : 0)),
+              combined,
+            };
+          }
           nextAgg = { ...aggregated, recentSteps: combined };
         } else if (Array.isArray(active.sparklineSteps) && !Array.isArray(aggregated.sparklineSteps)) {
           nextAgg = { ...aggregated, sparklineSteps: active.sparklineSteps };

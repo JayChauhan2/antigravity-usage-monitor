@@ -33,10 +33,6 @@ import { homedir } from 'node:os';
 import { isAccountPlatformSupported } from './keyring.mjs';
 import { isAllowedOAuthClientId, loadNativeOAuthClients } from './oauth/native-clients.mjs';
 import { join } from 'node:path';
-import { lsRuntimeEndpoint } from '../core/environment.mjs';
-import { loadSettings } from '../settings/store.mjs';
-import { NETWORK_PROXY_MANAGED_ENV_KEY } from '../proxy/system-proxy.mjs';
-import { resolveHostLaunchProxyProfileForSettings } from '../proxy/host-profile.mjs';
 import { recordAccountQuotaSnapshot, removeAccountQuotaHistory } from '../quota/account-history.mjs';
 import { resolveGoogleCredential, retrieveCredentialQuota } from './oauth/requests.mjs';
 import { spawn } from 'node:child_process';
@@ -59,6 +55,7 @@ const ALLOWED_ACTIONS = new Set([
   'setPassword', 'unlockVault', 'lockVault', 'changePassword', 'disablePassword', 'resetVault',
 ]);
 
+const ALLOWED_ACCOUNT_CREDENTIAL_TYPES = new Set(['authorized_user', 'oauth2', 'antigravity']);
 const MAX_TRANSIENT_TOKENS = 32;
 const transientAccessTokens = new Map();
 const vaultSecurityByPath = new Map();
@@ -119,7 +116,7 @@ export function normalizeAccountCredential(input, { allowedClientIds = null } = 
   if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
   if (
     source.type !== undefined &&
-    !['authorized_user', 'oauth2'].includes(String(source.type).trim().toLowerCase())
+    !ALLOWED_ACCOUNT_CREDENTIAL_TYPES.has(String(source.type).trim().toLowerCase())
   ) {
     return null;
   }
@@ -147,9 +144,10 @@ export function normalizeAccountCredential(input, { allowedClientIds = null } = 
   ) {
     return null;
   }
+  const explicitExpiry = token.expiry || source.expiry || token.expired || source.expired;
   const timestamp = token.expiry_date ?? Number(token.expiry_timestamp) * 1000;
   const expiry =
-    token.expiry ||
+    explicitExpiry ||
     (Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= 253402300799999
       ? new Date(timestamp).toISOString()
       : '1970-01-01T00:00:00Z');
@@ -163,6 +161,7 @@ export function normalizeAccountCredential(input, { allowedClientIds = null } = 
     },
     auth_method: 'consumer',
   };
+  if (source.unified === true) payload.unified = true;
   const idToken = source.id_token || token.id_token;
   if (typeof idToken === 'string' && idToken) payload.id_token = idToken;
   if (
@@ -186,29 +185,12 @@ export function serializeVaultCredential(credential) {
   return JSON.stringify({
     token: { refresh_token: refreshToken, token_type: 'Bearer' },
     auth_method: 'consumer',
+    ...(credential?.unified === true ? { unified: true } : {}),
   });
-}
-
-function buildWindowsSwitchProxyProfile(profile) {
-  if (!profile || typeof profile !== 'object') return null;
-  return {
-    active: Boolean(profile.active),
-    clearManaged: Boolean(profile.clearManaged),
-    url: typeof profile.url === 'string' ? profile.url : '',
-    bypass: typeof profile.bypass === 'string' ? profile.bypass : '',
-    specKey: typeof profile.specKey === 'string' ? profile.specKey : '',
-    forceHttp1: Boolean(profile.forceHttp1),
-    chromiumServer: typeof profile.chromiumServer === 'string' ? profile.chromiumServer : '',
-    chromiumBypass: typeof profile.chromiumBypass === 'string' ? profile.chromiumBypass : '',
-  };
 }
 
 export function runWindowsCredentialStore(request) {
   const scriptPath = ACCOUNT_CREDENTIALS_SCRIPT_FILE;
-  const serializedRequest =
-    request && typeof request === 'object' && request.proxyProfile && typeof request.proxyProfile === 'object'
-      ? { ...request, proxyProfile: buildWindowsSwitchProxyProfile(request.proxyProfile) }
-      : request;
   const shell = join(
     process.env.SystemRoot || 'C:/Windows',
     'System32',
@@ -255,7 +237,7 @@ export function runWindowsCredentialStore(request) {
         reject(err);
       }
     });
-    child.stdin.end(JSON.stringify(serializedRequest), 'utf8');
+    child.stdin.end(JSON.stringify(request), 'utf8');
   });
 }
 
@@ -391,8 +373,6 @@ export async function handleAccountCredentialAction(
     resolveCredential = resolveGoogleCredential,
     getQuota = retrieveCredentialQuota,
     login = accountLoginController,
-    getSettings = loadSettings,
-    env = process.env,
   } = {}
 ) {
   if (!isAccountPlatformSupported(platform)) {
@@ -414,6 +394,8 @@ export async function handleAccountCredentialAction(
     platform === 'win32'
       ? {
           target: 'gemini:antigravity',
+          unifiedTarget: 'gemini:antigravity-unified',
+          unifiedFlagFile: join(gemini, 'antigravity-unified-session'),
           vault: join(winVaultBaseDir, 'accounts.dpapi'),
           statusFile: join(winVaultBaseDir, 'switch-state.json'),
           scriptPath: ACCOUNT_CREDENTIALS_SCRIPT_FILE,
@@ -421,12 +403,19 @@ export async function handleAccountCredentialAction(
             join(gemini, 'jetski-standalone-oauth-token'),
             join(gemini, 'antigravity-cli', 'antigravity-oauth-token'),
           ],
+          unifiedFallbacks: [
+            join(gemini, 'jetski-standalone-oauth-token-unified'),
+            join(gemini, 'antigravity-cli', 'antigravity-oauth-token-unified'),
+          ],
         }
       : {
           target: 'gemini:antigravity',
+          unifiedTarget: 'gemini:antigravity-unified',
+          unifiedFlagFile: posixPaths.unifiedFlagFile,
           vault: posixPaths.vault,
           statusFile: posixPaths.statusFile,
           fallbacks: posixPaths.fallbacks,
+          unifiedFallbacks: posixPaths.unifiedFallbacks,
         };
 
   const effectiveStore =
@@ -729,7 +718,8 @@ export async function handleAccountCredentialAction(
       if (verified.email !== email) throw new Error('identityMismatch');
       const sealedCurrent = sealVaultCredential(verified.credential, email, entrySec);
       const tokenRotated =
-        verified.credential.token.refresh_token !== openedObj.token.refresh_token;
+        verified.credential.token.refresh_token !== openedObj.token.refresh_token ||
+        Boolean(verified.credential.unified) !== Boolean(openedObj.unified);
       const legacyUnminimized =
         useDiskSigCache && !entrySec?.enabled && saved.credential !== sealedCurrent.stored;
       let expectedCredForQuota = saved.credential;
@@ -854,29 +844,13 @@ export async function handleAccountCredentialAction(
       fallbackEmail: email,
       maxBytes: platform === 'darwin' ? 1900 : 2560,
     });
-    let switchProxyProfile = null;
-    const hasCustomSettings = getSettings !== loadSettings;
-    if (lsRuntimeEndpoint.addr !== 'test.invalid' || !store || hasCustomSettings) {
-      const savedSettings = getSettings();
-      const { profile: candidateProfile } = await resolveHostLaunchProxyProfileForSettings(
-        savedSettings,
-        { platform, env, forceRefresh: true }
-      );
-      const hadManagedInEnv = Boolean(String(env?.[NETWORK_PROXY_MANAGED_ENV_KEY] || '').trim());
-      if (candidateProfile.active || hadManagedInEnv) {
-        switchProxyProfile =
-          platform === 'win32'
-            ? buildWindowsSwitchProxyProfile(candidateProfile)
-            : candidateProfile;
-      }
-    }
     const updated = await runStore({
       action: 'scheduleSwitch',
       email,
+      unified: verified.credential?.unified === true,
       credential: hostSwitchCredential,
       vaultCredential: sealedCurrent.stored,
       expectedCredential: saved.credential,
-      ...(switchProxyProfile ? { proxyProfile: switchProxyProfile } : {}),
       ...(sealedCurrent.vaultUnlocked
         ? { vaultUnlocked: true, expectedSecuritySalt: sealedCurrent.expectedSecuritySalt }
         : {}),

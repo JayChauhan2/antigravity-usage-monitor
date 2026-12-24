@@ -21,19 +21,21 @@ import { clearUsageAggregatorMemo } from '../usage/snapshots.mjs';
 import { deleteLocalSessionsAsync, sweepLedgerPrivacy } from './session-commands.mjs';
 import { getSessionMigrationCatalog } from '../sessions/migration/catalog.mjs';
 import { invalidateLocalDisplayProjectionCaches } from './telemetry.mjs';
-import { invalidateSessionPages, readSessionPage } from '../sessions/pages.mjs';
+import { getCachedSessionScanCatalog, invalidateSessionPages, readSessionPage } from '../sessions/pages.mjs';
 import { lsRuntimeEndpoint } from '../core/environment.mjs';
 import { migrateSessions } from '../sessions/migration/migrate.mjs';
 import { previewSessionCleanupAsync } from '../sessions/preview.mjs';
 import { pricingCatalogRevision } from '../pricing/catalog.mjs';
 import { revealLocalSessionPath } from './local-files.mjs';
+import { searchCachedTrajectories } from '../storage/cache/local-store.mjs';
+import { searchLedgerSqliteFile } from '../storage/ledger/search.mjs';
 
 export function executeSessionMigrationCatalogAction(data = undefined, opts = {}) {
   const epCtx = resolveActionEndpoint(data, opts);
   if (!epCtx.ok) {
     return buildEndpointErrorResponse(epCtx);
   }
-  if (epCtx.isRemote) {
+  if (epCtx.isTrueRemote) {
     return {
       status: 200,
       contentType: 'application/json',
@@ -47,6 +49,17 @@ export function executeSessionMigrationCatalogAction(data = undefined, opts = {}
         error: 'unsupported_remote',
       }),
     };
+  }
+  if (!opts?.sessionOptions && data?.force !== true) {
+    const cached = getCachedSessionScanCatalog({ pricingRevision: pricingCatalogRevision });
+    if (cached?.migrationCatalog) {
+      return {
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Cache-Control': 'no-store' },
+        body: JSON.stringify(cached.migrationCatalog),
+      };
+    }
   }
   const catalog = getSessionMigrationCatalog(opts?.sessionOptions || {});
   return {
@@ -62,7 +75,7 @@ export function executeSessionMigrationMigrateAction(data = undefined, opts = {}
   if (!epCtx.ok) {
     return buildEndpointErrorResponse(epCtx);
   }
-  if (epCtx.isRemote) {
+  if (epCtx.isTrueRemote) {
     return {
       status: 400,
       contentType: 'application/json',
@@ -74,7 +87,7 @@ export function executeSessionMigrationMigrateAction(data = undefined, opts = {}
   const result = migrateSessions(cleanData, opts?.sessionOptions || {});
   if (result.migratedCount > 0) {
     clearSessionManagerScanCaches();
-    invalidateLocalSessionDisplayCaches();
+    invalidateLocalSessionDisplayCaches(epCtx.id);
   }
   return {
     status: Number(result.status || (result.ok ? 200 : 400)),
@@ -91,7 +104,7 @@ export async function executeSessionsListAction(data = undefined, opts = {}) {
   if (!epCtx.ok) {
     return buildEndpointErrorResponse(epCtx);
   }
-  if (epCtx.isRemote) {
+  if (epCtx.isTrueRemote) {
     return {
       status: 200,
       contentType: 'application/json',
@@ -118,7 +131,6 @@ export async function executeSessionsListAction(data = undefined, opts = {}) {
       skipRecovery,
     } = source;
     try {
-      const telemetryOverlay = data.scanId ? undefined : await prepareSessionScanOverlay(source);
       const page = await readSessionPage(data, {
         geminiDir,
         backupDir,
@@ -127,7 +139,7 @@ export async function executeSessionsListAction(data = undefined, opts = {}) {
         onlineDeleteClientsOverride,
         skipRecovery,
         includePreview: data.includePreview !== false,
-        telemetryOverlay,
+        prepareOverlay: data.scanId ? undefined : () => prepareSessionScanOverlay(source),
         runtimeEndpoint: { ...lsRuntimeEndpoint },
         pricingRevision: pricingCatalogRevision,
       });
@@ -154,6 +166,17 @@ export async function executeSessionsListAction(data = undefined, opts = {}) {
   const sessionOpts = opts?.sessionOptions || {};
   const isDefaultLocal = !opts?.sessionOptions;
   let result;
+  if (isDefaultLocal && data?.force !== true) {
+    const cached = getCachedSessionScanCatalog({ pricingRevision: pricingCatalogRevision });
+    if (cached) {
+      return {
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'Cache-Control': 'no-store' },
+        body: JSON.stringify(cached),
+      };
+    }
+  }
   if (isDefaultLocal) {
     if (!inFlightSessionsListPromise) {
       inFlightSessionsListPromise = scanLocalSessionsAsync(sessionOpts).finally(() => {
@@ -177,7 +200,7 @@ export async function executeSessionsCleanupPreviewAction(data = undefined, opts
   if (!epCtx.ok) {
     return buildEndpointErrorResponse(epCtx);
   }
-  if (epCtx.isRemote) {
+  if (epCtx.isTrueRemote) {
     return {
       status: 400,
       contentType: 'application/json',
@@ -195,12 +218,16 @@ export async function executeSessionsCleanupPreviewAction(data = undefined, opts
   };
 }
 
-function invalidateLocalSessionDisplayCaches() {
+function invalidateLocalSessionDisplayCaches(extraEndpointId = '') {
   invalidateSessionPages();
   invalidateLocalDisplayProjectionCaches();
   clearScannerRuntimeMemos(LOCAL_ENDPOINT_ID);
   clearTelemetryBuilderMemo(LOCAL_ENDPOINT_ID);
   clearUsageAggregatorMemo(LOCAL_ENDPOINT_ID);
+  if (extraEndpointId && extraEndpointId !== LOCAL_ENDPOINT_ID) {
+    clearTelemetryBuilderMemo(extraEndpointId);
+    clearUsageAggregatorMemo(extraEndpointId);
+  }
 }
 
 export async function executeSessionsDeleteAction(data = undefined, opts = {}) {
@@ -208,7 +235,7 @@ export async function executeSessionsDeleteAction(data = undefined, opts = {}) {
   if (!epCtx.ok) {
     return buildEndpointErrorResponse(epCtx);
   }
-  if (epCtx.isRemote) {
+  if (epCtx.isTrueRemote) {
     return {
       status: 400,
       contentType: 'application/json',
@@ -219,7 +246,7 @@ export async function executeSessionsDeleteAction(data = undefined, opts = {}) {
   const cleanData = stripEndpointField(data);
   const result = await deleteLocalSessionsAsync(cleanData || {}, opts?.sessionOptions || {});
   if (result.deletedCount > 0 || (result.ledgerRedaction?.redactedConversations || 0) > 0) {
-    invalidateLocalSessionDisplayCaches();
+    invalidateLocalSessionDisplayCaches(epCtx.id);
   }
   return {
     status: Number(result.status || (result.ok ? 200 : 400)),
@@ -234,7 +261,7 @@ export function executeSessionsRedactLedgerAction(data = undefined, opts = {}) {
   if (!epCtx.ok) {
     return buildEndpointErrorResponse(epCtx);
   }
-  if (epCtx.isRemote) {
+  if (epCtx.isTrueRemote) {
     return {
       status: 400,
       contentType: 'application/json',
@@ -252,7 +279,7 @@ export function executeSessionsRedactLedgerAction(data = undefined, opts = {}) {
     ...(extraLiveIds ? { extraLiveIds } : {}),
   });
   if ((result.redactedConversations || 0) > 0 || (result.redactedSteps || 0) > 0) {
-    invalidateLocalSessionDisplayCaches();
+    invalidateLocalSessionDisplayCaches(epCtx.id);
   }
   return {
     status: Number(result.status || (result.ok ? 200 : 500)),
@@ -267,7 +294,7 @@ export function executeSessionsRevealAction(data = undefined, opts = {}) {
   if (!epCtx.ok) {
     return buildEndpointErrorResponse(epCtx);
   }
-  if (epCtx.isRemote) {
+  if (epCtx.isTrueRemote) {
     return {
       status: 400,
       contentType: 'application/json',
@@ -300,6 +327,67 @@ export function executeSessionsRevealAction(data = undefined, opts = {}) {
   }
   return {
     status: Number(result.status || (result.ok ? 200 : 400)),
+    contentType: 'application/json',
+    headers: { 'Cache-Control': 'no-store' },
+    body: JSON.stringify(result),
+  };
+}
+
+export function executeSessionsSearchAction(data = undefined, opts = {}) {
+  const epCtx = resolveActionEndpoint(data, opts);
+  if (!epCtx.ok) {
+    return buildEndpointErrorResponse(epCtx);
+  }
+  if (epCtx.isTrueRemote) {
+    return {
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'Cache-Control': 'no-store' },
+      body: JSON.stringify({
+        ok: false,
+        error: 'unsupported_remote',
+        query: '',
+        source: 'all',
+        engine: 'none',
+        total: 0,
+        results: [],
+      }),
+    };
+  }
+  const cleanData = stripEndpointField(data) || {};
+  const query = String(cleanData.q ?? cleanData.query ?? '').trim();
+  const rawLimit = cleanData.limit ?? cleanData.n;
+  const limit =
+    rawLimit !== undefined && rawLimit !== null && rawLimit !== '' && Number.isFinite(Number(rawLimit))
+      ? Math.max(1, Math.min(100, Math.floor(Number(rawLimit))))
+      : 20;
+  const source = String(cleanData.source || 'all').trim();
+  const includeArchived =
+    cleanData.includeArchived === undefined
+      ? true
+      : !(cleanData.includeArchived === false || cleanData.includeArchived === '0' || cleanData.includeArchived === 'false');
+  const sessionOpts = opts?.sessionOptions || {};
+  const searchParams = {
+    query,
+    limit,
+    source,
+    includeArchived,
+    ...(sessionOpts.maxBackfill !== undefined ? { maxBackfill: sessionOpts.maxBackfill } : {}),
+    ...(Array.isArray(sessionOpts.brainDirs) ? { brainDirs: sessionOpts.brainDirs } : {}),
+    ...(sessionOpts.geminiDir ? { geminiDir: sessionOpts.geminiDir } : {}),
+  };
+
+  let result;
+  if (sessionOpts.cacheStore && typeof sessionOpts.cacheStore.searchSessions === 'function') {
+    result = sessionOpts.cacheStore.searchSessions(searchParams);
+  } else if (sessionOpts.sqliteFilePath) {
+    result = searchLedgerSqliteFile(sessionOpts.sqliteFilePath, searchParams);
+  } else {
+    result = searchCachedTrajectories(searchParams);
+  }
+
+  return {
+    status: 200,
     contentType: 'application/json',
     headers: { 'Cache-Control': 'no-store' },
     body: JSON.stringify(result),

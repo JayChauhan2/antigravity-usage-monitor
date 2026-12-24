@@ -94,10 +94,17 @@ export function syncDocumentLocale(doc = typeof document !== 'undefined' ? docum
  * @returns {string}
  */
 export function tForLocale(rawLocale, key, vars = undefined) {
+  if (typeof rawLocale === 'string' && Object.prototype.hasOwnProperty.call(I18N_DICTIONARIES, rawLocale)) {
+    return translateMessage(rawLocale, key, vars);
+  }
   const locale =
     typeof rawLocale === 'string' && rawLocale.trim()
       ? resolveLocaleFromLanguageTag(rawLocale, getEffectiveLocale())
       : getEffectiveLocale();
+  return translateMessage(locale, key, vars);
+}
+
+function translateMessage(locale, key, vars) {
   const dict = I18N_DICTIONARIES[locale] || I18N_MESSAGES_EN_US;
   const template = dict[key] ?? I18N_MESSAGES_EN_US[key] ?? I18N_MESSAGES_ZH_CN[key] ?? key;
   if (!vars || typeof template !== 'string') return template;

@@ -79,6 +79,14 @@ export function buildDomRouteCascadeIdSnippet() {
       const singleViewId = String(singleView?.getAttribute?.('data-cascade-id') || '').trim();
       if (uuidRe.test(singleViewId)) return singleViewId;
       if (uuidRe.test(selectedRowId)) return selectedRowId;
+      if (
+        isExtView &&
+        document.querySelector(
+          '[data-testid="conversation-list-sidebar"], [data-testid="extension-new-conversation"], [data-testid="new-conversation-button"], [data-testid="sidebar-split"]'
+        )
+      ) {
+        return '';
+      }
     }
     if (pathId) return pathId;
     return '';
@@ -241,6 +249,7 @@ export function buildDesktopClassifyExpression(includeThemeProbe, hostThemeProbe
             height: Number(window.outerHeight),
           } : null,
           appConfig: cfg ? {
+            productName: String(cfg.productName || ''),
             isRemoteControl: cfg.isRemoteControl === true,
             isRemote: cfg.isRemote === true,
             isSsh: cfg.isSsh === true,
@@ -452,6 +461,7 @@ export function buildIdeChatRouteProbeExpression(port, token, domRouteExpr) {
                     if (typeof window.removeEventListener === 'function') {
                       window.removeEventListener('popstate', watcher.onRoute);
                       window.removeEventListener('hashchange', watcher.onRoute);
+                      window.removeEventListener('focus', watcher.onRoute);
                       window.removeEventListener('pagehide', watcher.onHide);
                     }
                     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
@@ -466,6 +476,7 @@ export function buildIdeChatRouteProbeExpression(port, token, domRouteExpr) {
               if (typeof window.addEventListener === 'function') {
                 window.addEventListener('popstate', watcher.onRoute);
                 window.addEventListener('hashchange', watcher.onRoute);
+                window.addEventListener('focus', watcher.onRoute);
                 window.addEventListener('pagehide', watcher.onHide);
               }
               if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {

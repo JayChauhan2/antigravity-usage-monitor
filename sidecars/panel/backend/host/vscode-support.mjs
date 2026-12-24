@@ -252,6 +252,9 @@ export function hasVsCodeAntigravitySupport(
   fsOps = null,
   options = undefined
 ) {
+  if (options?.enableVsCode === false) {
+    return false;
+  }
   const enableRemoteSsh = options?.enableRemoteSsh !== false;
   const platform = options?.platform || process.platform;
   if (hasVsCodeAntigravityExtension(vsCodeUserRoot, fsOps, env)) {
@@ -291,6 +294,9 @@ export function resolveVsCodeDevToolsPortCandidates(
   fsOps = null,
   options = undefined
 ) {
+  if (options?.enableVsCode === false) {
+    return [];
+  }
   if (String(env?.ANTIGRAVITY_DEVTOOLS_PORT_FILE || '').trim()) {
     return [];
   }
@@ -359,12 +365,30 @@ export function createLocalVsCodeSupportCache(options = {}) {
     platform = process.platform,
     homeDir = homedir(),
     enableRemoteSsh = true,
+    enableVsCode = true,
     fsOps = null,
     forceRefresh = false,
   } = {}) {
-    const key = `${platform}::${homeDir}::${enableRemoteSsh ? '1' : '0'}::${String(env?.ANTIGRAVITY_GEMINI_DIR || '')}::${String(env?.ANTIGRAVITY_DEVTOOLS_PORT_FILE || '')}`;
+    const vsCodeOn = enableVsCode !== false;
+    const key = `${platform}::${homeDir}::${enableRemoteSsh ? '1' : '0'}::${vsCodeOn ? '1' : '0'}::${String(env?.ANTIGRAVITY_GEMINI_DIR || '')}::${String(env?.ANTIGRAVITY_DEVTOOLS_PORT_FILE || '')}`;
     const now = nowFn();
     if (!forceRefresh && cachedValue && cachedKey === key && now - cachedAtMs < ttlMs) {
+      return cachedValue;
+    }
+    if (!vsCodeOn) {
+      const hasLocalExtByVariant = {};
+      for (const variant of VSCODE_HOST_VARIANTS) {
+        hasLocalExtByVariant[variant.key] = false;
+      }
+      cachedKey = key;
+      cachedAtMs = now;
+      cachedValue = {
+        hasLocalExt: false,
+        hasLocalExtByVariant,
+        hasLocalCliPlugin: false,
+        hasAnySupport: false,
+        portCandidates: [],
+      };
       return cachedValue;
     }
     const hasLocalExtByVariant = {};

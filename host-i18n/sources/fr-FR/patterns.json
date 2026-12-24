@@ -251,11 +251,6 @@
       "hint": "Allow"
     },
     {
-      "source": "^Allow (.+?) to (.+?)\\?$",
-      "replace": "Autoriser $1 à $2 ?",
-      "hint": "Allow"
-    },
-    {
       "source": "^Allow (.+?)\\?$",
       "replace": "Autoriser $1 ?",
       "hint": "Allow"
@@ -581,11 +576,6 @@
       "hint": "Couldn't switch to"
     },
     {
-      "source": "^Couldn't (.+?) conversation$",
-      "replace": "Impossible de $1 la conversation",
-      "hint": "conversation"
-    },
-    {
       "source": "^Couldn't (.+?) (.+?) from (.+?)\\.$",
       "replace": "Impossible de $1 $2 depuis $3.",
       "hint": "Couldn't"
@@ -826,11 +816,6 @@
       "hint": "Error while running:"
     },
     {
-      "source": "^Error while (.+?)$",
-      "replace": "Erreur pendant $1",
-      "hint": "Error while"
-    },
-    {
       "source": "^Error: (.+?)$",
       "replace": "Erreur : $1",
       "hint": "Error:"
@@ -1034,11 +1019,6 @@
       "source": "^Failed to write (.+?)$",
       "replace": "Échec de l'écriture de $1",
       "hint": "Failed to write"
-    },
-    {
-      "source": "^Failed to (.+?) conversation$",
-      "replace": "Échec de $1 de la conversation",
-      "hint": "conversation"
     },
     {
       "source": "^File exceeds 262144 bytes \\((\\d+(?:\\.\\d+)?) bytes\\)$",
@@ -3014,11 +2994,6 @@
       "source": "^(.+?) seconds$",
       "replace": "$1 secondes",
       "hint": "seconds"
-    },
-    {
-      "source": "^(.+?) settings$",
-      "replace": "Paramètres $1",
-      "hint": "settings"
     },
     {
       "source": "^(.+?) tab$",
@@ -5729,6 +5704,516 @@
       "flags": "",
       "replace": "· vérifié par $1",
       "hint": "· verified by"
+    },
+    {
+      "source": "^Accept invitation to (.+?)$",
+      "flags": "",
+      "replace": "Accepter l'invitation à $1",
+      "hint": "Accept invitation to"
+    },
+    {
+      "source": "^Add label for (.+?)$",
+      "flags": "",
+      "replace": "Ajouter un libellé pour $1",
+      "hint": "Add label for"
+    },
+    {
+      "source": "^Added (.+?)$",
+      "flags": "",
+      "replace": "$1 ajouté",
+      "hint": "Added"
+    },
+    {
+      "source": "^Added (.+?) team agents to sidebar$",
+      "flags": "",
+      "replace": "$1 agents d'équipe ajoutés à la barre latérale",
+      "hint": "team agents to sidebar"
+    },
+    {
+      "source": "^Added (.+?) to sidebar$",
+      "flags": "",
+      "replace": "$1 ajouté à la barre latérale",
+      "hint": "to sidebar"
+    },
+    {
+      "source": "^Adding\\.\\.\\. (.+?)$",
+      "flags": "",
+      "replace": "Ajout en cours... $1",
+      "hint": "Adding..."
+    },
+    {
+      "source": "^Allow (.+?)\\.$",
+      "flags": "",
+      "replace": "Autoriser $1.",
+      "hint": "Allow"
+    },
+    {
+      "source": "^Always allow (.+?)$",
+      "flags": "",
+      "replace": "Toujours autoriser $1",
+      "hint": "Always allow"
+    },
+    {
+      "source": "^Back to modes, choose model for (.+?)$",
+      "flags": "",
+      "replace": "Retour aux modes, choisir un modèle pour $1",
+      "hint": "Back to modes, choose model for"
+    },
+    {
+      "source": "^Change (.+?) model, currently (.+?)$",
+      "flags": "",
+      "replace": "Changer le modèle de $1, actuellement $2",
+      "hint": "model, currently"
+    },
+    {
+      "source": "^Choose model for (.+?)$",
+      "flags": "",
+      "replace": "Choisir un modèle pour $1",
+      "hint": "Choose model for"
+    },
+    {
+      "source": "^Confirm action in (.+?)$",
+      "flags": "",
+      "replace": "Confirmer l'action dans $1",
+      "hint": "Confirm action in"
+    },
+    {
+      "source": "^Could not load the app view: (.+?)$",
+      "flags": "",
+      "replace": "Impossible de charger la vue d'application : $1",
+      "hint": "Could not load the app view:"
+    },
+    {
+      "source": "^Could not load (.+?): (.+?)$",
+      "flags": "",
+      "replace": "Impossible de charger $1 : $2",
+      "hint": "Could not load"
+    },
+    {
+      "source": "^Couldn't fetch the (.+?) link's title\\.$",
+      "flags": "",
+      "replace": "Impossible de récupérer le titre du lien $1.",
+      "hint": "Couldn't fetch the"
+    },
+    {
+      "source": "^Couldn't load (.+?) link title$",
+      "flags": "",
+      "replace": "Impossible de charger le titre du lien $1",
+      "hint": "Couldn't load"
+    },
+    {
+      "source": "^Couldn't switch accounts: (.+?)$",
+      "flags": "",
+      "replace": "Impossible de changer de compte : $1",
+      "hint": "Couldn't switch accounts:"
+    },
+    {
+      "source": "^Decline invitation to (.+?)$",
+      "flags": "",
+      "replace": "Refuser l'invitation à $1",
+      "hint": "Decline invitation to"
+    },
+    {
+      "source": "^Declined invite to (.+?)$",
+      "flags": "",
+      "replace": "Invitation à $1 refusée",
+      "hint": "Declined invite to"
+    },
+    {
+      "source": "^Domains: (.+?)$",
+      "flags": "",
+      "replace": "Domaines : $1",
+      "hint": "Domains:"
+    },
+    {
+      "source": "^Download (.+?)$",
+      "flags": "",
+      "replace": "Télécharger $1",
+      "hint": "Download"
+    },
+    {
+      "source": "^Enter credentials directly in (.+?), then reply in chat\\.$",
+      "flags": "",
+      "replace": "Saisissez vos identifiants directement dans $1, puis répondez dans le chat.",
+      "hint": "Enter credentials directly in"
+    },
+    {
+      "source": "^Error ID: (.+?)$",
+      "flags": "",
+      "replace": "ID d'erreur : $1",
+      "hint": "Error ID:"
+    },
+    {
+      "source": "^Failed to delete project: (.+?)$",
+      "flags": "",
+      "replace": "Échec de la suppression du projet : $1",
+      "hint": "Failed to delete project:"
+    },
+    {
+      "source": "^Failed to delete workspace: (.+?)$",
+      "flags": "",
+      "replace": "Échec de la suppression de l'espace de travail : $1",
+      "hint": "Failed to delete workspace:"
+    },
+    {
+      "source": "^Failed to (.+?) invitation\\.$",
+      "flags": "",
+      "replace": "Échec de l'opération « $1 » pour l'invitation.",
+      "hint": "invitation."
+    },
+    {
+      "source": "^Handler #(.+?)$",
+      "flags": "",
+      "replace": "Gestionnaire #$1",
+      "hint": "Handler #"
+    },
+    {
+      "source": "^Hidden (.+?) from sidebar$",
+      "flags": "",
+      "replace": "$1 masqué de la barre latérale",
+      "hint": "from sidebar"
+    },
+    {
+      "source": "^Hidden (.+?) team agents from sidebar$",
+      "flags": "",
+      "replace": "$1 agents d'équipe masqués de la barre latérale",
+      "hint": "team agents from sidebar"
+    },
+    {
+      "source": "^Hide (.+?) from sidebar$",
+      "flags": "",
+      "replace": "Masquer $1 de la barre latérale",
+      "hint": "from sidebar"
+    },
+    {
+      "source": "^Invalid HTTP status (.+?)$",
+      "flags": "",
+      "replace": "Statut HTTP invalide $1",
+      "hint": "Invalid HTTP status"
+    },
+    {
+      "source": "^Invalid embed: (.+?)$",
+      "flags": "",
+      "replace": "Intégration invalide : $1",
+      "hint": "Invalid embed:"
+    },
+    {
+      "source": "^Invalid embed: (.+?) \\((.+?)\\)$",
+      "flags": "",
+      "replace": "Intégration invalide : $1 ($2)",
+      "hint": "Invalid embed:"
+    },
+    {
+      "source": "^Joined (.+?)$",
+      "flags": "",
+      "replace": "Vous avez rejoint $1",
+      "hint": "Joined"
+    },
+    {
+      "source": "^Live chat, (.+?)$",
+      "flags": "",
+      "replace": "Chat en direct, $1",
+      "hint": "Live chat,"
+    },
+    {
+      "source": "^Loading (.+?)$",
+      "flags": "",
+      "replace": "Chargement de $1",
+      "hint": "Loading"
+    },
+    {
+      "source": "^MCP App: (.+?)$",
+      "flags": "",
+      "replace": "Application MCP : $1",
+      "hint": "MCP App:"
+    },
+    {
+      "source": "^Message queued\\. (.+?) messages in queue\\. (.+?) Actions available: Send Now, Edit, Delete\\.$",
+      "flags": "",
+      "replace": "Message mis en file d'attente. $1 messages dans la file. $2 Actions disponibles : Envoyer maintenant, Modifier, Supprimer.",
+      "hint": "Actions available: Send Now, Edi"
+    },
+    {
+      "source": "^Move (.+?) earlier$",
+      "flags": "",
+      "replace": "Déplacer $1 plus tôt",
+      "hint": "earlier"
+    },
+    {
+      "source": "^Move (.+?) later$",
+      "flags": "",
+      "replace": "Déplacer $1 plus tard",
+      "hint": "later"
+    },
+    {
+      "source": "^No messages in last (.+?) steps, load older, showing (.+?) of (.+?)$",
+      "flags": "",
+      "replace": "Aucun message au cours des $1 dernières étapes, charger les plus anciens, affichage de $2 sur $3",
+      "hint": "steps, load older, showing"
+    },
+    {
+      "source": "^Open Live transcript, (.+?)$",
+      "flags": "",
+      "replace": "Ouvrir la transcription en direct, $1",
+      "hint": "Open Live transcript,"
+    },
+    {
+      "source": "^Open Live transcript, (.+?)\\. Summarizing call$",
+      "flags": "",
+      "replace": "Ouvrir la transcription en direct, $1. Résumé de l'appel en cours",
+      "hint": "Open Live transcript,"
+    },
+    {
+      "source": "^Open Live transcript, (.+?)\\. (.+?)$",
+      "flags": "",
+      "replace": "Ouvrir la transcription en direct, $1. $2",
+      "hint": "Open Live transcript,"
+    },
+    {
+      "source": "^Open Voice transcript, (.+?)$",
+      "flags": "",
+      "replace": "Ouvrir la transcription vocale, $1",
+      "hint": "Open Voice transcript,"
+    },
+    {
+      "source": "^Open Voice transcript, (.+?)\\. Summarizing call$",
+      "flags": "",
+      "replace": "Ouvrir la transcription vocale, $1. Résumé de l'appel en cours",
+      "hint": "Open Voice transcript,"
+    },
+    {
+      "source": "^Open Voice transcript, (.+?)\\. (.+?)$",
+      "flags": "",
+      "replace": "Ouvrir la transcription vocale, $1. $2",
+      "hint": "Open Voice transcript,"
+    },
+    {
+      "source": "^Question (.+?) of (.+?)$",
+      "flags": "",
+      "replace": "Question $1 sur $2",
+      "hint": "Question"
+    },
+    {
+      "source": "^Relaunch the app for (.+?)$",
+      "flags": "",
+      "replace": "Relancer l'application pour $1",
+      "hint": "Relaunch the app for"
+    },
+    {
+      "source": "^Rename (.+?)$",
+      "flags": "",
+      "replace": "Renommer $1",
+      "hint": "Rename"
+    },
+    {
+      "source": "^Select (.+?)$",
+      "flags": "",
+      "replace": "Sélectionner $1",
+      "hint": "Select"
+    },
+    {
+      "source": "^Show (.+?) More$",
+      "flags": "",
+      "replace": "Afficher $1 de plus",
+      "hint": "Show"
+    },
+    {
+      "source": "^Show (.+?) in sidebar$",
+      "flags": "",
+      "replace": "Afficher $1 dans la barre latérale",
+      "hint": "in sidebar"
+    },
+    {
+      "source": "^Showing latest (\\d+(?:\\.\\d+)?) computer steps$",
+      "flags": "",
+      "replace": "Affichage des $1 dernières étapes ordinateur",
+      "hint": "Showing latest"
+    },
+    {
+      "source": "^Snoozed \"(.+?)\"$",
+      "flags": "",
+      "replace": "« $1 » reportée",
+      "hint": "Snoozed \""
+    },
+    {
+      "source": "^Task \"(.+?)\" not found\\.$",
+      "flags": "",
+      "replace": "Tâche « $1 » introuvable.",
+      "hint": "\" not found."
+    },
+    {
+      "source": "^Thinking for (.+?)s$",
+      "flags": "",
+      "replace": "Réflexion en cours ($1 s)",
+      "hint": "Thinking for"
+    },
+    {
+      "source": "^Timed out fetching the (.+?) link's title\\.$",
+      "flags": "",
+      "replace": "Délai dépassé lors de la récupération du titre du lien $1.",
+      "hint": "Timed out fetching the"
+    },
+    {
+      "source": "^Turn (.+?)$",
+      "flags": "",
+      "replace": "Tour $1",
+      "hint": "Turn"
+    },
+    {
+      "source": "^Unable to load PDF: (.+?)$",
+      "flags": "",
+      "replace": "Impossible de charger le PDF : $1",
+      "hint": "Unable to load PDF:"
+    },
+    {
+      "source": "^Used for: (.+?)$",
+      "flags": "",
+      "replace": "Utilisé pour : $1",
+      "hint": "Used for:"
+    },
+    {
+      "source": "^Voice Speed, (.+?)x$",
+      "flags": "",
+      "replace": "Vitesse de la voix, $1x",
+      "hint": "Voice Speed,"
+    },
+    {
+      "source": "^Voice mode, (.+?)$",
+      "flags": "",
+      "replace": "Mode vocal, $1",
+      "hint": "Voice mode,"
+    },
+    {
+      "source": "^Voice speed, (.+?)x$",
+      "flags": "",
+      "replace": "Vitesse vocale, $1x",
+      "hint": "Voice speed,"
+    },
+    {
+      "source": "^You don't have access to this (.+?) link, so its title couldn't be added\\.$",
+      "flags": "",
+      "replace": "Vous n'avez pas accès à ce lien $1 ; son titre n'a donc pas pu être ajouté.",
+      "hint": "link, so its title couldn't be a"
+    },
+    {
+      "source": "^Your plan: (.+?) \\(ADC\\)$",
+      "flags": "",
+      "replace": "Votre forfait : $1 (ADC)",
+      "hint": "Your plan:"
+    },
+    {
+      "source": "^pid (.+?)$",
+      "flags": "",
+      "replace": "PID $1",
+      "hint": "pid"
+    },
+    {
+      "source": "^(.+?) Pick a model to change it\\.$",
+      "flags": "",
+      "replace": "$1 Choisissez un modèle pour le modifier.",
+      "hint": "Pick a model to change it."
+    },
+    {
+      "source": "^(.+?) actions$",
+      "flags": "",
+      "replace": "$1 actions",
+      "hint": "actions"
+    },
+    {
+      "source": "^(.+?) computer steps$",
+      "flags": "",
+      "replace": "$1 étapes ordinateur",
+      "hint": "computer steps"
+    },
+    {
+      "source": "^(.+?) invites$",
+      "flags": "",
+      "replace": "$1 invitations",
+      "hint": "invites"
+    },
+    {
+      "source": "^(.+?) needs a few details from you before it can run\\.$",
+      "flags": "",
+      "replace": "$1 a besoin de quelques informations de votre part avant de pouvoir s'exécuter.",
+      "hint": "needs a few details from you bef"
+    },
+    {
+      "source": "^(.+?) new agents available$",
+      "flags": "",
+      "replace": "$1 nouveaux agents disponibles",
+      "hint": "new agents available"
+    },
+    {
+      "source": "^(.+?) new team agents available$",
+      "flags": "",
+      "replace": "$1 nouveaux agents d'équipe disponibles",
+      "hint": "new team agents available"
+    },
+    {
+      "source": "^(.+?) project invitations$",
+      "flags": "",
+      "replace": "$1 invitations à des projets",
+      "hint": "project invitations"
+    },
+    {
+      "source": "^(.+?) turns?$",
+      "flags": "",
+      "replace": "$1 tour(s)",
+      "hint": "turn"
+    },
+    {
+      "source": "^(.+?), review project invitations$",
+      "flags": "",
+      "replace": "$1, examiner les invitations à des projets",
+      "hint": ", review project invitations"
+    },
+    {
+      "source": "^(.+?), voice (.+?) of (.+?)$",
+      "flags": "",
+      "replace": "$1, voix $2 sur $3",
+      "hint": ", voice"
+    },
+    {
+      "source": "^(.+?)\\. Hide plan$",
+      "flags": "",
+      "replace": "$1. Masquer le plan",
+      "hint": ". Hide plan"
+    },
+    {
+      "source": "^(.+?)\\. Show plan$",
+      "flags": "",
+      "replace": "$1. Afficher le plan",
+      "hint": ". Show plan"
+    },
+    {
+      "source": "^(.+?)px horizontally$",
+      "flags": "",
+      "replace": "$1 px horizontalement",
+      "hint": "px horizontally"
+    },
+    {
+      "source": "^(.+?)px horizontally,(.+?)px vertically$",
+      "flags": "",
+      "replace": "$1 px horizontalement, $2 px verticalement",
+      "hint": "px horizontally,"
+    },
+    {
+      "source": "^(.+?)px vertically$",
+      "flags": "",
+      "replace": "$1 px verticalement",
+      "hint": "px vertically"
+    },
+    {
+      "source": "^(.+?)’s server IP address could not be found\\.$",
+      "flags": "",
+      "replace": "Impossible de trouver l'adresse IP du serveur de $1.",
+      "hint": "’s server IP address could not b"
+    },
+    {
+      "source": "^⚠️ Failed to render LaTeX: (.+?)$",
+      "flags": "",
+      "replace": "⚠️ Échec du rendu LaTeX : $1",
+      "hint": "⚠️ Failed to render LaTeX:"
     }
   ],
   "light": [
@@ -6038,7 +6523,7 @@
     },
     {
       "source": "^Telemetry is turned off for your account\\. This means (.+?) does not collect any of your prompts, content, or model responses, but will still collect general usage patterns \\(e\\.g\\., feature adoption, active user counts\\)\\.$",
-      "replace": "La Telemetry est désactivée pour votre compte. Cela signifie que $1 ne collecte aucune de vos Prompts, aucun contenu ni réponse de modèle, mais continue de collecter des tendances générales d'utilisation (ex. adoption de fonctionnalités, utilisateurs actifs).",
+      "replace": "La télémétrie est désactivée pour votre compte. Cela signifie que $1 ne collecte aucune de vos Prompts, aucun contenu ni réponse de modèle, mais continue de collecter des tendances générales d'utilisation (ex. adoption de fonctionnalités, utilisateurs actifs).",
       "hint": "does not collect any of your pro"
     },
     {
@@ -6345,6 +6830,36 @@
       "flags": "",
       "replace": "$1 % de la fenêtre de Context utilisé",
       "hint": "% of the context window used"
+    },
+    {
+      "source": "^Branch, current: (.+?)$",
+      "flags": "",
+      "replace": "Branch, actuelle : $1",
+      "hint": "Branch, current:"
+    },
+    {
+      "source": "^Branch, current: (.+?), (.+?)$",
+      "flags": "",
+      "replace": "Branch, actuelle : $1, $2",
+      "hint": "Branch, current:"
+    },
+    {
+      "source": "^Error: Artifacts from (.+?) conversations are not available here\\.$",
+      "flags": "",
+      "replace": "Erreur : les Artifacts des conversations $1 ne sont pas disponibles ici.",
+      "hint": "conversations are not available"
+    },
+    {
+      "source": "^Workflow app access \\((.+?)\\)$",
+      "flags": "",
+      "replace": "Accès aux applications du Workflow ($1)",
+      "hint": "Workflow app access ("
+    },
+    {
+      "source": "^Workflow confirmation \\((.+?)\\)$",
+      "flags": "",
+      "replace": "Confirmation du Workflow ($1)",
+      "hint": "Workflow confirmation ("
     }
   ],
   "deep": [
@@ -6961,6 +7476,36 @@
       "flags": "",
       "replace": "$1 % de la fenêtre contextuelle utilisé",
       "hint": "% of the context window used"
+    },
+    {
+      "source": "^Branch, current: (.+?)$",
+      "flags": "",
+      "replace": "Branche, actuelle : $1",
+      "hint": "Branch, current:"
+    },
+    {
+      "source": "^Branch, current: (.+?), (.+?)$",
+      "flags": "",
+      "replace": "Branche, actuelle : $1, $2",
+      "hint": "Branch, current:"
+    },
+    {
+      "source": "^Error: Artifacts from (.+?) conversations are not available here\\.$",
+      "flags": "",
+      "replace": "Erreur : les artefacts des conversations $1 ne sont pas disponibles ici.",
+      "hint": "conversations are not available"
+    },
+    {
+      "source": "^Workflow app access \\((.+?)\\)$",
+      "flags": "",
+      "replace": "Accès aux applications du flux de travail ($1)",
+      "hint": "Workflow app access ("
+    },
+    {
+      "source": "^Workflow confirmation \\((.+?)\\)$",
+      "flags": "",
+      "replace": "Confirmation du flux de travail ($1)",
+      "hint": "Workflow confirmation ("
     }
   ]
 }

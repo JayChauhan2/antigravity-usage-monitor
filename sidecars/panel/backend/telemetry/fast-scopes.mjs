@@ -2,6 +2,10 @@
 
 import { LOCAL_ENDPOINT_ID } from '../../shared/window-bridge-protocol.mjs';
 import {
+  ALL_CONSUMPTION_COMPUTE_FLAGS,
+  resolveConsumptionComputeFlags,
+} from '../../shared/settings-normalization.mjs';
+import {
   aggregateConsumptionPresetBundle,
   aggregateSelectedWindowUsage,
   aggregateSessionUsageForFamily,
@@ -10,6 +14,7 @@ import {
   appendSafetyModelsToBreakdown,
   attachSafetyReviewsToActiveConversation,
   buildActivePoolAndWeeklyQuotas,
+  buildTopRankingEnrichmentContext,
   enrichTopConversationTitles,
   enrichTopWorkspaces,
   resolveActivePoolKeyFromStep,
@@ -42,10 +47,16 @@ function resolveValidFastSnapshot(endpoint = null) {
     return null;
   }
   const latestSettings = loadSettings();
+  const latestCacheTtlSig = JSON.stringify([
+    latestSettings.promptCacheFamilyTtlSec || null,
+    latestSettings.promptCacheModelTtlSec || null,
+  ]);
   if (
     latestSettings.weeklyLimitMode !== snap.weeklyLimitMode ||
     latestSettings.weeklyTokenBudget !== snap.weeklyTokenBudget ||
-    latestSettings.weeklyCostBudget !== snap.weeklyCostBudget
+    latestSettings.weeklyCostBudget !== snap.weeklyCostBudget ||
+    latestCacheTtlSig !== (snap.promptCacheTtlSig || '') ||
+    resolveConsumptionComputeFlags(latestSettings).sig !== (snap.consumptionFlagsSig || '')
   ) {
     return null;
   }
@@ -186,6 +197,7 @@ export function tryBuildFastConversationPayload(requestedConvId, filterOpts = {}
     activeFamilyCascadeIds,
     resolveStepModel: snap.aggContext.resolveStepModel,
     quotaPoolsMap: snap.quotaContext.quotaPoolsMap,
+    modelInputs: snap.aggContext.modelInputs,
     endpoint,
   });
 
@@ -201,6 +213,9 @@ export function tryBuildFastConversationPayload(requestedConvId, filterOpts = {}
       activePool: activePoolQuota,
       weekly: weeklyQuota,
       weeklyCapacityEstimate: snap.basePayload.quotas?.weeklyCapacityEstimate || null,
+      ...(snap.basePayload.quotas?.externalChannels?.length > 0
+        ? { externalChannels: snap.basePayload.quotas.externalChannels }
+        : {}),
     },
     consumption: {
       session: sessionUsage.finalizedSelectedSession,
@@ -210,23 +225,87 @@ export function tryBuildFastConversationPayload(requestedConvId, filterOpts = {}
   };
 }
 
-export function tryBuildFastConsumptionPayload(filterOpts = {}) {
+function resolveFastScopeAggContext(snap, requestedConvId) {
+  const baseCtx = snap.aggContext;
+  const reqLower = String(requestedConvId || '').trim().toLowerCase();
+  const conversations = snap.sessions?.conversations;
+  if (!Array.isArray(conversations) || !conversations.length) return baseCtx;
+  // 与完整扫描一致：未指定会话或目标已消失时，使用最近的根会话，避免跨窗口沿用上次选择。
+  const matched = (reqLower && (
+    conversations.find((c) => String(c?.cascadeId || '').toLowerCase() === reqLower) ||
+    conversations.find((c) =>
+      (c?.subagents || []).some((s) => String(s?.cascadeId || '').toLowerCase() === reqLower)
+    )
+  )) || conversations[0];
+  if (!matched?.cascadeId) return baseCtx;
+  if (String(matched.cascadeId).toLowerCase() === String(baseCtx?.activeCascadeId || '').toLowerCase()) {
+    return baseCtx;
+  }
+  const familyIds = new Set([String(matched.cascadeId).toLowerCase()]);
+  if (Array.isArray(matched.memberCascadeIds)) {
+    for (const id of matched.memberCascadeIds) {
+      const lower = String(id || '').toLowerCase();
+      if (lower) familyIds.add(lower);
+    }
+  }
+  if (Array.isArray(matched.subagents)) {
+    for (const sub of matched.subagents) {
+      const lower = String(sub?.cascadeId || '').toLowerCase();
+      if (lower) familyIds.add(lower);
+    }
+  }
+  return {
+    ...baseCtx,
+    activeCascadeId: matched.cascadeId,
+    activeFamilyCascadeIds: familyIds,
+  };
+}
+
+export function tryBuildFastConsumptionPayload(filterOpts = {}, requestedConvId = null) {
   const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
   const snap = resolveValidFastSnapshot(endpoint);
   if (!snap) return null;
+  const cf = snap.aggContext?.modelInputs?.consumptionFlags || ALL_CONSUMPTION_COMPUTE_FLAGS;
   const nowMs = Date.now();
+  if (!cf.any) {
+    return {
+      scope: 'consumption',
+      timestamp: new Date(nowMs).toISOString(),
+      endpoint: snap.basePayload.endpoint,
+      uiBundleVersion: snap.basePayload.uiBundleVersion || computeRuntimeCodeVersion(),
+      usageRevision: 0,
+      consumption: {
+        revision: 0,
+        selectedRange: { key: filterOpts.range || 'all', label: '', startMs: 0, endMs: 0 },
+        session: {},
+        account: {},
+        trendSeries: [],
+        sourcesBreakdown: [],
+        topConversations: [],
+        topWorkspaces: [],
+        modelCongestion: [],
+      },
+      modelBreakdown: [],
+    };
+  }
+  const aggCtx = resolveFastScopeAggContext(snap, requestedConvId);
   const agg = aggregateSelectedWindowUsage({
     filterOpts,
-    ...snap.aggContext,
+    ...aggCtx,
     endpoint,
   });
-  const safetyRange = snap.safetyMonitorSnapshot
-    ? summarizeSafetyMonitorForRange(
-        snap.safetyMonitorSnapshot,
-        { key: agg.selectedWindow.key, startMs: agg.trendStartMs, endMs: agg.trendEndMs },
-        nowMs
-      )
-    : null;
+  const enrichCtx =
+    cf.topConversations || cf.topWorkspaces
+      ? buildTopRankingEnrichmentContext(snap.sessions?.conversations)
+      : null;
+  const safetyRange =
+    snap.safetyMonitorSnapshot && (cf.safety || cf.ranking)
+      ? summarizeSafetyMonitorForRange(
+          snap.safetyMonitorSnapshot,
+          { key: agg.selectedWindow.key, startMs: agg.trendStartMs, endMs: agg.trendEndMs },
+          nowMs
+        )
+      : null;
   return {
     scope: 'consumption',
     timestamp: new Date(nowMs).toISOString(),
@@ -248,56 +327,83 @@ export function tryBuildFastConsumptionPayload(filterOpts = {}) {
       account: agg.finalizedSelectedAccount,
       trendSeries: agg.trendSeries,
       sourcesBreakdown: agg.sourcesBreakdown,
-      topConversations: enrichTopConversationTitles(
-        agg.topConversations,
-        snap.sessions?.conversations
-      ),
-      topWorkspaces: enrichTopWorkspaces(agg.topWorkspaces, snap.sessions?.conversations),
-      ...(safetyRange ? { safetyRange } : {}),
+      topConversations: cf.topConversations
+        ? enrichTopConversationTitles(agg.topConversations, enrichCtx)
+        : [],
+      topWorkspaces: cf.topWorkspaces
+        ? enrichTopWorkspaces(agg.topWorkspaces, enrichCtx)
+        : [],
+      modelCongestion: agg.modelCongestion || [],
+      ...(cf.safety && safetyRange ? { safetyRange } : {}),
     },
-    modelBreakdown: appendSafetyModelsToBreakdown(
-      agg.modelBreakdown,
-      safetyRange,
-      agg.selectedWindow.pool
-    ),
+    modelBreakdown: cf.modelBreakdown
+      ? appendSafetyModelsToBreakdown(agg.modelBreakdown, safetyRange, agg.selectedWindow.pool)
+      : [],
   };
 }
 
-export function tryBuildConsumptionPresetsPayload(filterOpts = {}) {
+export function tryBuildConsumptionPresetsPayload(filterOpts = {}, requestedConvId = null) {
   const endpoint = filterOpts?.endpoint && filterOpts.endpoint.isRemote ? filterOpts.endpoint : null;
   const snap = resolveValidFastSnapshot(endpoint);
   if (!snap) return null;
+  const cf = snap.aggContext?.modelInputs?.consumptionFlags || ALL_CONSUMPTION_COMPUTE_FLAGS;
   const nowMs = Date.now();
+  if (!cf.any) {
+    return {
+      scope: 'consumption-presets',
+      timestamp: new Date(nowMs).toISOString(),
+      endpoint: snap.basePayload.endpoint,
+      uiBundleVersion: snap.basePayload.uiBundleVersion || computeRuntimeCodeVersion(),
+      usageRevision: 0,
+      ranges: {},
+    };
+  }
+  const aggCtx = resolveFastScopeAggContext(snap, requestedConvId);
   const bundle = aggregateConsumptionPresetBundle({
-    ...snap.aggContext,
+    ...aggCtx,
     endpoint,
   });
+  const enrichCtx =
+    cf.topConversations || cf.topWorkspaces
+      ? buildTopRankingEnrichmentContext(snap.sessions?.conversations)
+      : null;
+  const safetyRangeMemo = new Map();
   const enrichedRanges = {};
   for (const [rangeKey, entry] of Object.entries(bundle.ranges || {})) {
-    const safetyRange = snap.safetyMonitorSnapshot
-      ? summarizeSafetyMonitorForRange(
+    let safetyRange = null;
+    if (snap.safetyMonitorSnapshot && (cf.safety || cf.ranking)) {
+      const sKey = entry?.selectedRange?.key || rangeKey;
+      const sStart = entry?.selectedRange?.startMs || 0;
+      const sEnd = entry?.selectedRange?.endMs || 0;
+      const memoKey = `${sKey}|${sStart}|${sEnd}`;
+      if (safetyRangeMemo.has(memoKey)) {
+        safetyRange = safetyRangeMemo.get(memoKey);
+      } else {
+        safetyRange = summarizeSafetyMonitorForRange(
           snap.safetyMonitorSnapshot,
-          {
-            key: entry?.selectedRange?.key || rangeKey,
-            startMs: entry?.selectedRange?.startMs || 0,
-            endMs: entry?.selectedRange?.endMs || 0,
-          },
+          { key: sKey, startMs: sStart, endMs: sEnd },
           nowMs
-        )
-      : null;
+        );
+        safetyRangeMemo.set(memoKey, safetyRange);
+      }
+    }
     enrichedRanges[rangeKey] = {
       ...entry,
-      modelBreakdown: appendSafetyModelsToBreakdown(
-        entry?.modelBreakdown,
-        safetyRange,
-        entry?.selectedRange?.pool
-      ),
-      topConversations: enrichTopConversationTitles(
-        entry?.topConversations,
-        snap.sessions?.conversations
-      ),
-      topWorkspaces: enrichTopWorkspaces(entry?.topWorkspaces, snap.sessions?.conversations),
-      ...(safetyRange ? { safetyRange } : {}),
+      modelBreakdown: cf.modelBreakdown
+        ? appendSafetyModelsToBreakdown(
+            entry?.modelBreakdown,
+            safetyRange,
+            entry?.selectedRange?.pool
+          )
+        : [],
+      topConversations: cf.topConversations
+        ? enrichTopConversationTitles(entry?.topConversations, enrichCtx)
+        : [],
+      topWorkspaces: cf.topWorkspaces
+        ? enrichTopWorkspaces(entry?.topWorkspaces, enrichCtx)
+        : [],
+      modelCongestion: entry?.modelCongestion || [],
+      ...(cf.safety && safetyRange ? { safetyRange } : {}),
     };
   }
   return {

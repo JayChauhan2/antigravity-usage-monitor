@@ -5,9 +5,16 @@
 import { applyAppearanceToRoot, normalizeClientFontScale } from '../../../core/appearance.js';
 
 
-export function createOverlayTheme({ capsuleHost, portalHost, panelElements, isDisposed, getSettings }) {
+export function createOverlayTheme({ capsuleHost, portalHost, getCapsuleHosts = null, panelElements, isDisposed, getSettings }) {
+  const resolveCapsuleHosts = () => {
+    const list = typeof getCapsuleHosts === 'function' ? getCapsuleHosts() : null;
+    return Array.isArray(list) && list.length > 0 ? list : [capsuleHost];
+  };
+
   function syncPortalAppearance(settings) {
-    applyAppearanceToRoot(capsuleHost, settings, { includeFontScale: false });
+    for (const host of resolveCapsuleHosts()) {
+      applyAppearanceToRoot(host, settings, { includeFontScale: false });
+    }
     applyAppearanceToRoot(portalHost, settings, { includeFontScale: true });
     const scaleKey = normalizeClientFontScale(settings?.fontScale);
     const colorScheme = portalHost.getAttribute?.('data-color-scheme') || 'light';
@@ -104,9 +111,12 @@ export function createOverlayTheme({ capsuleHost, portalHost, panelElements, isD
     ).trim();
     if (nativeRootBg) {
       if (mirroredThemeVars.size > 0) {
+        const capHosts = resolveCapsuleHosts();
         for (const k of mirroredThemeVars.keys()) {
           portalHost.style.removeProperty?.(k);
-          capsuleHost.style.removeProperty?.(k);
+          for (const host of capHosts) {
+            host.style.removeProperty?.(k);
+          }
         }
         mirroredThemeVars.clear();
       }
@@ -160,13 +170,18 @@ export function createOverlayTheme({ capsuleHost, portalHost, panelElements, isD
       ['--destructive', pick('--vscode-errorForeground', '--vscode-editorError-foreground')],
     ];
 
+    const capHosts = resolveCapsuleHosts();
     for (const [cssVar, val] of nextVars) {
       const prevVal = mirroredThemeVars.get(cssVar) || '';
       if (val) {
         if (prevVal !== val) {
           portalHost.style.setProperty?.(cssVar, val);
-          capsuleHost.style.setProperty?.(cssVar, val);
           mirroredThemeVars.set(cssVar, val);
+        }
+        for (const host of capHosts) {
+          if (host.style.getPropertyValue?.(cssVar) !== val) {
+            host.style.setProperty?.(cssVar, val);
+          }
         }
       } else if (prevVal) {
         if (typeof portalHost.style.removeProperty === 'function') {
@@ -174,10 +189,12 @@ export function createOverlayTheme({ capsuleHost, portalHost, panelElements, isD
         } else {
           portalHost.style.setProperty?.(cssVar, '');
         }
-        if (typeof capsuleHost.style.removeProperty === 'function') {
-          capsuleHost.style.removeProperty(cssVar);
-        } else {
-          capsuleHost.style.setProperty?.(cssVar, '');
+        for (const host of capHosts) {
+          if (typeof host.style.removeProperty === 'function') {
+            host.style.removeProperty(cssVar);
+          } else {
+            host.style.setProperty?.(cssVar, '');
+          }
         }
         mirroredThemeVars.delete(cssVar);
       }

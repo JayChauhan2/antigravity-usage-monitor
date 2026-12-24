@@ -413,6 +413,7 @@ function decodeProtoContextWindowMetaSlice(buf, state, end, includeBreakdown) {
         }
         state.off = tbEnd;
       } else {
+        state.skippedBreakdown = true;
         skipProtoField(buf, state, wt, end);
       }
     } else {
@@ -500,6 +501,7 @@ function decodeProtoChatModelMetaSlice(buf, state, end, includeBreakdown) {
         if (!messagePrompts) messagePrompts = [];
         messagePrompts.push(msg);
       } else {
+        state.skippedBreakdown = true;
         skipProtoField(buf, state, wt, end);
       }
     } else if (fn === 3 && wt === 0) {
@@ -525,6 +527,7 @@ function decodeProtoChatModelMetaSlice(buf, state, end, includeBreakdown) {
         if (!tools) tools = [];
         tools.push(tool);
       } else {
+        state.skippedBreakdown = true;
         skipProtoField(buf, state, wt, end);
       }
     } else if (fn === 9 && wt === 2) {
@@ -575,6 +578,7 @@ function decodeProtoChatModelMetaSlice(buf, state, end, includeBreakdown) {
         if (!promptSections) promptSections = [];
         promptSections.push(sec);
       } else {
+        state.skippedBreakdown = true;
         skipProtoField(buf, state, wt, end);
       }
     } else if (fn === 17 && wt === 2) {
@@ -584,7 +588,7 @@ function decodeProtoChatModelMetaSlice(buf, state, end, includeBreakdown) {
     } else if (fn === 19 && wt === 2) {
       responseModel = readProtoString(buf, state, end).trim();
     } else if (fn === 20 && wt === 2) {
-      const [k, v] = decodeProtoMapStringEntry(buf, state, readSubEnd(buf, state, end));
+      const [k, v] = decodeProtoMapStringEntry(buf, state, readSubEnd(buf, state, end), state.extraKeys);
       if (k && v) extraMeta[k] = v;
     } else if (fn === 21 && wt === 2) {
       modelDisplayName = readProtoString(buf, state, end).trim();
@@ -686,10 +690,10 @@ export function decodeProtoPlannerConfigSlice(buf, state, end) {
   return Object.keys(pc).length > 0 ? pc : null;
 }
 
-export function decodeProtoGeneratorMeta(rawBlob, includeBreakdown = true) {
+export function decodeProtoGeneratorMeta(rawBlob, includeBreakdown = true, extraKeys = null) {
   const buf = toUint8Array(rawBlob);
   if (!buf || buf.length === 0) return null;
-  const state = { off: 0 };
+  const state = { off: 0, extraKeys, skippedBreakdown: false };
   const end = buf.length;
   const stepIndices = [];
   let chatDecoded = null;
@@ -742,6 +746,7 @@ export function decodeProtoGeneratorMeta(rawBlob, includeBreakdown = true) {
     ...(error ? { error } : {}),
     ...(parsedLastStepIdx >= 0 ? { lastStepIndex: parsedLastStepIdx } : {}),
     extraMeta: chatDecoded?.extraMeta || {},
+    ...(extraKeys && state.skippedBreakdown ? { skippedBreakdown: true } : {}),
   };
 }
 

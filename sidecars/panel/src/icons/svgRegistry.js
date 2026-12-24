@@ -108,6 +108,17 @@ export const SVG_ICON_DEFS = Object.freeze({
   'arrow-up': [
     { tag: 'path', attrs: { d: 'M8 13.2V2.8M4.2 6.6L8 2.8l3.8 3.8' } },
   ],
+  'arrow-right': [
+    { tag: 'path', attrs: { d: 'M2.8 8h10.4M9.4 4.2L13.2 8l-3.8 3.8' } },
+  ],
+  mic: [
+    { tag: 'rect', attrs: { x: '5.6', y: '2.2', width: '4.8', height: '7.6', rx: '2.4' } },
+    { tag: 'path', attrs: { d: 'M3.6 7.8a4.4 4.4 0 0 0 8.8 0M8 12.2v2M5.8 14.2h4.4' } },
+  ],
+  'file-text': [
+    { tag: 'rect', attrs: { x: '2.5', y: '2.5', width: '11', height: '11', rx: '2' } },
+    { tag: 'path', attrs: { d: 'M5.2 6h5.6M5.2 8.2h5.6M5.2 10.4h3.6' } },
+  ],
   dock: [
     { tag: 'rect', attrs: { x: '1.8', y: '2.5', width: '12.4', height: '11', rx: '1.5' } },
     { tag: 'path', attrs: { d: 'M1.8 6h12.4' } },
@@ -210,5 +221,14 @@ export const SVG_ICON_DEFS = Object.freeze({
   sparkles: [
     { tag: 'path', attrs: { d: 'M8 2l1.3 3.7L13 7l-3.7 1.3L8 12l-1.3-3.7L3 7l3.7-1.3L8 2z' } },
     { tag: 'path', attrs: { d: 'M12.8 10.6l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5.5-1.4z' } },
+  ],
+  'share-card': [
+    { tag: 'rect', attrs: { x: '2', y: '2.8', width: '12', height: '10.4', rx: '1.8' } },
+    { tag: 'path', attrs: { d: 'M4.5 10.2l2.3-2.5 2 1.8 2.7-3.3' } },
+    { tag: 'circle', attrs: { cx: '5.3', cy: '5.7', r: '0.8', fill: 'currentColor', stroke: 'none' } },
+  ],
+  receipt: [
+    { tag: 'path', attrs: { d: 'M3.2 2.2h9.6v11.6l-1.6-1.1-1.6 1.1L8 12.7l-1.6 1.1-1.6-1.1-1.6 1.1V2.2z' } },
+    { tag: 'path', attrs: { d: 'M5.5 5.4h5M5.5 7.9h5M5.5 10.2h3.2' } },
   ],
 });

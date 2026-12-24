@@ -9,6 +9,10 @@ import {
 } from '../core/httpClient.js';
 import { triggerSidecarBundleReload } from '../core/sidebarHotReload.js';
 import { LOCAL_ENDPOINT_ID, WINDOW_BRIDGE_ENDPOINT_KEY } from '../../shared/window-bridge-protocol.mjs';
+import {
+  normalizeConsumptionModules,
+  resolveConsumptionComputeFlags,
+} from '../../shared/settings-normalization.mjs';
 import { queryTelemetry } from '../api/telemetryApi.js';
 import { telemetryStore } from './telemetryState.js';
 import { extractHostRouteCascadeId } from '../core/hostRoute.js';
@@ -19,6 +23,15 @@ import {
   applyCachedConsumptionSlice,
   applyConversationSliceToTelemetry,
   readDisplaySteps,
+  readDisplayAgentSummaries,
+  readDisplayRankings,
+  isDisplayAgentSummariesValidForRestore,
+  isDisplayRankingsValidForRestore,
+  isDisplayStepPatchValid,
+  restoreDisplayAgentSummaries,
+  restoreDisplayListPatches,
+  restoreDisplayRankings,
+  applyDisplayStepPatch,
 } from './telemetryReconcile.js';
 import {
   makeConsumptionRangeCacheKey,
@@ -41,6 +54,8 @@ let activeBundleVersion = 0;
 let latestRequestSeq = 0;
 let latestConsumptionReqSeq = 0;
 let latestConversationSwitchSeq = 0;
+let acceptedPublicationSeq = 0;
+let lastPublishedFullConvId = '';
 let endpointSwitchEpoch = 0;
 let telemetryReadEpoch = 0;
 let overlayStepsDemanded = false;
@@ -69,6 +84,9 @@ let inFlightPresetsPrefetch = null;
 let lastPrefetchedUsageRevision = 0;
 let lastReceivedSteps = null;
 let lastReceivedConversationList = null;
+let lastReceivedUsageDisplay = null;
+let lastReceivedAgentSummaries = null;
+let lastReceivedRankings = null;
 
 function reconcileSelectedCyclePool(payload) {
   const curPool = telemetryStore.getState().selectedCyclePool || 'all';
@@ -94,9 +112,14 @@ export function resetTelemetryForEndpointSwitch() {
   latestRequestSeq += 1;
   latestConsumptionReqSeq += 1;
   latestConversationSwitchSeq += 1;
+  acceptedPublicationSeq += 1;
+  lastPublishedFullConvId = '';
   activeForceCount = 0;
   lastReceivedSteps = null;
   lastReceivedConversationList = null;
+  lastReceivedUsageDisplay = null;
+  lastReceivedAgentSummaries = null;
+  lastReceivedRankings = null;
   inFlightTelemetryPoll = null;
   consecutivePollFailures = 0;
   for (const [timer, resolve] of forceDelays) {
@@ -107,6 +130,7 @@ export function resetTelemetryForEndpointSwitch() {
   resetConsumptionCacheScope();
   abortSidecarApiKey('telemetry-poll');
   abortSidecarApiKey('telemetry-force');
+  abortSidecarApiKey('telemetry-update-poll');
   abortSidecarApiKey('consumption-range');
   abortSidecarApiKey('consumption-presets');
   abortSidecarApiKey('conversation-switch');
@@ -126,8 +150,8 @@ export function resetTelemetryForEndpointSwitch() {
   }, { sync: true });
 }
 
-export async function fetchTelemetry({ force = false } = {}) {
-  if (!force && activeForceCount > 0) {
+export async function fetchTelemetry({ force = false, silent = false } = {}) {
+  if (!force && !silent && activeForceCount > 0) {
     return telemetryStore.getState().telemetry;
   }
 
@@ -159,12 +183,38 @@ export async function fetchTelemetry({ force = false } = {}) {
     if (current.customStartMs > 0) params.set('startMs', String(current.customStartMs));
     if (current.customEndMs > 0) params.set('endMs', String(current.customEndMs));
   }
-  if (force) params.set('force', '1');
+  if (force && !silent) params.set('force', '1');
   params.set('stepDetails', 'display');
   if (shouldOmitOverlaySteps()) {
     params.set('includeSteps', '0');
   }
 
+  if (silent) {
+    const silentEpoch = telemetryReadEpoch;
+    const silentCtx = captureEndpointContext(() => silentEpoch === telemetryReadEpoch);
+    const silentParams = new URLSearchParams({ scope: 'update-status', includeSteps: '0' });
+    if (lastReceivedConversationList?.revision) {
+      silentParams.set('conversationsRevision', lastReceivedConversationList.revision);
+    }
+    if (lastReceivedUsageDisplay?.revision) {
+      silentParams.set('usageDisplayRevision', lastReceivedUsageDisplay.revision);
+    }
+    try {
+      const payload = await queryTelemetry(silentParams, 'telemetry-update-poll', silentCtx, {
+        cdpTimeoutMs: 10000,
+      });
+      if (!silentCtx.isValid() || !payload || typeof payload !== 'object') return null;
+      if (payload.cloudStatus) {
+        const cur = telemetryStore.getState().telemetry;
+        if (cur) {
+          telemetryStore.setState({ telemetry: { ...cur, cloudStatus: payload.cloudStatus } });
+        }
+      }
+      return payload;
+    } catch {
+      return null;
+    }
+  }
   if (force) {
     inFlightTelemetryPoll = null;
     return requestTelemetry(params, true);
@@ -215,6 +265,7 @@ async function requestTelemetry(params, force) {
   const reqStartMs = Number(params.get('startMs') || 0);
   const reqEndMs = Number(params.get('endMs') || 0);
   const startMs = Date.now();
+  const abortKey = force ? 'telemetry-force' : 'telemetry-poll';
 
   if (force) {
     activeForceCount += 1;
@@ -240,28 +291,73 @@ async function requestTelemetry(params, force) {
     }
     const previousList = force ? null : lastReceivedConversationList;
     params.set('conversationsRevision', previousList?.revision || '');
+    const previousUsageDisplay = force ? null : lastReceivedUsageDisplay;
+    params.set('usageDisplayRevision', previousUsageDisplay?.revision || '');
+    const previousAgentSummaries = force ? null : lastReceivedAgentSummaries;
+    const previousRankings = force ? null : lastReceivedRankings;
+    params.set('displayDelta', '1');
+    params.set('listPatches', '1');
+    params.set('agentRevision', previousAgentSummaries?.revision || '');
+    params.set('rankRevision', previousRankings?.revision || '');
     const cdpTimeoutMs = force ? 20000 : 10000;
-    let payload = await queryTelemetry(params, force ? 'telemetry-force' : 'telemetry-poll', context, {
+    let payload = await queryTelemetry(params, abortKey, context, {
       cdpTimeoutMs,
     });
     if (!context.isValid()) return null;
 
+    const patchMismatch = !restoreDisplayListPatches(
+      payload, previousList, previousAgentSummaries, previousUsageDisplay, previousSteps
+    );
     const stepsMismatch =
       Boolean(payload?.stepsUnchanged) &&
       (!payload.activeConversation || !previousSteps || payload.stepRevision !== previousSteps.revision);
+    const stepPatchMismatch =
+      Boolean(payload?.stepPatch) && !isDisplayStepPatchValid(payload, previousSteps);
     const listMismatch =
       Boolean(payload?.conversationsUnchanged) &&
       (!previousList || payload.conversationsRevision !== previousList.revision);
-    if (stepsMismatch || listMismatch) {
-      if (stepsMismatch && reqSeq === latestRequestSeq) lastReceivedSteps = null;
+    const usageDisplayMismatch =
+      Boolean(payload?.usageDisplayUnchanged) &&
+      (!payload.consumption || !previousUsageDisplay || payload.usageDisplayRevision !== previousUsageDisplay.revision);
+    const agentsMismatch = !isDisplayAgentSummariesValidForRestore(payload, previousAgentSummaries);
+    const rankingsMismatch = !isDisplayRankingsValidForRestore(payload, previousRankings);
+    if (patchMismatch || stepsMismatch || stepPatchMismatch || listMismatch || usageDisplayMismatch || agentsMismatch || rankingsMismatch) {
+      if ((stepsMismatch || stepPatchMismatch) && reqSeq === latestRequestSeq) lastReceivedSteps = null;
       if (listMismatch && reqSeq === latestRequestSeq) lastReceivedConversationList = null;
+      if (usageDisplayMismatch && reqSeq === latestRequestSeq) lastReceivedUsageDisplay = null;
+      if (agentsMismatch && reqSeq === latestRequestSeq) lastReceivedAgentSummaries = null;
+      if (rankingsMismatch && reqSeq === latestRequestSeq) lastReceivedRankings = null;
       const fullParams = new URLSearchParams(params);
-      if (stepsMismatch) fullParams.set('stepRevision', '');
+      if (stepsMismatch || stepPatchMismatch) fullParams.set('stepRevision', '');
+      if (stepPatchMismatch) fullParams.delete('displayDelta');
       if (listMismatch) fullParams.set('conversationsRevision', '');
-      payload = await queryTelemetry(fullParams, force ? 'telemetry-force' : 'telemetry-poll', context, {
+      if (usageDisplayMismatch) fullParams.set('usageDisplayRevision', '');
+      if (agentsMismatch) fullParams.set('agentRevision', '');
+      if (rankingsMismatch) fullParams.set('rankRevision', '');
+      fullParams.delete('listPatches');
+      if (patchMismatch) {
+        if (reqSeq === latestRequestSeq) {
+          lastReceivedSteps = null;
+          lastReceivedConversationList = null;
+          lastReceivedUsageDisplay = null;
+          lastReceivedAgentSummaries = null;
+          lastReceivedRankings = null;
+        }
+        fullParams.delete('displayDelta');
+        for (const key of ['stepRevision', 'conversationsRevision', 'agentRevision', 'rankRevision', 'usageDisplayRevision']) {
+          if (fullParams.has(key)) fullParams.set(key, '');
+        }
+      }
+      payload = await queryTelemetry(fullParams, abortKey, context, {
         cdpTimeoutMs,
       });
       if (!context.isValid()) return null;
+      if (payload?.conversationsPatch !== undefined || payload?.agentSummariesPatch !== undefined ||
+          payload?.trendSeriesPatch !== undefined || (patchMismatch && (payload?.stepPatch ||
+            payload?.stepsUnchanged || payload?.agentsUnchanged || payload?.conversationsUnchanged ||
+            payload?.usageDisplayUnchanged || payload?.rankingsUnchanged))) {
+        throw new Error('Telemetry list patch mismatch');
+      }
     }
 
     if (force && Date.now() - startMs < 220) {
@@ -273,16 +369,34 @@ async function requestTelemetry(params, force) {
     }
 
     const active = payload?.activeConversation;
-    if (payload?.stepsUnchanged) {
+    if (payload?.agentsUnchanged) {
+      if (!isDisplayAgentSummariesValidForRestore(payload, previousAgentSummaries)) {
+        if (reqSeq === latestRequestSeq) lastReceivedAgentSummaries = null;
+        throw new Error('Telemetry agent revision mismatch');
+      }
+      restoreDisplayAgentSummaries(payload, previousAgentSummaries, previousSteps);
+    }
+    if (payload?.stepPatch) {
+      if (!isDisplayStepPatchValid(payload, previousSteps, { requireAgentsArray: true })) {
+        if (reqSeq === latestRequestSeq) lastReceivedSteps = null;
+        throw new Error('Telemetry step patch mismatch');
+      }
+      applyDisplayStepPatch(payload, previousSteps);
+    } else if (payload?.stepsUnchanged) {
       if (!active || !previousSteps || payload.stepRevision !== previousSteps.revision) {
         if (reqSeq === latestRequestSeq) lastReceivedSteps = null;
         throw new Error('Telemetry step revision mismatch');
       }
       active.recentSteps = previousSteps.recentSteps;
-      active.agents.forEach((agent, index) => {
-        const steps = previousSteps.agentSteps[index];
-        if (steps) agent.recentSteps = steps;
-      });
+      const reusedImmutableAgents =
+        Boolean(payload.agentsUnchanged) &&
+        active.agents === previousAgentSummaries?.fullAgents;
+      if (!reusedImmutableAgents && Array.isArray(active.agents)) {
+        active.agents = active.agents.map((agent, index) => {
+          const steps = previousSteps.agentSteps[index];
+          return steps ? { ...agent, recentSteps: steps } : agent;
+        });
+      }
     }
     if (payload?.conversationsUnchanged) {
       if (!previousList || payload.conversationsRevision !== previousList.revision) {
@@ -291,6 +405,22 @@ async function requestTelemetry(params, force) {
       }
       payload.conversations = previousList.conversations;
     }
+    if (payload?.usageDisplayUnchanged) {
+      if (!payload.consumption || !previousUsageDisplay || payload.usageDisplayRevision !== previousUsageDisplay.revision) {
+        if (reqSeq === latestRequestSeq) lastReceivedUsageDisplay = null;
+        throw new Error('Telemetry usage display revision mismatch');
+      }
+      if (previousUsageDisplay.trendSeries !== null) payload.consumption.trendSeries = previousUsageDisplay.trendSeries;
+      if (previousUsageDisplay.monthlySeries !== null) payload.consumption.monthlySeries = previousUsageDisplay.monthlySeries;
+      if (previousUsageDisplay.sourcesBreakdown !== null) payload.consumption.sourcesBreakdown = previousUsageDisplay.sourcesBreakdown;
+    }
+    if (payload?.rankingsUnchanged) {
+      if (!isDisplayRankingsValidForRestore(payload, previousRankings)) {
+        if (reqSeq === latestRequestSeq) lastReceivedRankings = null;
+        throw new Error('Telemetry rankings revision mismatch');
+      }
+      restoreDisplayRankings(payload, previousRankings);
+    }
     if (reqSeq !== latestRequestSeq) {
       return payload;
     }
@@ -298,6 +428,16 @@ async function requestTelemetry(params, force) {
     lastReceivedConversationList = payload?.conversationsRevision && Array.isArray(payload.conversations)
       ? { revision: payload.conversationsRevision, conversations: payload.conversations }
       : null;
+    lastReceivedUsageDisplay = payload?.usageDisplayRevision && payload?.consumption
+      ? {
+          revision: payload.usageDisplayRevision,
+          trendSeries: Array.isArray(payload.consumption.trendSeries) ? payload.consumption.trendSeries : null,
+          monthlySeries: Array.isArray(payload.consumption.monthlySeries) ? payload.consumption.monthlySeries : null,
+          sourcesBreakdown: Array.isArray(payload.consumption.sourcesBreakdown) ? payload.consumption.sourcesBreakdown : null,
+        }
+      : null;
+    lastReceivedAgentSummaries = readDisplayAgentSummaries(payload);
+    lastReceivedRankings = readDisplayRankings(payload);
 
     if (payload?.uiBundleVersion) {
       if (activeBundleVersion && activeBundleVersion !== payload.uiBundleVersion) {
@@ -370,6 +510,7 @@ async function requestTelemetry(params, force) {
             sourcesBreakdown: latestSt.telemetry.consumption.sourcesBreakdown,
             topConversations: latestSt.telemetry.consumption.topConversations,
             topWorkspaces: latestSt.telemetry.consumption.topWorkspaces,
+            modelCongestion: latestSt.telemetry.consumption.modelCongestion,
             ...(latestSt.telemetry.consumption.safetyRange !== undefined
               ? { safetyRange: latestSt.telemetry.consumption.safetyRange }
               : {}),
@@ -381,6 +522,8 @@ async function requestTelemetry(params, force) {
 
     if (force) {
       if (feedbackTimer) clearTimeout(feedbackTimer);
+      acceptedPublicationSeq += 1;
+      lastPublishedFullConvId = String(resolvedPayload?.activeConversation?.cascadeId || '').trim();
       telemetryStore.setState({
         telemetry: resolvedPayload,
         minuteTick: Math.floor(Date.now() / 30000),
@@ -399,6 +542,8 @@ async function requestTelemetry(params, force) {
     } else {
       const isSame = isEquivalentTelemetry(latestSt.telemetry, resolvedPayload);
       const nextTelemetry = isSame ? latestSt.telemetry : resolvedPayload;
+      acceptedPublicationSeq += 1;
+      lastPublishedFullConvId = String(resolvedPayload?.activeConversation?.cascadeId || '').trim();
       telemetryStore.setState({
         telemetry: nextTelemetry,
         minuteTick: Math.floor(Date.now() / 30000),
@@ -606,13 +751,16 @@ export async function selectConversation(
     params.set('includeSteps', '0');
   } else {
     params.set('stepRevision', cachedSteps?.revision || '');
+    params.set('displayDelta', '1');
   }
   params.set('scope', 'conversation');
 
   const reqEpoch = endpointSwitchEpoch;
+  const switchStartPubSeq = acceptedPublicationSeq;
   const reqSettingsRev = getSettingsRevision();
+  const switchContext = captureEndpointContext(() => switchSeq === latestConversationSwitchSeq);
   try {
-    const payload = await queryTelemetry(params, 'conversation-switch', captureEndpointContext(() => switchSeq === latestConversationSwitchSeq));
+    let payload = await queryTelemetry(params, 'conversation-switch', switchContext);
     if (!payload || typeof payload !== 'object' || reqEpoch !== endpointSwitchEpoch) return null;
     if (switchSeq !== latestConversationSwitchSeq) return payload;
 
@@ -620,9 +768,48 @@ export async function selectConversation(
     const latestEffectiveId =
       String(latestSt.selectedConversationId || latestSt.hostRouteConversationId || '').trim();
     if (latestEffectiveId !== effectiveConvId) return payload;
+    const targetCid = String(payload.activeConversation?.cascadeId || effectiveConvId || '').trim();
+    if (
+      acceptedPublicationSeq > switchStartPubSeq &&
+      lastPublishedFullConvId &&
+      (!targetCid || lastPublishedFullConvId === targetCid || lastPublishedFullConvId === effectiveConvId)
+    ) {
+      return payload;
+    }
 
-    const active = payload.activeConversation;
-    if (payload.stepsUnchanged) {
+    let active = payload.activeConversation;
+    if (payload.stepPatch) {
+      const stepsSource =
+        (cachedSteps && payload.stepPatch.baseRevision === cachedSteps.revision ? cachedSteps : null) ||
+        (lastReceivedSteps && payload.stepPatch.baseRevision === lastReceivedSteps.revision
+          ? lastReceivedSteps
+          : null);
+      if (!active || !stepsSource || !isDisplayStepPatchValid(payload, stepsSource, { requireAgentsArray: true })) {
+        const retryParams = new URLSearchParams(params);
+        retryParams.set('stepRevision', '');
+        retryParams.delete('displayDelta');
+        payload = await queryTelemetry(retryParams, 'conversation-switch', switchContext);
+        if (!payload || typeof payload !== 'object' || reqEpoch !== endpointSwitchEpoch) return null;
+        if (switchSeq !== latestConversationSwitchSeq) return payload;
+        const postRetrySt = telemetryStore.getState();
+        const postRetryEffectiveId = String(postRetrySt.selectedConversationId || postRetrySt.hostRouteConversationId || '').trim();
+        if (postRetryEffectiveId !== effectiveConvId) return payload;
+        const postRetryCid = String(payload.activeConversation?.cascadeId || effectiveConvId || '').trim();
+        if (
+          acceptedPublicationSeq > switchStartPubSeq &&
+          lastPublishedFullConvId &&
+          (!postRetryCid || lastPublishedFullConvId === postRetryCid || lastPublishedFullConvId === effectiveConvId)
+        ) {
+          return payload;
+        }
+        active = payload.activeConversation;
+        if (payload.stepPatch) {
+          return fetchTelemetry({ force: false });
+        }
+      } else {
+        applyDisplayStepPatch(payload, stepsSource);
+      }
+    } else if (payload.stepsUnchanged) {
       const stepsSource =
         (cachedSteps && payload.stepRevision === cachedSteps.revision ? cachedSteps : null) ||
         (lastReceivedSteps && payload.stepRevision === lastReceivedSteps.revision
@@ -632,16 +819,19 @@ export async function selectConversation(
         return fetchTelemetry({ force: false });
       }
       active.recentSteps = stepsSource.recentSteps;
-      active.agents.forEach((agent, index) => {
-        const steps = stepsSource.agentSteps[index];
-        if (steps) agent.recentSteps = steps;
-      });
+      if (Array.isArray(active.agents)) {
+        active.agents = active.agents.map((agent, index) => {
+          const steps = stepsSource.agentSteps[index];
+          return steps ? { ...agent, recentSteps: steps } : agent;
+        });
+      }
     }
 
     if (payload.scope === 'conversation' && active) {
       lastReceivedSteps = payload.stepsOmitted
         ? null
         : readDisplaySteps(payload) || lastReceivedSteps;
+      lastReceivedAgentSummaries = null;
       recordConversationViewToCache(payload);
       const baseTelemetry = latestSt.telemetry;
       if (baseTelemetry) {
@@ -679,6 +869,8 @@ export async function selectConversation(
     lastReceivedSteps = resolvedPayload?.stepsOmitted
       ? null
       : readDisplaySteps(resolvedPayload) || lastReceivedSteps;
+    lastReceivedAgentSummaries = readDisplayAgentSummaries(resolvedPayload);
+    lastReceivedRankings = readDisplayRankings(resolvedPayload);
     recordConversationViewToCache(resolvedPayload);
     if (resolvedPayload?.consumption) {
       recordConsumptionSliceToCache(resolvedPayload.consumption, resolvedPayload.modelBreakdown, {
@@ -734,6 +926,13 @@ export function selectConsumptionTimeRange(
       : prevSt.selectedCyclePool || 'all';
 
   const statePatch = { selectedTimeRange: targetRange };
+  if (targetRange !== 'custom') {
+    try {
+      globalThis.localStorage?.setItem('ag.consumption.lastRange', targetRange);
+    } catch {
+      // Ignore storage access errors in sandboxed webviews or unit tests.
+    }
+  }
   if (cyclePool !== undefined) {
     statePatch.selectedCyclePool = nextCyclePool;
   }
@@ -788,8 +987,24 @@ export function selectConsumptionCyclePool(nextPool = 'all') {
  */
 export function prefetchConsumptionPresets() {
   const prevTelemetry = telemetryStore.getState().telemetry;
+  if (
+    prevTelemetry?.settings &&
+    normalizeConsumptionModules(prevTelemetry.settings.consumptionModules).length === 0
+  ) {
+    return Promise.resolve(false);
+  }
+  const expectedPresetKeys = prevTelemetry?.settings
+    ? resolveConsumptionComputeFlags(prevTelemetry.settings).presetRanges
+    : undefined;
+  if (Array.isArray(expectedPresetKeys) && expectedPresetKeys.length === 0) {
+    return Promise.resolve(false);
+  }
   const currentRev = Number(prevTelemetry?.consumption?.revision || 0);
-  if (currentRev > 0 && lastPrefetchedUsageRevision === currentRev && hasAllPresetRangesCached(currentRev)) {
+  if (
+    currentRev > 0 &&
+    lastPrefetchedUsageRevision === currentRev &&
+    hasAllPresetRangesCached(currentRev, expectedPresetKeys)
+  ) {
     return Promise.resolve(true);
   }
   if (inFlightPresetsPrefetch) {

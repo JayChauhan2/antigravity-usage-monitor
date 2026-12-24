@@ -2,6 +2,7 @@
 
 import {
   extractContextBreakdown,
+  hasContextBreakdownInput,
 } from './context.mjs';
 import {
   MEASUREMENT_VERSION,
@@ -26,6 +27,7 @@ import {
   resolvePreErrorModelIdentity,
 } from './model-evidence.mjs';
 import { extractCleanUserRequestBody } from '../../shared/prompt-clean.mjs';
+import { isReliableApiContextPrompt } from '../../shared/telemetry-display-rules.mjs';
 
 export function extractModelSteps(rawSteps = [], generatorMetadata = [], initialState = null) {
   const genByStep = new Map();
@@ -94,7 +96,7 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
       if (gmMaxIdx >= 0) {
         lastKnownGmStepIdx = Math.max(lastKnownGmStepIdx, gmMaxIdx);
       }
-      if (!(gm.error && gmMaxIdx < 0) && extractContextBreakdown(gm.chatModel)) {
+      if (!(gm.error && gmMaxIdx < 0) && hasContextBreakdownInput(gm.chatModel)) {
         latestBreakdownChat = gm.chatModel;
         latestBreakdownStepIdx = gmMaxIdx >= 0 ? gmMaxIdx : lastKnownGmStepIdx;
         latestBreakdownUnindexed = gmMaxIdx < 0;
@@ -816,19 +818,48 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
       lastNonFailedPos -= 1;
     }
     if (lastNonFailedPos >= 0 && latestBreakdownChat) {
-      const applyFallbackBreakdown = (targetStep) => {
+      const applyFallbackBreakdown = (targetStep, targetPos) => {
         const fallbackBreakdown = extractContextBreakdown(latestBreakdownChat);
         if (!fallbackBreakdown) return;
         const targetPrompt =
           Number(targetStep?.inputTokens || 0) + Number(targetStep?.cacheReadTokens || 0);
         const bdTotal = Number(fallbackBreakdown.totalTokens || 0);
-        if (
-          latestBreakdownUnindexed &&
-          targetPrompt > 0 &&
-          bdTotal > 0 &&
-          targetPrompt < bdTotal * 0.5
-        ) {
-          return;
+        if (latestBreakdownUnindexed && targetPrompt > 0 && bdTotal > 0) {
+          const targetStepIdx = Number(targetStep?.stepIndex ?? -1);
+          const hasNewerIndexedGm =
+            latestBreakdownStepIdx >= 0 &&
+            targetStepIdx >= 0 &&
+            latestBreakdownStepIdx > targetStepIdx;
+          const nonEvictRaw =
+            Math.max(0, Number(fallbackBreakdown.systemPromptTokens || 0)) +
+            Math.max(0, Number(fallbackBreakdown.systemToolsTokens || 0)) +
+            Math.max(0, Number(fallbackBreakdown.mcpToolsTokens || 0)) +
+            Math.max(0, Number(fallbackBreakdown.skillsTokens || 0)) +
+            Math.max(0, Number(fallbackBreakdown.userRulesTokens || 0)) +
+            Math.max(0, Number(fallbackBreakdown.checkpointTokens || 0));
+          let prevPrompt = 0;
+          for (let p = targetPos - 1; p >= 0; p -= 1) {
+            const prevSt = result[p];
+            if (!prevSt || prevSt.isCompactionStep) break;
+            if (prevSt.isImageGenStep || prevSt.isFailedAttemptStep) continue;
+            const cand = Number(prevSt.inputTokens || 0) + Number(prevSt.cacheReadTokens || 0);
+            if (cand > 0) {
+              prevPrompt = cand;
+              break;
+            }
+          }
+          if (
+            hasNewerIndexedGm ||
+            !isReliableApiContextPrompt({
+              promptTokens: targetPrompt,
+              cacheReadTokens: targetStep?.cacheReadTokens,
+              rawBreakdownTotal: bdTotal,
+              nonEvictableRawTotal: nonEvictRaw,
+              prevPromptTokens: prevPrompt,
+            })
+          ) {
+            return;
+          }
         }
         const fallbackCtx =
           latestBreakdownChat?.chatStartMetadata?.contextWindowMetadata;
@@ -852,7 +883,7 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
         !lastStep.contextBreakdown &&
         (lastCompactionStepIdx < 0 || latestBreakdownStepIdx > lastCompactionStepIdx)
       ) {
-        applyFallbackBreakdown(lastStep);
+        applyFallbackBreakdown(lastStep, lastNonFailedPos);
       } else if (
         lastStep.isCompactionStep &&
         (latestBreakdownStepIdx < 0 || latestBreakdownStepIdx <= lastCompactionStepIdx)
@@ -862,7 +893,7 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
           if (!preStep || preStep.isCompactionStep) break;
           if (preStep.isFailedAttemptStep) continue;
           if (!preStep.contextBreakdown) {
-            applyFallbackBreakdown(preStep);
+            applyFallbackBreakdown(preStep, i);
           }
           break;
         }

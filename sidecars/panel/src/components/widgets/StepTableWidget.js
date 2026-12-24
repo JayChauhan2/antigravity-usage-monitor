@@ -17,17 +17,20 @@ import {
   createDropSettleAnimator,
   startLinearDragReorder,
 } from '../../core/drag.js';
-import { getVisualTransformScale } from '../../core/geometry.js';
+import { findWidthMorphingPopover, getVisualTransformScale } from '../../core/geometry.js';
 import { h, patchAttr, patchClasses, patchKeyedList, patchText } from '../../core/domPatch.js';
 
 
 
 import { getStepSelectionKey } from '../../core/stepInspector.js';
+import { findStepInsertion } from '../../domain/telemetrySelectors.js';
 import { getEffectiveLocale, t } from '../../i18n/index.js';
+import { getEffectiveTokenUnitSig } from '../../core/formatters.js';
 import { createSvgIcon, patchSvgIcon } from '../../icons/SvgIcon.js';
 import { DEFAULT_STEP_COLUMN_KEYS, STEP_COLUMN_REGISTRY } from '../../registries/stepColumnRegistry.js';
 
 import {
+  buildModelDisplaySettingsSig,
   normalizeStepTokenComboFormat as normalizeClientStepTokenComboFormat,
 } from '../../../shared/settings-normalization.mjs';
 
@@ -50,6 +53,8 @@ export const StepTableWidget = defineComponent({
   name: 'StepTableWidget',
   setup({ props, onCleanup }) {
     const standalone = Boolean(props.standalone);
+    const disableVirtualization = Boolean(props.disableVirtualization);
+    const sharedInteractions = props.sharedInteractions || null;
     const interactiveBadges = props.interactiveBadges !== false;
     const onSelectAgentScopes =
       typeof props.onSelectAgentScopes === 'function' ? props.onSelectAgentScopes : null;
@@ -203,7 +208,14 @@ export const StepTableWidget = defineComponent({
     ]);
     const stepsTablePane = h('div', { className: 'table-viewport is-step-table' }, [stepsTableEl]);
 
-    const interactions = createStepTableInteractions({ getBoundsEl: typeof props.getBoundsEl === 'function' ? props.getBoundsEl : () => standaloneHostEl || stepsTablePane });
+    const interactions =
+      sharedInteractions ||
+      createStepTableInteractions({
+        getBoundsEl:
+          typeof props.getBoundsEl === 'function'
+            ? props.getBoundsEl
+            : () => standaloneHostEl || stepsTablePane,
+      });
     const { turnTipEl, anomalyTipEl, hideTurnTip, hideAnomalyTip, showAnomalyTip, setBoundsElGetter } = interactions;
 
     const standaloneHostEl = standalone
@@ -390,9 +402,11 @@ export const StepTableWidget = defineComponent({
       return { agentKey, stepNum, rowKey };
     }
 
-    function absorbStepsIntoBaseline(stepList, fallbackCascadeId) {
+    function absorbStepsIntoBaseline(stepList, fallbackCascadeId, added = null) {
       if (!Array.isArray(stepList)) return;
-      for (const st of stepList) {
+      const end = added ? added.offset + added.count : stepList.length;
+      for (let i = added?.offset || 0; i < end; i++) {
+        const st = stepList[i];
         if (!st || typeof st !== 'object') continue;
         const { agentKey, stepNum, rowKey } = getStepRowIdentity(st, fallbackCascadeId);
         seenStepKeys.add(rowKey);
@@ -403,6 +417,11 @@ export const StepTableWidget = defineComponent({
           }
         }
       }
+    }
+
+    function absorbConversationSteps(steps, cascadeId) {
+      absorbStepsIntoBaseline(steps, cascadeId, findStepInsertion(steps, lastAbsorbedAllSteps));
+      lastAbsorbedAllSteps = steps;
     }
 
     function calibrateRowHeights() {
@@ -706,7 +725,7 @@ export const StepTableWidget = defineComponent({
     let paneResizeObs = null;
     if (typeof ResizeObserver === 'function') {
       paneResizeObs = new ResizeObserver(() => {
-        if (!activeDataset?.isVirtualized) return;
+        if (!activeDataset?.isVirtualized || findWidthMorphingPopover(stepsTablePane)) return;
         refreshViewport();
       });
       paneResizeObs.observe(stepsTablePane);
@@ -729,11 +748,14 @@ export const StepTableWidget = defineComponent({
         displaySettings = {},
         allConversationSteps = null,
         allowNewRowFade = false,
+        disableNewRowFadeTracking = false,
         fontScale = '',
         sortKey = '',
         sortDir = '',
+        currencyOpts = null,
       } = {}
     ) {
+      const skipFadeTracking = Boolean(standalone || disableNewRowFadeTracking);
       const callArgs = [
         tableSteps,
         cascadeId,
@@ -749,11 +771,13 @@ export const StepTableWidget = defineComponent({
           showStepSafetyReview,
           stepTokenComboFormat,
           displaySettings,
-          allConversationSteps,
+          allConversationSteps: skipFadeTracking ? null : allConversationSteps,
           allowNewRowFade,
+          disableNewRowFadeTracking,
           fontScale,
           sortKey,
           sortDir,
+          currencyOpts,
         },
       ];
       if (activeColDrag) {
@@ -762,28 +786,35 @@ export const StepTableWidget = defineComponent({
       }
       lastRenderCallArgs = callArgs;
       const normCascadeId = String(cascadeId || '');
+      const added = normCascadeId && trackedCascadeId === normCascadeId && (skipFadeTracking || seenStepKeys.size)
+        ? findStepInsertion(tableSteps, lastRenderedRows) : null;
       let enteringRowKeys = null;
-      if (!normCascadeId || trackedCascadeId === null || normCascadeId !== trackedCascadeId) {
+      if (skipFadeTracking) {
+        if (seenStepKeys.size > 0) seenStepKeys.clear();
+        if (maxSeenStepByAgent.size > 0) maxSeenStepByAgent.clear();
+        lastAbsorbedAllSteps = null;
+        trackedCascadeId = normCascadeId || null;
+      } else if (!normCascadeId || trackedCascadeId === null || normCascadeId !== trackedCascadeId) {
         trackedCascadeId = normCascadeId || null;
         lastAbsorbedAllSteps = null;
         seenStepKeys.clear();
         maxSeenStepByAgent.clear();
         if (allConversationSteps && allConversationSteps !== tableSteps) {
-          absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-          lastAbsorbedAllSteps = allConversationSteps;
+          absorbConversationSteps(allConversationSteps, normCascadeId);
         }
         absorbStepsIntoBaseline(tableSteps, normCascadeId);
       } else if (!allowNewRowFade || standalone) {
         if (allConversationSteps && allConversationSteps !== lastAbsorbedAllSteps && allConversationSteps !== tableSteps) {
-          absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-          lastAbsorbedAllSteps = allConversationSteps;
+          absorbConversationSteps(allConversationSteps, normCascadeId);
         }
         if (tableSteps !== lastRenderedRows) {
-          absorbStepsIntoBaseline(tableSteps, normCascadeId);
+          absorbStepsIntoBaseline(tableSteps, normCascadeId, added);
         }
       } else if (tableSteps !== lastRenderedRows) {
         let pendingMaxByAgent = null;
-        for (const st of tableSteps) {
+        const end = added ? added.offset + added.count : tableSteps.length;
+        for (let i = added?.offset || 0; i < end; i++) {
+          const st = tableSteps[i];
           if (!st || typeof st !== 'object') continue;
           const { agentKey, stepNum, rowKey } = getStepRowIdentity(st, normCascadeId);
           if (!seenStepKeys.has(rowKey)) {
@@ -814,12 +845,10 @@ export const StepTableWidget = defineComponent({
           }
         }
         if (allConversationSteps && allConversationSteps !== lastAbsorbedAllSteps && allConversationSteps !== tableSteps) {
-          absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-          lastAbsorbedAllSteps = allConversationSteps;
+          absorbConversationSteps(allConversationSteps, normCascadeId);
         }
       } else if (allConversationSteps && allConversationSteps !== lastAbsorbedAllSteps && allConversationSteps !== tableSteps) {
-        absorbStepsIntoBaseline(allConversationSteps, normCascadeId);
-        lastAbsorbedAllSteps = allConversationSteps;
+        absorbConversationSteps(allConversationSteps, normCascadeId);
       }
 
       const colOrderSig = colKeys.join(',');
@@ -829,11 +858,15 @@ export const StepTableWidget = defineComponent({
       const isCustomSorted = Boolean(normSortKey && normSortDir);
       const effectiveTurnRail = Boolean(showStepTurnRail && !isCustomSorted);
       const normFontScale = fontScale ? normalizeClientFontScale(fontScale) : '';
+      const currencySig = currencyOpts
+        ? `${currencyOpts.displayCurrency || ''}|${currencyOpts.fxStatus?.source || ''}|${currencyOpts.fxStatus?.date || ''}|${Number(currencyOpts.fxStatus?.fetchedAtMs || 0)}`
+        : '';
       const renderOptions = JSON.stringify([
-        cascadeId, locale, colOrderSig, effectiveScopes, hasSubagents, isMergedMultiAgents,
+        cascadeId, locale, getEffectiveTokenUnitSig(locale), colOrderSig, effectiveScopes, hasSubagents, isMergedMultiAgents,
         effectiveTurnRail, showStepAgentBadge, showStepSpeedColor, showStepSafetyReview, normTokenFmt,
-        displaySettings.modelDisplayMode, displaySettings.showUpstreamModel,
-        normFontScale, normSortKey, normSortDir,
+        buildModelDisplaySettingsSig(displaySettings),
+        displaySettings.stepColumnConfigs || null, displaySettings.metricStageRules || null,
+        normFontScale, normSortKey, normSortDir, currencySig,
       ]);
       if (
         lastRenderOptions === renderOptions &&
@@ -866,12 +899,17 @@ export const StepTableWidget = defineComponent({
         effectiveScopes,
         scopeSigKey: effectiveScopes.join(','),
         displaySettings,
+        currencyOpts,
+        currencySig,
         onSelectAgentScopes,
       };
 
       const useRootTurn = Boolean(hasSubagents && isMergedMultiAgents);
       let railActive = false;
-      if (effectiveTurnRail) {
+      if (effectiveTurnRail && activeDataset?.showStepTurnRail && activeDataset.useRootTurn === useRootTurn &&
+          activeDataset.tableSteps === tableSteps) {
+        railActive = activeDataset.railActive;
+      } else if (effectiveTurnRail) {
         for (let i = 0; i < tableSteps.length; i++) {
           const st = tableSteps[i];
           const tIdx = useRootTurn ? (st?.rootTurnIndex ?? st?.turnIndex) : st?.turnIndex;
@@ -885,7 +923,7 @@ export const StepTableWidget = defineComponent({
         hideTurnTip();
       }
 
-      const isVirtualized = !standalone && tableSteps.length > VIRTUAL_ROW_THRESHOLD;
+      const isVirtualized = !standalone && !disableVirtualization && tableSteps.length > VIRTUAL_ROW_THRESHOLD;
       patchClasses(stepsTableEl, {
         'has-turn-rail': railActive,
         'is-virtualized': isVirtualized,
@@ -895,10 +933,12 @@ export const StepTableWidget = defineComponent({
       let totalBodyH = 0;
       let sizerSpec = null;
       if (isVirtualized) {
-        const built = buildRowTops(tableSteps.length, getEstRowHeights().single);
+        const single = getEstRowHeights().single;
+        const built = activeDataset?.rowTops?.length === tableSteps.length + 1 &&
+          activeDataset.rowTops[1] === single ? activeDataset : buildRowTops(tableSteps.length, single);
         rowTops = built.rowTops;
         totalBodyH = built.totalBodyH;
-        sizerSpec = buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx);
+        sizerSpec = buildColumnSizerSpec(tableSteps, colKeys, wantedSet, cellCtx, lastRenderedRows, added);
       }
 
       activeDataset = {
@@ -953,7 +993,7 @@ export const StepTableWidget = defineComponent({
       paneResizeObs?.disconnect();
       paneResizeObs = null;
       rowRenderer.destroy();
-      interactions.destroy();
+      if (!sharedInteractions) interactions.destroy();
     });
 
     return {
@@ -965,6 +1005,7 @@ export const StepTableWidget = defineComponent({
         stepsTbody,
         turnTipEl,
         anomalyTipEl,
+        interactions,
         syncTableHeaderColumns,
         renderStepTable,
         refreshViewport,

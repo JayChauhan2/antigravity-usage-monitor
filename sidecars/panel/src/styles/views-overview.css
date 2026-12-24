@@ -221,7 +221,7 @@
 .live-task-title-wrap {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   flex: 1;
 }
@@ -295,7 +295,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding-left: 18px;
+  padding-left: 0;
   line-height: 1.4;
 }
 
@@ -308,7 +308,77 @@
   color: var(--accent-primary);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 12px;
   flex-shrink: 0;
+}
+
+.live-ctx-ring-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.live-ctx-ring-svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+}
+
+.live-ctx-ring-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--text-secondary) 24%, transparent);
+  stroke-width: 1.9;
+}
+
+.live-ctx-ring-fill {
+  fill: none;
+  stroke: var(--accent-primary);
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  transition:
+    stroke-dashoffset var(--dur-normal) var(--ease-modern),
+    stroke 100ms ease-out;
+}
+
+.live-ctx-ring-fill.is-empty {
+  stroke: transparent;
+}
+
+.live-ctx-ring-fill.tone-good {
+  stroke: var(--metric-ok);
+}
+
+.live-ctx-ring-fill.tone-info {
+  stroke: var(--metric-info);
+}
+
+.live-ctx-ring-fill.tone-warn {
+  stroke: var(--metric-warn);
+}
+
+.live-ctx-ring-fill.tone-danger {
+  stroke: var(--metric-danger);
+}
+
+.live-ctx-ring-fill.tone-accent {
+  stroke: var(--accent-primary);
+}
+
+.live-ctx-ring-fill.tone-violet {
+  stroke: var(--metric-violet);
+}
+
+.live-ctx-ring-fill.tone-rose {
+  stroke: var(--metric-rose);
+}
+
+.live-ctx-ring-fill[data-stage-custom="1"] {
+  stroke: var(--stage-color);
 }
 
 .live-task-card.is-waiting .live-activity-dot {
@@ -548,7 +618,7 @@
 .live-sub-scroll-host {
   padding-top: 6px;
   margin-top: 3px;
-  margin-left: 18px;
+  margin-left: 0;
   border-top: none;
   min-width: 0;
 }
@@ -603,7 +673,7 @@
 .live-sub-left {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
   flex: 1;
 }
@@ -2248,9 +2318,32 @@
   min-width: 0;
 }
 
+.legend-item .legend-left {
+  overflow: hidden;
+}
+
 .legend-label {
   display: inline-block;
   line-height: 1.25;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.legend-right {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.legend-pct {
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--text-muted);
+  line-height: 1.2;
 }
 
 /* 仅当该上下文通道解析出实际注入项明细时，在下方文字呈现细腻点状虚线提示可悬停（严格仅文字本身触发） */
@@ -2416,6 +2509,7 @@
   height: 7px;
   border-radius: 1px;
   display: inline-block;
+  flex-shrink: 0;
 }
 
 .swatch.seg-assistant { background: var(--ctx-assistant); }
@@ -2691,6 +2785,23 @@
   gap: 0;
 }
 
+.quota-ext-channels {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.quota-ext-channel-row {
+  min-width: 0;
+}
+
+.quota-ext-right.is-idle {
+  color: var(--text-muted);
+}
+
 /* --- 7. 可定制模块化布局变体（无标题栏、上下文单列清单、配额圆环列表、单指标焦点卡） --- */
 .panel-header[hidden],
 .panel-title[hidden],
@@ -2700,6 +2811,7 @@
 .ctx-inspector-bar[hidden],
 .ctx-legend-grid[hidden],
 .legend-item[hidden],
+.legend-pct[hidden],
 .progress-track[hidden],
 .quota-rate-help-btn[hidden],
 .quota-win-usage[hidden],
@@ -2709,6 +2821,8 @@
 .quota-pool-row[hidden],
 .quota-window-row[hidden],
 .quota-pool-group-title[hidden],
+.quota-ext-channels[hidden],
+.quota-ext-sub[hidden],
 .live-task-header[hidden],
 .live-task-title-wrap[hidden],
 .live-task-main-row[hidden],
@@ -2849,4 +2963,42 @@
 .telemetry-matrix.is-single-focus > .matrix-cell {
   min-height: 82px;
   padding: 9px 11px;
+}
+
+/* --- 上下文窗口头部：主会话 Prompt Cache 临期参考徽章 --- */
+.ctx-cache-ttl-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--modern-surface-subtle);
+  color: var(--text-secondary);
+}
+
+.ctx-cache-ttl-pill[hidden] {
+  display: none !important;
+}
+
+.ctx-cache-ttl-pill.is-warm {
+  background: color-mix(in srgb, var(--metric-ok) 13%, var(--modern-surface-subtle));
+  color: var(--metric-ok);
+}
+
+.ctx-cache-ttl-pill.is-expiring {
+  background: color-mix(in srgb, var(--metric-warn) 16%, var(--modern-surface-subtle));
+  color: var(--metric-warn);
+}
+
+.ctx-cache-ttl-pill.is-expired {
+  background: color-mix(in srgb, var(--metric-danger) 14%, var(--modern-surface-subtle));
+  color: var(--metric-danger);
+}
+
+.ctx-cache-ttl-pill > .svg-icon {
+  flex-shrink: 0;
 }

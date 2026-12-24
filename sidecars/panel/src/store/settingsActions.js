@@ -12,10 +12,18 @@ import {
   normalizeAccountAutoSwitchThreshold,
   normalizeAccountQuotaRefreshMinutes,
   normalizeAutoConfigureLaunch,
+  normalizeCapsuleItemZones,
   normalizeCliStatusLineSlots,
+  normalizeConsumptionDefaultRange,
+  normalizeConsumptionModuleConfigs,
+  normalizeConsumptionModules,
+  normalizeConsumptionOverviewMetrics,
+  normalizeConsumptionTimeRanges,
   normalizeContextAgentMode,
+  normalizeDeveloperExperimentOverrides,
   normalizeDeveloperModeEnabled,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeExperimentalQuotaReservation,
   normalizeHoverMetricRows,
   normalizeHoverMetricSizes,
@@ -25,8 +33,10 @@ import {
   normalizeHoverModules,
   normalizeHoverSyncOverviewMetrics,
   normalizeModelDisplayMode,
+  normalizeModelHideEffortSuffix,
+  normalizeModelHideVendorPrefix,
+  normalizeModelPlaceholderCodeMode,
   normalizeNetworkProxyBypass,
-  normalizeNetworkProxyForceHttp1,
   normalizeNetworkProxyMode,
   normalizeNetworkProxyUrl,
   normalizeOverviewMetricRows,
@@ -37,10 +47,16 @@ import {
   normalizeOverviewModules,
   normalizePopoverWidth,
   normalizePopoverWidthMode,
+  normalizePromptCacheAutoCompactBeforeSec,
+  normalizePromptCacheAutoCompactEnabled,
+  normalizePromptCacheAutoCompactMinContextPct,
+  normalizePromptCacheOverlayAlert,
+  normalizePromptCacheOverlayGlow,
   normalizeQuotaDisplayMode,
   normalizeQuotaPaceMarker,
   normalizeQuotaResetTimeFormat,
   normalizeRiskyFeaturesEnabled,
+  normalizeRiskySubFeatureEnabled,
   normalizeStepTableColumns,
   normalizeStepTokenComboFormat,
   normalizeTopbarCapsuleSlots,
@@ -48,9 +64,15 @@ import {
   normalizeVsCodeMountMode,
   normalizeWeeklyLimitMode,
   normalizeWindowMountMode,
+  resolveConsumptionComputeFlags,
 } from '../../shared/settings-normalization.mjs';
 import { assertRequestContext } from '../core/httpClient.js';
-import { postSettingsPatch, postSettingsReset, postModelContextWindow } from '../api/settingsApi.js';
+import {
+  postModelContextWindow,
+  postPromptCacheAutoCompactAction,
+  postSettingsPatch,
+  postSettingsReset,
+} from '../api/settingsApi.js';
 import { telemetryStore } from './telemetryState.js';
 import {
   captureEndpointContext,
@@ -60,6 +82,7 @@ import {
   invalidateTelemetryPoll,
 } from './telemetryActions.js';
 import {
+  areSettingValuesEqual,
   beginSettingsMutation,
   rollbackSettingsMutation,
   commitSettingsMutation,
@@ -82,48 +105,42 @@ const TELEMETRY_RECOMPUTE_SETTING_KEYS = new Set([
   'vsCodeMountMode',
   'enableWindowOverlay',
   'autoConfigureLaunch',
+  'enableVsCodeIntegration',
   'enableRemoteSshTelemetry',
   'detectExternalQuotaUsage',
   'showStepSafetyReview',
-  'developerModeEnabled',
-  'riskyFeaturesEnabled',
   'networkProxyMode',
   'networkProxyUrl',
   'networkProxyBypass',
-  'networkProxyForceHttp1',
   'contextWindowRiskAccepted',
+  'developerExperimentRiskAccepted',
+  'developerProxyObserveEnabled',
+  'developerProxyBlockTelemetry',
   'contextWindowMainEnabled',
   'contextWindowSwarmEnabled',
+  'developerExperimentOverrides',
+]);
+
+// 仅在关闭这些上级高风险入口时（可能级联停用已激活账号/上下文/实验能力）才需要重算遥测；开启纯 UI 入口无需重拉
+const TELEMETRY_RECOMPUTE_ON_DISABLE_KEYS = new Set([
+  'developerModeEnabled',
+  'riskyFeaturesEnabled',
+  'riskyAccountEnabled',
+  'riskyContextWindowEnabled',
 ]);
 
 const IMMEDIATE_BARRIER_SETTING_KEYS = new Set([
   'developerModeEnabled',
   'riskyFeaturesEnabled',
+  'riskyAccountEnabled',
+  'riskyContextWindowEnabled',
+  'riskyAutoCompactEnabled',
   'accountSwitchRiskAccepted',
   'contextWindowRiskAccepted',
+  'developerExperimentRiskAccepted',
+  'promptCacheAutoCompactRiskAccepted',
+  'promptCacheAutoCompactEnabled',
 ]);
-
-function areSettingValuesEqual(a, b) {
-  if (Object.is(a, b)) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a)) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if (!areSettingValuesEqual(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (let i = 0; i < keysA.length; i += 1) {
-    const k = keysA[i];
-    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
-    if (!areSettingValuesEqual(a[k], b[k])) return false;
-  }
-  return true;
-}
 
 function clearPendingBatchTimer() {
   if (pendingBatchTimer !== null) {
@@ -132,16 +149,26 @@ function clearPendingBatchTimer() {
   }
 }
 
+function flushSoonOnUnload() {
+  void flushPendingSettingsWrites();
+}
+
 function ensureUnloadFlushHook() {
   if (unloadFlushBound || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
     return;
   }
   unloadFlushBound = true;
-  const flushSoon = () => {
-    void flushPendingSettingsWrites();
-  };
-  window.addEventListener('pagehide', flushSoon);
-  window.addEventListener('beforeunload', flushSoon);
+  window.addEventListener('pagehide', flushSoonOnUnload);
+  window.addEventListener('beforeunload', flushSoonOnUnload);
+}
+
+function releaseUnloadFlushHookIfIdle() {
+  if (!unloadFlushBound || activeSettingsWrite || pendingSettingsBatch) return;
+  unloadFlushBound = false;
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('pagehide', flushSoonOnUnload);
+    window.removeEventListener('beforeunload', flushSoonOnUnload);
+  }
 }
 
 function rollbackBatchTransactions(batch) {
@@ -194,19 +221,33 @@ function finalizeCommittedBatch(batch, res) {
   }
 
   const curTelemetry = telemetryStore.getState().telemetry;
+  const prevConsumptionComputeSig = curTelemetry?.settings
+    ? resolveConsumptionComputeFlags(curTelemetry.settings).sig
+    : '';
+  let nextConsumptionComputeSig = prevConsumptionComputeSig;
   if (curTelemetry?.settings) {
     const nextSettings = mergeSettingsTransactionResult(
       curTelemetry.settings,
       { ...batch.patch, ...serverSettings },
       committedRev
     );
-    telemetryStore.setState({
-      telemetry: { ...curTelemetry, settings: nextSettings },
-    });
+    nextConsumptionComputeSig = resolveConsumptionComputeFlags(nextSettings).sig;
+    if (!areSettingValuesEqual(curTelemetry.settings, nextSettings)) {
+      telemetryStore.setState({
+        telemetry: { ...curTelemetry, settings: nextSettings },
+      });
+    }
   }
 
   const patchKeys = Object.keys(batch.patch);
-  const needsTelemetryRecompute = patchKeys.some((k) => TELEMETRY_RECOMPUTE_SETTING_KEYS.has(k));
+  const consumptionComputeChanged = nextConsumptionComputeSig !== prevConsumptionComputeSig;
+  const needsTelemetryRecompute =
+    consumptionComputeChanged ||
+    patchKeys.some(
+      (k) =>
+        TELEMETRY_RECOMPUTE_SETTING_KEYS.has(k) ||
+        (TELEMETRY_RECOMPUTE_ON_DISABLE_KEYS.has(k) && batch.patch[k] === false)
+    );
   if (
     Object.prototype.hasOwnProperty.call(batch.patch, 'weeklyLimitMode') ||
     Object.prototype.hasOwnProperty.call(batch.patch, 'weeklyTokenBudget') ||
@@ -214,6 +255,8 @@ function finalizeCommittedBatch(batch, res) {
   ) {
     clearConsumptionRangeCache();
     clearConversationViewCache();
+  } else if (consumptionComputeChanged) {
+    clearConsumptionRangeCache();
   } else if (Object.prototype.hasOwnProperty.call(batch.patch, 'showStepSafetyReview')) {
     clearConversationViewCache();
   }
@@ -252,6 +295,8 @@ function pumpSettingsWriteQueue({ forceFlushTimer = false } = {}) {
     }
     if (pendingSettingsBatch && pendingBatchTimer === null) {
       pumpSettingsWriteQueue();
+    } else {
+      releaseUnloadFlushHookIfIdle();
     }
   });
   activeSettingsWrite = tracked;
@@ -379,10 +424,16 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
     safePatch.developerModeEnabled = normalizeDeveloperModeEnabled(safePatch.developerModeEnabled);
     if (!safePatch.developerModeEnabled) {
       safePatch.riskyFeaturesEnabled = false;
+      safePatch.riskyAccountEnabled = false;
+      safePatch.riskyContextWindowEnabled = false;
+      safePatch.riskyAutoCompactEnabled = false;
       safePatch.accountSwitchRiskAccepted = false;
       safePatch.accountAutoSwitchThreshold = 0;
       safePatch.contextWindowRiskAccepted = false;
       safePatch.contextWindowSwarmEnabled = false;
+      safePatch.developerExperimentRiskAccepted = false;
+      safePatch.promptCacheAutoCompactRiskAccepted = false;
+      safePatch.promptCacheAutoCompactEnabled = false;
     }
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'networkProxyMode')) {
@@ -394,11 +445,6 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
   if (Object.prototype.hasOwnProperty.call(safePatch, 'networkProxyBypass')) {
     safePatch.networkProxyBypass = normalizeNetworkProxyBypass(safePatch.networkProxyBypass);
   }
-  if (Object.prototype.hasOwnProperty.call(safePatch, 'networkProxyForceHttp1')) {
-    safePatch.networkProxyForceHttp1 = normalizeNetworkProxyForceHttp1(
-      safePatch.networkProxyForceHttp1
-    );
-  }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'riskyFeaturesEnabled')) {
     const effectiveDevMode = Object.prototype.hasOwnProperty.call(safePatch, 'developerModeEnabled')
       ? safePatch.developerModeEnabled
@@ -408,10 +454,50 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
       effectiveDevMode
     );
     if (!safePatch.riskyFeaturesEnabled) {
+      safePatch.riskyAccountEnabled = false;
+      safePatch.riskyContextWindowEnabled = false;
+      safePatch.riskyAutoCompactEnabled = false;
       safePatch.accountSwitchRiskAccepted = false;
       safePatch.accountAutoSwitchThreshold = 0;
       safePatch.contextWindowRiskAccepted = false;
       safePatch.contextWindowSwarmEnabled = false;
+      safePatch.developerExperimentRiskAccepted = false;
+      safePatch.promptCacheAutoCompactRiskAccepted = false;
+      safePatch.promptCacheAutoCompactEnabled = false;
+    }
+  }
+  const effectiveRiskyGate = Object.prototype.hasOwnProperty.call(safePatch, 'riskyFeaturesEnabled')
+    ? safePatch.riskyFeaturesEnabled
+    : telemetryStore.getState().telemetry?.settings?.developerModeEnabled === true &&
+      telemetryStore.getState().telemetry?.settings?.riskyFeaturesEnabled === true;
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'riskyAccountEnabled')) {
+    safePatch.riskyAccountEnabled = normalizeRiskySubFeatureEnabled(
+      safePatch.riskyAccountEnabled,
+      effectiveRiskyGate
+    );
+    if (!safePatch.riskyAccountEnabled) {
+      safePatch.accountSwitchRiskAccepted = false;
+      safePatch.accountAutoSwitchThreshold = 0;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'riskyContextWindowEnabled')) {
+    safePatch.riskyContextWindowEnabled = normalizeRiskySubFeatureEnabled(
+      safePatch.riskyContextWindowEnabled,
+      effectiveRiskyGate
+    );
+    if (!safePatch.riskyContextWindowEnabled) {
+      safePatch.contextWindowRiskAccepted = false;
+      safePatch.contextWindowSwarmEnabled = false;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'riskyAutoCompactEnabled')) {
+    safePatch.riskyAutoCompactEnabled = normalizeRiskySubFeatureEnabled(
+      safePatch.riskyAutoCompactEnabled,
+      effectiveRiskyGate
+    );
+    if (!safePatch.riskyAutoCompactEnabled) {
+      safePatch.promptCacheAutoCompactRiskAccepted = false;
+      safePatch.promptCacheAutoCompactEnabled = false;
     }
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'accountSwitchRiskAccepted')) {
@@ -422,6 +508,9 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'topbarCapsuleSlots')) {
     safePatch.topbarCapsuleSlots = normalizeTopbarCapsuleSlots(safePatch.topbarCapsuleSlots);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'capsuleItemZones')) {
+    safePatch.capsuleItemZones = normalizeCapsuleItemZones(safePatch.capsuleItemZones);
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'cliStatusLineSlots')) {
     safePatch.cliStatusLineSlots = normalizeCliStatusLineSlots(safePatch.cliStatusLineSlots);
@@ -539,6 +628,29 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
       nextStyle
     );
   }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'consumptionModules')) {
+    safePatch.consumptionModules = normalizeConsumptionModules(safePatch.consumptionModules);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'consumptionOverviewMetrics')) {
+    safePatch.consumptionOverviewMetrics = normalizeConsumptionOverviewMetrics(
+      safePatch.consumptionOverviewMetrics
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'consumptionTimeRanges')) {
+    safePatch.consumptionTimeRanges = normalizeConsumptionTimeRanges(
+      safePatch.consumptionTimeRanges
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'consumptionDefaultRange')) {
+    safePatch.consumptionDefaultRange = normalizeConsumptionDefaultRange(
+      safePatch.consumptionDefaultRange
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'consumptionModuleConfigs')) {
+    safePatch.consumptionModuleConfigs = normalizeConsumptionModuleConfigs(
+      safePatch.consumptionModuleConfigs
+    );
+  }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'stepTableColumns')) {
     safePatch.stepTableColumns = normalizeStepTableColumns(safePatch.stepTableColumns);
   }
@@ -553,10 +665,26 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
       safePatch.showUpstreamModel
     );
     safePatch.modelDisplayMode = normDisp;
-    safePatch.showUpstreamModel = normDisp !== 'short';
+    safePatch.showUpstreamModel = normDisp === 'upstream' || normDisp === 'upstream_compact';
   } else if (Object.prototype.hasOwnProperty.call(safePatch, 'showUpstreamModel')) {
     safePatch.showUpstreamModel = Boolean(safePatch.showUpstreamModel);
-    safePatch.modelDisplayMode = safePatch.showUpstreamModel ? 'upstream' : 'short';
+    safePatch.modelDisplayMode = safePatch.showUpstreamModel ? 'upstream' : 'label';
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'modelHideVendorPrefix')) {
+    safePatch.modelHideVendorPrefix = normalizeModelHideVendorPrefix(
+      safePatch.modelHideVendorPrefix,
+      safePatch.modelDisplayMode
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'modelPlaceholderCodeMode')) {
+    safePatch.modelPlaceholderCodeMode = normalizeModelPlaceholderCodeMode(
+      safePatch.modelPlaceholderCodeMode
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'modelHideEffortSuffix')) {
+    safePatch.modelHideEffortSuffix = normalizeModelHideEffortSuffix(
+      safePatch.modelHideEffortSuffix
+    );
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'popoverWidthMode')) {
     safePatch.popoverWidthMode = normalizePopoverWidthMode(safePatch.popoverWidthMode);
@@ -566,6 +694,48 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'contextWindowRiskAccepted')) {
     safePatch.contextWindowRiskAccepted = Boolean(safePatch.contextWindowRiskAccepted);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'developerExperimentRiskAccepted')) {
+    safePatch.developerExperimentRiskAccepted = Boolean(safePatch.developerExperimentRiskAccepted);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'promptCacheOverlayAlert')) {
+    safePatch.promptCacheOverlayAlert = normalizePromptCacheOverlayAlert(
+      safePatch.promptCacheOverlayAlert
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'promptCacheOverlayGlow')) {
+    safePatch.promptCacheOverlayGlow = normalizePromptCacheOverlayGlow(
+      safePatch.promptCacheOverlayGlow
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'promptCacheAutoCompactRiskAccepted')) {
+    safePatch.promptCacheAutoCompactRiskAccepted = Boolean(
+      safePatch.promptCacheAutoCompactRiskAccepted
+    );
+    if (!safePatch.promptCacheAutoCompactRiskAccepted) {
+      safePatch.promptCacheAutoCompactEnabled = false;
+    }
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'promptCacheAutoCompactEnabled')) {
+    safePatch.promptCacheAutoCompactEnabled = normalizePromptCacheAutoCompactEnabled(
+      safePatch.promptCacheAutoCompactEnabled
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'promptCacheAutoCompactMinContextPct')) {
+    safePatch.promptCacheAutoCompactMinContextPct = normalizePromptCacheAutoCompactMinContextPct(
+      safePatch.promptCacheAutoCompactMinContextPct
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'promptCacheAutoCompactBeforeSec')) {
+    safePatch.promptCacheAutoCompactBeforeSec = normalizePromptCacheAutoCompactBeforeSec(
+      safePatch.promptCacheAutoCompactBeforeSec
+    );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'developerProxyObserveEnabled')) {
+    safePatch.developerProxyObserveEnabled = Boolean(safePatch.developerProxyObserveEnabled);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'developerProxyBlockTelemetry')) {
+    safePatch.developerProxyBlockTelemetry = Boolean(safePatch.developerProxyBlockTelemetry);
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'contextWindowMainEnabled')) {
     safePatch.contextWindowMainEnabled = Boolean(safePatch.contextWindowMainEnabled);
@@ -580,6 +750,11 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'autoConfigureLaunch')) {
     safePatch.autoConfigureLaunch = normalizeAutoConfigureLaunch(safePatch.autoConfigureLaunch);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'enableVsCodeIntegration')) {
+    safePatch.enableVsCodeIntegration = normalizeEnableVsCodeIntegration(
+      safePatch.enableVsCodeIntegration
+    );
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'enableRemoteSshTelemetry')) {
     safePatch.enableRemoteSshTelemetry = normalizeEnableRemoteSshTelemetry(
@@ -602,6 +777,11 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'vsCodeMountMode')) {
     safePatch.vsCodeMountMode = normalizeVsCodeMountMode(safePatch.vsCodeMountMode);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'developerExperimentOverrides')) {
+    safePatch.developerExperimentOverrides = normalizeDeveloperExperimentOverrides(
+      safePatch.developerExperimentOverrides
+    );
   }
   const patchKeys = Object.keys(safePatch);
   if (patchKeys.length === 0) {
@@ -723,5 +903,41 @@ export async function resetAllSettings() {
   clearConsumptionRangeCache();
   clearConversationViewCache();
   void fetchTelemetry({ force: false });
+  return res;
+}
+
+export async function skipPromptCacheAutoCompactCycle(cycleKey, cascadeId = '') {
+  const context = captureEndpointContext();
+  const res = await postPromptCacheAutoCompactAction(
+    {
+      action: 'skip_cycle',
+      cycleKey: String(cycleKey || ''),
+      cascadeId: String(cascadeId || ''),
+    },
+    context
+  );
+  assertRequestContext(context);
+  const prevTelemetry = telemetryStore.getState().telemetry;
+  const activeConv = prevTelemetry?.activeConversation;
+  if (activeConv?.promptCache) {
+    const prevAc = activeConv.promptCache.autoCompact || {};
+    telemetryStore.setState({
+      telemetry: {
+        ...prevTelemetry,
+        activeConversation: {
+          ...activeConv,
+          promptCache: {
+            ...activeConv.promptCache,
+            autoCompact: {
+              ...prevAc,
+              state: 'skipped',
+              skipped: true,
+              lastResult: res?.result || prevAc.lastResult || null,
+            },
+          },
+        },
+      },
+    });
+  }
   return res;
 }

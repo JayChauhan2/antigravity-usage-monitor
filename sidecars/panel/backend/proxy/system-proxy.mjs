@@ -1,21 +1,22 @@
 /**
- * @fileoverview 跨平台系统代理探测、NO_PROXY 绕过匹配与插件出站代理策略 (`system-proxy.mjs`)。
+ * @fileoverview 跨平台系统代理探测、NO_PROXY 绕过匹配、插件出站代理策略与运行态快照 (`system-proxy.mjs`)。
  *
  * 职责边界：
  * - 跨平台系统代理探测（Windows 注册表 Internet Settings、macOS `scutil --proxy`、Linux `gsettings` 与外部环境变量）；
- * - 15 秒短 TTL 缓存与并发请求去重，支持在托管代理窗口内忽略自身注入的环境变量以读取真实 OS 系统代理；
- * - 统一出站代理决议（`resolveEffectivePluginProxyUrl`）供 `cloudcode-proxy`、`accounts/oauth/http`、`host-i18n`、`updater`、`pricing/fx-rates` 复用。
+ * - 15 秒短 TTL 缓存与并发请求去重；
+ * - 统一插件出站代理决议（`resolveEffectivePluginProxyUrl`）供 `cloudcode-proxy`、`accounts/oauth/http`、`host-i18n`、`updater`、`pricing/fx-rates` 复用；
+ * - 产出面向插件代理设置卡的纯插件脱敏运行态对象（`inspectNetworkProxyRuntime`）。
  */
 
 import {
   formatNetworkProxyHost,
+  maskNetworkProxyUrl,
   normalizeNetworkProxyBypass,
   normalizeNetworkProxyMode,
   normalizeNetworkProxyUrl,
 } from '../../shared/settings-normalization.mjs';
 
-export const NETWORK_PROXY_MANAGED_ENV_KEY = 'USAGE_MONITOR_PROXY_SPEC';
-export const MANAGED_PROXY_ENV_KEYS = Object.freeze([
+export const PLUGIN_PROXY_ENV_KEYS = Object.freeze([
   'HTTP_PROXY',
   'HTTPS_PROXY',
   'ALL_PROXY',
@@ -227,9 +228,6 @@ const npOsProxyMemo = {
 };
 
 function readExternalEnvProxyUrl(env = process.env) {
-  if (String(env?.[NETWORK_PROXY_MANAGED_ENV_KEY] || '').trim()) {
-    return '';
-  }
   for (const rawCand of [
     env?.HTTPS_PROXY,
     env?.https_proxy,
@@ -495,19 +493,16 @@ export async function detectSystemHttpsProxy(
   targetHostname = '',
   { env = process.env, platform = process.platform, execFileFn = null, forceRefresh = false } = {}
 ) {
-  const managedByPlugin = Boolean(String(env?.[NETWORK_PROXY_MANAGED_ENV_KEY] || '').trim());
-  if (!managedByPlugin) {
-    const noProxy = env?.NO_PROXY || env?.no_proxy || '';
-    if (shouldNetworkProxyBypassHost(targetHostname, noProxy)) return '';
-    for (const rawCandidate of [
-      env?.HTTPS_PROXY,
-      env?.https_proxy,
-      env?.ALL_PROXY,
-      env?.all_proxy,
-    ]) {
-      const normalized = normalizeSystemProxyCandidateUrl(rawCandidate);
-      if (normalized) return normalized;
-    }
+  const noProxy = env?.NO_PROXY || env?.no_proxy || '';
+  if (shouldNetworkProxyBypassHost(targetHostname, noProxy)) return '';
+  for (const rawCandidate of [
+    env?.HTTPS_PROXY,
+    env?.https_proxy,
+    env?.ALL_PROXY,
+    env?.all_proxy,
+  ]) {
+    const normalized = normalizeSystemProxyCandidateUrl(rawCandidate);
+    if (normalized) return normalized;
   }
   const osSnap = await detectOsSystemProxySnapshot({
     platform,
@@ -525,6 +520,9 @@ export async function detectSystemHttpsProxy(
 
 /**
  * 解析插件自身出站请求应使用的有效代理地址（统一供 `cloudcode-proxy`、`accounts/oauth/http`、`host-i18n`、`updater`、`pricing/fx-rates` 复用）。
+ * - `'off'`：强制直连，不走代理；
+ * - `'system'`：优先使用操作系统代理并回退至进程外部环境变量代理，遵循绕过列表；
+ * - `'manual'`：使用用户指定的代理地址，遵循绕过列表。
  *
  * @param {string} [targetHostname='']
  * @param {{
@@ -541,14 +539,15 @@ export async function resolveEffectivePluginProxyUrl(
 ) {
   if (settings && typeof settings === 'object') {
     const mode = normalizeNetworkProxyMode(settings?.networkProxyMode);
+    if (mode === 'off') return '';
     const bypass = normalizeNetworkProxyBypass(settings?.networkProxyBypass);
     if (mode === 'manual') {
       const manualUrl = normalizeNetworkProxyUrl(settings?.networkProxyUrl);
-      if (manualUrl) {
-        if (shouldNetworkProxyBypassHost(targetHostname, bypass)) return '';
-        return manualUrl;
-      }
-    } else if (mode === 'system') {
+      if (!manualUrl) return '';
+      if (shouldNetworkProxyBypassHost(targetHostname, bypass)) return '';
+      return manualUrl;
+    }
+    if (mode === 'system') {
       if (shouldNetworkProxyBypassHost(targetHostname, bypass)) return '';
       const snap = await detectOsSystemProxySnapshot({ platform, env, execFileFn });
       if (!snap.url) return '';
@@ -557,4 +556,54 @@ export async function resolveEffectivePluginProxyUrl(
     }
   }
   return detectSystemHttpsProxy(targetHostname, { env, platform, execFileFn });
+}
+
+/**
+ * 根据偏好设置与系统代理快照构建面向 UI 展示的插件出站代理脱敏运行态对象。
+ *
+ * @param {Record<string, unknown>|null|undefined} settings
+ * @param {{
+ *   platform?: string,
+ *   systemProxyUrl?: string,
+ * }} [options]
+ */
+export function inspectNetworkProxyRuntime(
+  settings = {},
+  { platform = process.platform, systemProxyUrl = '' } = {}
+) {
+  const mode = normalizeNetworkProxyMode(settings?.networkProxyMode);
+  const bypass = normalizeNetworkProxyBypass(settings?.networkProxyBypass);
+  const manualUrl = normalizeNetworkProxyUrl(settings?.networkProxyUrl);
+  const normalizedSysUrl = normalizeSystemProxyCandidateUrl(systemProxyUrl);
+
+  let pluginUrlRaw = '';
+  let pluginSource = 'direct';
+  if (mode === 'manual' && manualUrl) {
+    pluginUrlRaw = manualUrl;
+    pluginSource = 'manual';
+  } else if (mode === 'system' && normalizedSysUrl) {
+    pluginUrlRaw = normalizedSysUrl;
+    pluginSource = 'system';
+  }
+
+  const pluginActive = Boolean(pluginUrlRaw);
+  const pluginUrl = maskNetworkProxyUrl(pluginUrlRaw);
+  const state = pluginActive
+    ? 'active'
+    : mode === 'system'
+      ? 'system_unavailable'
+      : 'direct';
+
+  return {
+    platform,
+    mode,
+    configured: pluginActive,
+    configuredUrl: pluginUrl,
+    configuredBypass: bypass,
+    systemProxyDetected: maskNetworkProxyUrl(normalizedSysUrl),
+    pluginActive,
+    pluginUrl,
+    pluginSource,
+    state,
+  };
 }

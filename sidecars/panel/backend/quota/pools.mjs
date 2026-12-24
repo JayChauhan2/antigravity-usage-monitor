@@ -12,7 +12,12 @@
 
 import { parseIsoMs } from '../metrics/measurement.mjs';
 import { THIRD_PARTY_POOL_RE } from '../../shared/telemetry-display-rules.mjs';
+import { PLACEHOLDER_MAP } from '../pricing/catalog.mjs';
 import {
+  classifyExternalSourceChannel,
+  classifyModelBillingChannel,
+  extractExternalSourceTag,
+  getBaseModelLabel,
   isArgonModelIdentifier,
   isCarbonModelIdentifier,
   resolveModelInfo,
@@ -181,22 +186,112 @@ function quotaFractionsMatch(a, b) {
   return true;
 }
 
+function indexAvailableModelsCatalog(
+  availableModelsCatalog,
+  { isGeminiApiKeyActive = false } = {}
+) {
+  const byModelKey = new Map();
+  if (!availableModelsCatalog || typeof availableModelsCatalog !== 'object') {
+    return byModelKey;
+  }
+  const entries = Array.isArray(availableModelsCatalog)
+    ? availableModelsCatalog.map((item) => [String(item?.name || item?.slug || ''), item])
+    : Object.entries(availableModelsCatalog);
+  for (const [rawSlug, entry] of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.disabled === true || entry.isDisabled === true) continue;
+    const slug = String(rawSlug || entry.name || '').trim().replace(/^models\//i, '');
+    const placeholderKey = String(entry.model || '').trim();
+    const displayName = String(entry.displayName || entry.label || '').trim();
+    const tokenizerType = String(entry.tokenizerType || '').trim();
+    const pricingType = String(entry.pricingType || '').trim();
+    const sourceTag = extractExternalSourceTag(displayName);
+    let billingChannel = 'official';
+    if (sourceTag) {
+      billingChannel = classifyExternalSourceChannel(sourceTag) || 'external_custom';
+    } else if (
+      /^(?:agy-ext-|custom-)/i.test(slug) ||
+      tokenizerType.toUpperCase() === 'LLAMA_WITH_SPECIAL'
+    ) {
+      billingChannel = 'external_custom';
+    } else if (pricingType.toUpperCase() === 'MODEL_PRICING_TYPE_BYOK') {
+      const isGeminiModel = /\bgemini\b/i.test(`${slug} ${displayName}`);
+      billingChannel = isGeminiModel
+        ? isGeminiApiKeyActive
+          ? 'gemini_api'
+          : 'official'
+        : 'external_custom';
+    }
+    const meta = {
+      slug,
+      displayName,
+      tokenizerType,
+      pricingType,
+      billingChannel,
+      sourceTag,
+    };
+    if (placeholderKey) byModelKey.set(placeholderKey, meta);
+    if (slug) byModelKey.set(slug, meta);
+  }
+  return byModelKey;
+}
+
 /**
  * 综合 `RetrieveUserQuotaSummary` 与 `GetUserStatus.clientModelConfigs`，构建动态模型映射表、
- * 分模型配额列表及聚合配额池映射表 (`quotaPoolsMap`)。
+ * 分模型配额列表、外部接入目录索引及聚合配额池映射表 (`quotaPoolsMap`)。
  *
  * @param {object|null} officialQuota 来自 `RetrieveUserQuotaSummary` 的响应体
  * @param {object[]} clientConfigs 来自 `GetUserStatus` 的客户端模型配置数组
+ * @param {{ availableModelsCatalog?: object|null }} [options={}]
  * @returns {{
  *   dynamicModelMap: Map<string, object>,
  *   quotaPoolsMap: Map<string, object>,
- *   modelQuotas: object[]
+ *   modelQuotas: object[],
+ *   detectedExternalCatalog: Map<string, { models: string[], sources: string[] }>
  * }}
  */
-export function buildOfficialQuotaPools(officialQuota, clientConfigs = []) {
+export function buildOfficialQuotaPools(officialQuota, clientConfigs = [], options = {}) {
   const dynamicModelMap = new Map();
+  const detectedExternalCatalog = new Map();
   const nowForQuotaMs = Date.now();
   const poolBuilders = new Map();
+  const isGeminiApiKeyActive = Boolean(options?.isGeminiApiKeyActive);
+  const catalogIndex = indexAvailableModelsCatalog(options?.availableModelsCatalog, {
+    isGeminiApiKeyActive,
+  });
+  const modelAvailabilities =
+    officialQuota?.modelAvailabilities && typeof officialQuota.modelAvailabilities === 'object'
+      ? officialQuota.modelAvailabilities
+      : null;
+  const anyClientCfgHasQuota = clientConfigs.some((cfg) =>
+    Boolean(normalizeQuotaFraction(cfg?.quotaInfo, nowForQuotaMs))
+  );
+
+  function recordExternalCatalogModel(channelKey, label, sourceTag) {
+    if (!channelKey || channelKey === 'official') return;
+    let bucket = detectedExternalCatalog.get(channelKey);
+    if (!bucket) {
+      bucket = { models: [], sources: [] };
+      detectedExternalCatalog.set(channelKey, bucket);
+    }
+    const cleanModel = getBaseModelLabel(label || '');
+    if (cleanModel && !bucket.models.includes(cleanModel) && bucket.models.length < 8) {
+      bucket.models.push(cleanModel);
+    }
+    if (sourceTag && !bucket.sources.includes(sourceTag) && bucket.sources.length < 4) {
+      bucket.sources.push(sourceTag);
+    }
+  }
+
+  for (const meta of catalogIndex.values()) {
+    if (meta.billingChannel && meta.billingChannel !== 'official') {
+      recordExternalCatalogModel(
+        meta.billingChannel,
+        meta.displayName || meta.slug,
+        meta.sourceTag
+      );
+    }
+  }
 
   function ensurePoolBuilder({ poolKey, poolLabel, poolName }) {
     if (!poolBuilders.has(poolKey)) {
@@ -270,22 +365,102 @@ export function buildOfficialQuotaPools(officialQuota, clientConfigs = []) {
 
   for (const cfg of clientConfigs) {
     const rawKey = cfg?.modelOrAlias?.model;
+    const isModelDisabled = cfg?.disabled === true || cfg?.isDisabled === true;
+    const cfgQuota = isModelDisabled ? null : normalizeQuotaFraction(cfg?.quotaInfo, nowForQuotaMs);
+    const catMeta =
+      (rawKey && catalogIndex.get(rawKey)) ||
+      (cfg?.modelId && catalogIndex.get(cfg.modelId)) ||
+      null;
+    const hasOfficialQuota = Boolean(
+      cfgQuota || (rawKey && modelAvailabilities && modelAvailabilities[rawKey])
+    );
+    const effectiveModelId = cfg?.modelId || catMeta?.slug || '';
+    const effectiveLabel = cfg?.label || catMeta?.displayName || effectiveModelId || rawKey || '';
+
+    let entryChannel = catMeta?.billingChannel || 'official';
+    let entrySourceTag = catMeta?.sourceTag || '';
+    if (entryChannel === 'official') {
+      const rawPricingType = String(cfg?.pricingType || catMeta?.pricingType || '');
+      const effectivePricingType =
+        rawPricingType.toUpperCase() === 'MODEL_PRICING_TYPE_BYOK' &&
+        !isGeminiApiKeyActive &&
+        /\bgemini\b/i.test(`${rawKey || ''} ${effectiveModelId} ${effectiveLabel}`)
+          ? ''
+          : rawPricingType;
+      const classified = classifyModelBillingChannel({
+        rawModelKey: rawKey,
+        modelId: effectiveModelId,
+        displayLabel: effectiveLabel,
+        dynEntry: {
+          modelId: effectiveModelId,
+          label: effectiveLabel,
+          hasOfficialQuota,
+          pricingType: effectivePricingType,
+          tokenizerType: catMeta?.tokenizerType || '',
+        },
+      });
+      entryChannel = classified.billingChannel;
+      entrySourceTag = classified.sourceTag;
+    }
+    if (
+      entryChannel === 'official' &&
+      anyClientCfgHasQuota &&
+      !hasOfficialQuota &&
+      !isModelDisabled &&
+      rawKey &&
+      !PLACEHOLDER_MAP[rawKey]
+    ) {
+      entryChannel = 'external_custom';
+    }
+
     if (rawKey) {
       dynamicModelMap.set(rawKey, {
-        modelId: cfg.modelId || '',
-        label: cfg.label || cfg.modelId || rawKey,
+        modelId: effectiveModelId,
+        label: effectiveLabel,
         quotaInfo: cfg.quotaInfo || null,
+        hasOfficialQuota,
+        pricingType: cfg?.pricingType || catMeta?.pricingType || '',
+        tokenizerType: catMeta?.tokenizerType || '',
+        billingChannel: entryChannel,
+        sourceTag: entrySourceTag,
       });
     }
-    const info = resolveModelInfo(rawKey, dynamicModelMap);
-    const cfgQuota = normalizeQuotaFraction(cfg?.quotaInfo, nowForQuotaMs);
+    if (entryChannel !== 'official') {
+      if (!isModelDisabled) {
+        recordExternalCatalogModel(entryChannel, effectiveLabel, entrySourceTag);
+      }
+      continue;
+    }
+    const info = resolveModelInfo(
+      rawKey,
+      dynamicModelMap,
+      cfg?.apiProvider || '',
+      effectiveLabel,
+      effectiveModelId
+    );
     if (!cfgQuota || info.family !== 'Gemini') continue;
-    if (isCarbonModelIdentifier(rawKey, cfg?.modelId, cfg?.label, info.modelId)) {
+    if (isCarbonModelIdentifier(rawKey, effectiveModelId, effectiveLabel, info.modelId)) {
       if (!sampleCarbonCfgQuota) sampleCarbonCfgQuota = cfgQuota;
-    } else if (isArgonModelIdentifier(rawKey, cfg?.modelId, cfg?.label, info.modelId)) {
+    } else if (isArgonModelIdentifier(rawKey, effectiveModelId, effectiveLabel, info.modelId)) {
       if (!sampleArgonCfgQuota) sampleArgonCfgQuota = cfgQuota;
     } else if (!sampleStdGeminiCfgQuota) {
       sampleStdGeminiCfgQuota = cfgQuota;
+    }
+  }
+
+  for (const [catKey, catMeta] of catalogIndex.entries()) {
+    if (dynamicModelMap.has(catKey)) continue;
+    if (catMeta.billingChannel && catMeta.billingChannel !== 'official') {
+      dynamicModelMap.set(catKey, {
+        modelId: catMeta.slug || '',
+        label: catMeta.displayName || catMeta.slug || catKey,
+        quotaInfo: null,
+        hasOfficialQuota: false,
+        pricingType: catMeta.pricingType || '',
+        tokenizerType: catMeta.tokenizerType || '',
+        billingChannel: catMeta.billingChannel,
+        sourceTag: catMeta.sourceTag || '',
+      });
     }
   }
 
@@ -354,7 +529,20 @@ export function buildOfficialQuotaPools(officialQuota, clientConfigs = []) {
 
   for (const cfg of clientConfigs) {
     const rawKey = cfg?.modelOrAlias?.model;
-    const info = resolveModelInfo(rawKey, dynamicModelMap);
+    const dynEntry = rawKey ? dynamicModelMap.get(rawKey) : null;
+    if (dynEntry?.billingChannel && dynEntry.billingChannel !== 'official') {
+      continue;
+    }
+    const info = resolveModelInfo(
+      rawKey,
+      dynamicModelMap,
+      cfg?.apiProvider || '',
+      cfg?.label || '',
+      cfg?.modelId || ''
+    );
+    if (info.billingChannel && info.billingChannel !== 'official') {
+      continue;
+    }
     const isCarbon = isCarbonModelIdentifier(rawKey, cfg?.modelId, cfg?.label, info.modelId);
     const isArgon = isArgonModelIdentifier(rawKey, cfg?.modelId, cfg?.label, info.modelId);
     const isGemini = info.family === 'Gemini';
@@ -453,6 +641,7 @@ export function buildOfficialQuotaPools(officialQuota, clientConfigs = []) {
     dynamicModelMap,
     quotaPoolsMap,
     modelQuotas,
+    detectedExternalCatalog,
   };
 }
 

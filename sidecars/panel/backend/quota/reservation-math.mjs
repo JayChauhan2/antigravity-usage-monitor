@@ -1,6 +1,4 @@
-/** @fileoverview 配额预占阈值、租约、稳健统计、费率基础与单桶输出。 */
-
-
+/** @fileoverview 配额预占阈值、租约生命周期、稳健统计、费率基础和单桶输出。 */
 
 export const QR_LEASE_TTL_MS = 45 * 60 * 1000;
 export const QR_LEASE_GRACE_MS = 15 * 60 * 1000;
@@ -68,7 +66,27 @@ export const QR_UNCONFIRMED_NORMAL_PCT_EVICT = 0.25;
 export const QR_UNCONFIRMED_RATIO_FLOOR = 0.72;
 export const QR_TENTATIVE_NORMAL_STEPS_EVICT = 2;
 export const QR_TENTATIVE_NORMAL_PCT_EVICT = 0.12;
+export const QR_TENTATIVE_MIN_AGE_SOLO_MS = 45 * 1000;
+export const QR_TENTATIVE_MIN_AGE_CONCURRENT_MS = 90 * 1000;
+export const QR_TENTATIVE_CONCURRENT_STEPS_EVICT = 4;
+export const QR_TENTATIVE_SOLO_LEASE_SHARE_EVICT = 0.3;
+export const QR_TENTATIVE_CONCURRENT_LEASE_SHARE_EVICT = 0.45;
+export const QR_DUAL_REFUND_SYNC_MAX_GAP_MS = 5 * 60 * 1000;
 export const QR_TENTATIVE_LEASE_TTL_MS = 3 * 60 * 1000;
+export const QR_SHARED_SURPLUS_LEASE_MAX_AGE_MS = 15 * 60 * 1000;
+export const QR_CARRY_OVER_COST_TTL_MS = 45 * 1000;
+export const QR_ABSORBED_LAG_RECOVER_TTL_MS = 4 * 60 * 1000;
+export const QR_EXPIRED_LEASE_BUFFER_TTL_MS = 150 * 60 * 1000;
+export const QR_CLEAN_LIVE_RESET_MAX_GAP_MS = 15 * 60 * 1000;
+export const QR_PENDING_DROP_SIGNIFICANT_PCT = 0.15;
+export const QR_PENDING_DROP_GRAY_TIMEOUT_MS = 60 * 1000;
+export const QR_DUAL_PHASE_LAG_MAX_MS = 30 * 1000;
+export const QR_RAY_SEG_MAX_GAP_MS = 60 * 1000;
+export const QR_RAY_SEG_MIN_COST_USD = 0.15;
+export const QR_RAY_SEG_MAX_BOUNDARY_SHARE = 0.1;
+export const QR_EXTERNAL_IDLE_USD_EQUIV = 0.08;
+export const QR_CO_MOVE_SOLO_USD_EQUIV = 0.15;
+export const QR_CO_MOVE_SHARED_USD_EQUIV = 0.06;
 const QR_MAX_MODELS_PER_BUCKET = 16;
 export const QR_MAX_TRACKED_BUCKETS = 128;
 export const QR_MAX_ACTIVE_LEASES = 16;
@@ -88,8 +106,29 @@ export const QR_COLD_RATIO_WK_MIN_COST_USD = 0.25;
 const QR_DENSITY_MIN_TOKENS = 10_000;
 const QR_DENSITY_MIN_COST_USD = 0.05;
 export const QR_MAX_EVENT_LOG = 500;
-export const QR_PERSIST_MIN_INTERVAL_MS = 5000;
+export const QR_PERSIST_MIN_INTERVAL_MS = 30_000;
 export const QR_STATE_SCHEMA_VERSION = 2;
+
+export function qrEmptyBucketOutput() {
+  return { reservedPct: 0, reservedLeaseCount: 0, reservedExpiresAtMs: null, externalUsedPct: 0, safetyReviewUsedPct: 0 };
+}
+
+export function qrCreateEmptyBucketState() {
+  return {
+    planTier: '', resetTimeMs: 0, lastQuotaTs: 0, lastOfficialUsedPct: null,
+    lastCycleCostUsd: 0, lastCycleCalls: 0, lastPricedTokens: 0, lastModelCostsUsd: {}, lastUnpricedCalls: 0,
+    usdPerMTok: null, priorUsdPerMTok: null, modelUsdPerMTok: {}, priorModelUsdPerMTok: {},
+    slopeSamples: [], pendingCostUsd: 0, pendingCostAtMs: 0, pendingCostSinceMs: 0, pendingModelCostsUsd: {},
+    ratePctPerUsd: null, rateSamples: 0, rateWindow: [], rateOutlierSide: 0, rateOutlierBuf: [],
+    modelRates: {}, pendingRecalibration: null, lastRealResetAtMs: 0,
+    activeLeases: [], pendingDrop: null, lastBounceAtMs: 0, lastRefundAtMs: 0, lastRefundPct: 0, lastRefundHighWaterPct: 0,
+    hasExternalUsage: false, lastExternalUsageAtMs: 0, externalUsedPct: 0, externalEvents: 0,
+    safetyReviewUsedPct: 0, safetyReviewEvents: 0, lastSafetyReviewAtMs: 0, lastAttributedSafetyEventMs: 0,
+    idleUnexplainedAccumPct: 0, carryOverCostUsd: 0, carryOverAtMs: 0, carryOverModelCostsUsd: {},
+    recentAbsorbedLagPct: 0, lastAbsorbedLagAtMs: 0, lastAbsorbedLeaseMeta: null,
+    expiredLeaseBufferPct: 0, expiredLeaseAtMs: 0, cleanLiveResetAtMs: 0, lastPureRayTick: null, raySeg: null,
+  };
+}
 
 export function qrClamp(val, min, max) {
   return Math.max(min, Math.min(max, val));
@@ -114,9 +153,7 @@ function qrBlendUsdPerMTok(prevDensity, costUsd, pricedTokens) {
   const prev = qrClampUsdPerMTok(prevDensity);
   const safeCost = Number(costUsd) || 0;
   const safeTokens = Number(pricedTokens) || 0;
-  if (safeTokens < QR_DENSITY_MIN_TOKENS || safeCost < QR_DENSITY_MIN_COST_USD) {
-    return prev;
-  }
+  if (safeTokens < QR_DENSITY_MIN_TOKENS || safeCost < QR_DENSITY_MIN_COST_USD) return prev;
   const curr = qrClampUsdPerMTok(safeCost / (safeTokens / 1_000_000));
   if (curr === null) return prev;
   if (prev === null) return curr;
@@ -175,9 +212,7 @@ export function qrSanitizeModelTokens(raw) {
   for (const [k, v] of Object.entries(raw)) {
     const cleanKey = String(k || '').trim();
     const num = Math.floor(Number(v) || 0);
-    if (cleanKey && Number.isFinite(num) && num > 0) {
-      out[cleanKey] = num;
-    }
+    if (cleanKey && Number.isFinite(num) && num > 0) out[cleanKey] = num;
   }
   return out;
 }
@@ -185,25 +220,17 @@ export function qrSanitizeModelTokens(raw) {
 export function qrRefreshBucketDensities(st, safeCost, safePricedTokens, safeModelCosts, safeModelTokens) {
   if (!st || typeof st !== 'object') return;
   const nextPoolDensity = qrBlendUsdPerMTok(st.priorUsdPerMTok, safeCost, safePricedTokens);
-  if (nextPoolDensity !== null) {
-    st.usdPerMTok = nextPoolDensity;
-  }
-  const priorModels =
-    st.priorModelUsdPerMTok && typeof st.priorModelUsdPerMTok === 'object'
-      ? st.priorModelUsdPerMTok
-      : {};
+  if (nextPoolDensity !== null) st.usdPerMTok = nextPoolDensity;
+  const priorModels = st.priorModelUsdPerMTok && typeof st.priorModelUsdPerMTok === 'object' ? st.priorModelUsdPerMTok : {};
   const nextModels = { ...priorModels };
   if (safeModelCosts && safeModelTokens) {
     for (const [mKey, mCost] of Object.entries(safeModelCosts)) {
       const mTok = Number(safeModelTokens[mKey]) || 0;
       const blended = qrBlendUsdPerMTok(priorModels[mKey] ?? null, mCost, mTok);
-      if (blended !== null) {
-        nextModels[mKey] = +blended.toFixed(4);
-      }
+      if (blended !== null) nextModels[mKey] = +blended.toFixed(4);
     }
   }
-  const entries = Object.entries(nextModels).slice(-QR_MAX_MODELS_PER_BUCKET);
-  st.modelUsdPerMTok = Object.fromEntries(entries);
+  st.modelUsdPerMTok = Object.fromEntries(Object.entries(nextModels).slice(-QR_MAX_MODELS_PER_BUCKET));
 }
 
 export function qrComputeNetLocalUsedPct(st, officialUsedPct) {
@@ -218,13 +245,10 @@ export function qrComputeNetLocalUsedPct(st, officialUsedPct) {
 export function qrSanitizeModelDensities(raw, { preserveRate = true } = {}) {
   const out = {};
   if (!preserveRate || !raw || typeof raw !== 'object') return out;
-  const entries = Object.entries(raw).slice(-QR_MAX_MODELS_PER_BUCKET);
-  for (const [k, v] of entries) {
+  for (const [k, v] of Object.entries(raw).slice(-QR_MAX_MODELS_PER_BUCKET)) {
     const cleanKey = String(k || '').trim();
     const clamped = qrClampUsdPerMTok(v);
-    if (cleanKey && clamped !== null) {
-      out[cleanKey] = +clamped.toFixed(4);
-    }
+    if (cleanKey && clamped !== null) out[cleanKey] = +clamped.toFixed(4);
   }
   return out;
 }
@@ -258,22 +282,16 @@ export function qrUpdateSlopeSamples(st, netUsedPct, safeCost, safeCalls, safeUn
   const du = u - last.u;
   const dc = c - last.c;
   const dn = calls - last.n;
-  if (
-    dn > 0 &&
-    ((du >= QR_SLOPE_MIN_DELTA_PCT && dc >= 0.02) ||
-      (dc >= QR_SLOPE_MIN_DELTA_COST_USD && du > 1e-3))
-  ) {
+  if (dn > 0 && ((du >= QR_SLOPE_MIN_DELTA_PCT && dc >= 0.02) || (dc >= QR_SLOPE_MIN_DELTA_COST_USD && du > 1e-3))) {
     arr.push({ u: +u.toFixed(4), c: +c.toFixed(6), n: calls, ...(unp > 0 ? { unp } : {}) });
     if (arr.length > QR_MAX_SLOPE_SAMPLES) {
-      // 保留首锚点 arr[0] 以维持整周期跨度，淘汰最早的中间点
       arr.splice(1, arr.length - QR_MAX_SLOPE_SAMPLES);
     }
   }
 }
 
 export function qrResolveExactUsedPct(poolObj, win) {
-  const rawFrac =
-    win === 'weekly' ? poolObj?.weeklyRemainingFraction : poolObj?.remainingFraction;
+  const rawFrac = win === 'weekly' ? poolObj?.weeklyRemainingFraction : poolObj?.remainingFraction;
   if (rawFrac !== undefined && rawFrac !== null && Number.isFinite(Number(rawFrac))) {
     return qrClamp((1 - qrClamp(Number(rawFrac), 0, 1)) * 100, 0, 100);
   }
@@ -307,21 +325,40 @@ export function qrConfirmAllLeases(leases) {
   return promoted;
 }
 
-export function qrConsumeLeasesFifo(leases, amountPct) {
+export function qrConsumeLeasesFifo(
+  leases,
+  amountPct,
+  { nowMs = 0, promoteConsumed = false, markLagPromoted = false } = {}
+) {
   let left = Math.max(0, Number(amountPct) || 0);
   if (left <= 0 || leases.length === 0) return 0;
   let consumed = 0;
   for (let i = 0; i < leases.length && left > 1e-6; i += 1) {
-    const cur = Math.max(0, Number(leases[i].remainingPct) || 0);
+    const lease = leases[i];
+    const cur = Math.max(0, Number(lease.remainingPct) || 0);
     const take = Math.min(cur, left);
-    leases[i].remainingPct = cur - take;
-    left -= take;
-    consumed += take;
+    if (take > 1e-6) {
+      lease.remainingPct = cur - take;
+      if (nowMs > 0) lease.lastTouchedMs = nowMs;
+      if (promoteConsumed && take >= 0.02) {
+        if (markLagPromoted && !lease.confirmed) {
+          lease.promotedByLagAtMs = nowMs;
+          lease.wasTentativeBeforeLag = Boolean(lease.tentative);
+        } else if (!markLagPromoted) {
+          delete lease.promotedByLagAtMs;
+          delete lease.wasTentativeBeforeLag;
+        }
+        lease.tentative = false;
+        lease.confirmed = true;
+        lease.unabsorbedNormalSteps = 0;
+        lease.unabsorbedExpectedPct = 0;
+      }
+      left -= take;
+      consumed += take;
+    }
   }
   for (let i = leases.length - 1; i >= 0; i -= 1) {
-    if (leases[i].remainingPct <= 1e-4) {
-      leases.splice(i, 1);
-    }
+    if (leases[i].remainingPct <= 1e-4) leases.splice(i, 1);
   }
   return consumed;
 }
@@ -333,21 +370,52 @@ export function qrComputeMedian(values) {
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-export function qrRecordRateSample(state, sampleRate, { blockUpwardDriftReset = false } = {}) {
+/**
+ * 外部近期活跃期的抗并发紧致下平台簇费率估计：
+ * 先剥离左尾半步孤立点，若下半区存在至少 `max(2, ceil(0.3 * N))` 个相对跨度 `<= 6%` 的底板簇则取簇中位数，否则回退 `P50`。
+ */
+export function qrComputeTightLowerClusterRate(values) {
+  if (!Array.isArray(values) || values.length === 0) return null;
+  if (values.length < 6) return qrComputeMedian(values);
+  const sorted = values.slice().sort((a, b) => a - b);
+  const med = qrComputeMedian(sorted);
+  if (med === null || med <= 0) return med;
+  let startIdx = 0;
+  while (
+    startIdx < sorted.length - 2 &&
+    sorted[startIdx] < med * 0.85 &&
+    sorted[startIdx] > 0 &&
+    sorted[startIdx + 1] / sorted[startIdx] > 1.08
+  ) {
+    startIdx += 1;
+  }
+  const trimmed = sorted.slice(startIdx);
+  const minCluster = Math.max(2, Math.ceil(sorted.length * 0.3));
+  if (trimmed.length < minCluster) return med;
+  for (let j = 0; j <= trimmed.length - minCluster; j += 1) {
+    const floorVal = trimmed[j];
+    if (floorVal <= 0 || floorVal > med) break;
+    const capVal = floorVal * 1.06;
+    if (trimmed[j + minCluster - 1] <= capVal) {
+      let endIdx = j + minCluster;
+      while (endIdx < trimmed.length && trimmed[endIdx] <= capVal) endIdx += 1;
+      return qrComputeMedian(trimmed.slice(j, endIdx));
+    }
+  }
+  return med;
+}
+
+export function qrRecordRateSample(state, sampleRate, { blockUpwardDriftReset = false, useLowerCluster = false } = {}) {
   const clamped = qrClampRate(sampleRate);
   if (clamped === null) return false;
   const win = Array.isArray(state.rateWindow) ? state.rateWindow : (state.rateWindow = []);
-
   if (win.length >= 4) {
-    const med = qrComputeMedian(win);
+    const med = useLowerCluster ? qrComputeTightLowerClusterRate(win) : qrComputeMedian(win);
     const lowBound = med * QR_RATE_OUTLIER_MIN_RATIO;
     const highBound = med * QR_RATE_OUTLIER_MAX_RATIO;
     if (clamped < lowBound || clamped > highBound) {
       const side = clamped > highBound ? 1 : -1;
-      if (blockUpwardDriftReset && side === 1) {
-        // 共享活跃期内外部并发扣费只会把表观费率向上拉偏，禁止向上离群连续触发漂移重置
-        return false;
-      }
+      if (blockUpwardDriftReset && side === 1) return false;
       if (state.rateOutlierSide !== side) {
         state.rateOutlierSide = side;
         state.rateOutlierBuf = [clamped];
@@ -355,7 +423,6 @@ export function qrRecordRateSample(state, sampleRate, { blockUpwardDriftReset = 
         state.rateOutlierBuf.push(clamped);
       }
       if (state.rateOutlierBuf.length >= QR_RATE_DRIFT_STREAK) {
-        // 连续多次干净同向偏移（如账号套餐倍率变化），重置中位数窗口并同步样本计数
         state.rateWindow = state.rateOutlierBuf.slice(-QR_RATE_WINDOW_SIZE);
         state.rateOutlierSide = 0;
         state.rateOutlierBuf = [];
@@ -366,29 +433,19 @@ export function qrRecordRateSample(state, sampleRate, { blockUpwardDriftReset = 
       return false;
     }
   }
-
   state.rateOutlierSide = 0;
   state.rateOutlierBuf = [];
   win.push(clamped);
-  if (win.length > QR_RATE_WINDOW_SIZE) {
-    win.splice(0, win.length - QR_RATE_WINDOW_SIZE);
-  }
-  state.ratePctPerUsd = qrClampRate(qrComputeMedian(win));
+  if (win.length > QR_RATE_WINDOW_SIZE) win.splice(0, win.length - QR_RATE_WINDOW_SIZE);
+  const agg = useLowerCluster ? qrComputeTightLowerClusterRate(win) : qrComputeMedian(win);
+  state.ratePctPerUsd = qrClampRate(agg);
   state.rateSamples += 1;
   return true;
 }
 
 export function qrResolveEffectiveRate(state, officialUsedPct, cycleCostUsd) {
-  if (state.ratePctPerUsd !== null && Number.isFinite(state.ratePctPerUsd)) {
-    return state.ratePctPerUsd;
-  }
-  // 一旦检测到同池存在家庭组 / 其他设备外部消耗或未计价调用，禁止用累计总占比 / 本机花费做冷启动反推
-  if (
-    !state.hasExternalUsage &&
-    (state.lastUnpricedCalls || 0) === 0 &&
-    cycleCostUsd >= 0.5 &&
-    officialUsedPct >= 0.3
-  ) {
+  if (state.ratePctPerUsd !== null && Number.isFinite(state.ratePctPerUsd)) return state.ratePctPerUsd;
+  if (!state.hasExternalUsage && (state.lastUnpricedCalls || 0) === 0 && cycleCostUsd >= 0.5 && officialUsedPct >= 0.3) {
     return qrClampRate(officialUsedPct / cycleCostUsd);
   }
   return null;
@@ -396,57 +453,99 @@ export function qrResolveEffectiveRate(state, officialUsedPct, cycleCostUsd) {
 
 export function qrPruneExpiredLeases(state, nowMs) {
   if (state.activeLeases.length === 0) {
-    return { prunedCount: 0, expiredTentativePct: 0, latestTentativeCreatedAtMs: 0 };
+    return { prunedCount: 0, expiredTentativePct: 0, latestTentativeCreatedAtMs: 0, expiredConfirmedPct: 0 };
   }
+  const pd = state.pendingDrop;
+  const freezeForPendingRefund = Boolean(
+    pd &&
+      Number(pd.dropPct) >= QR_PENDING_DROP_SIGNIFICANT_PCT &&
+      Number(pd.droppedAtMs) > 0 &&
+      nowMs >= pd.droppedAtMs &&
+      nowMs - pd.droppedAtMs <= QR_REFUND_CONFIRM_WINDOW_MS + 60_000
+  );
   let prunedCount = 0;
   let expiredTentativePct = 0;
   let latestTentativeCreatedAtMs = 0;
+  let expiredConfirmedPct = 0;
   for (let i = state.activeLeases.length - 1; i >= 0; i -= 1) {
     const lease = state.activeLeases[i];
     const lastActiveMs = lease.lastTouchedMs || lease.createdAtMs || 0;
+    const createdMs = Math.max(0, Number(lease.createdAtMs) || 0);
+    const rem = Math.max(0, Number(lease.remainingPct) || 0);
+    const initAmt = Math.max(rem, Number(lease.amountPct) || rem);
     const tentativeExpired =
+      !freezeForPendingRefund &&
       Boolean(lease.tentative) &&
-      (lease.createdAtMs || 0) > 0 &&
-      nowMs - (lease.createdAtMs || 0) >= QR_TENTATIVE_LEASE_TTL_MS;
-    const idleExpired = lastActiveMs > 0 && nowMs - lastActiveMs >= QR_LEASE_IDLE_EXPIRY_MS;
-    const maxAgeExpired = nowMs - (lease.createdAtMs || 0) >= QR_LEASE_MAX_AGE_MS;
-    if (tentativeExpired || idleExpired || maxAgeExpired) {
-      if (lease.tentative) {
-        expiredTentativePct += Math.max(0, Number(lease.remainingPct) || 0);
-        const createdMs = Math.max(0, Number(lease.createdAtMs) || 0);
-        if (createdMs > latestTentativeCreatedAtMs) {
-          latestTentativeCreatedAtMs = createdMs;
-        }
+      createdMs > 0 &&
+      nowMs - createdMs >= QR_TENTATIVE_LEASE_TTL_MS;
+    const idleExpired = !freezeForPendingRefund && lastActiveMs > 0 && nowMs - lastActiveMs >= QR_LEASE_IDLE_EXPIRY_MS;
+    const unconsumedTtlExpired =
+      !freezeForPendingRefund &&
+      createdMs > 0 &&
+      nowMs - createdMs >= QR_LEASE_IDLE_EXPIRY_MS &&
+      rem >= initAmt * 0.9;
+    const maxAgeExpired = nowMs - createdMs >= QR_LEASE_MAX_AGE_MS;
+    if (tentativeExpired || idleExpired || unconsumedTtlExpired || maxAgeExpired) {
+      const treatAsSharedExternalCandidate =
+        Boolean(lease.tentative) ||
+        (Boolean(state.hasExternalUsage) && !lease.fromZeroCostRayAdvance && !lease.bootstrapCandidate);
+      if (treatAsSharedExternalCandidate && rem > 0) {
+        expiredTentativePct += rem;
+        if (createdMs > latestTentativeCreatedAtMs) latestTentativeCreatedAtMs = createdMs;
+      } else if (!lease.fromZeroCostRayAdvance && !lease.bootstrapCandidate && rem > 0) {
+        expiredConfirmedPct += rem;
       }
       state.activeLeases.splice(i, 1);
       prunedCount += 1;
     }
   }
-  return { prunedCount, expiredTentativePct, latestTentativeCreatedAtMs };
+  return { prunedCount, expiredTentativePct, latestTentativeCreatedAtMs, expiredConfirmedPct };
 }
 
-export function qrFormatOutput(state, officialUsedPct) {
+export function qrResolveActiveExpiredLeaseBuffer(state, nowMs) {
+  const buf = Number(state?.expiredLeaseBufferPct) || 0;
+  const atMs = Number(state?.expiredLeaseAtMs) || 0;
+  if (buf <= 1e-4 || atMs <= 0 || nowMs < atMs || nowMs - atMs > QR_EXPIRED_LEASE_BUFFER_TTL_MS) return 0;
+  return buf;
+}
+
+export function qrRecordExpiredConfirmedLeaseBuffer(state, expiredConfirmedPct, nowMs) {
+  if (!state || !(expiredConfirmedPct > 0)) return;
+  state.expiredLeaseBufferPct = qrResolveActiveExpiredLeaseBuffer(state, nowMs) + expiredConfirmedPct;
+  state.expiredLeaseAtMs = nowMs;
+}
+
+export function qrFormatOutput(state, officialUsedPct, syntheticModelRates = null) {
   const safeOfficial = qrClamp(Number(officialUsedPct) || 0, 0, 100);
   const roundedOfficial = qrRound1(safeOfficial);
   const rawSum = qrSumLeases(state.activeLeases, { includeTentative: false });
   let dropOffset = 0;
   if (state.pendingDrop && Number.isFinite(state.pendingDrop.preDropUsedPct)) {
-    const costSinceDrop = Math.max(
-      0,
-      Number(state.lastCycleCostUsd || 0) - Number(state.pendingDrop.preDropCostUsd || 0)
-    );
-    const expectedSinceDrop =
-      state.ratePctPerUsd !== null && Number.isFinite(state.ratePctPerUsd)
-        ? costSinceDrop * state.ratePctPerUsd
-        : 0;
+    const unsettledUsd = Number(state.pendingCostUsd) > 0 ? Math.max(0, Number(state.pendingCostUsd) || 0) : 0;
+    const settledCycleCost = Math.max(0, Number(state.lastCycleCostUsd || 0) - unsettledUsd);
+    const costSinceDrop = Math.max(0, settledCycleCost - Number(state.pendingDrop.preDropCostUsd || 0));
+    let expectedSinceDrop = 0;
+    if (state.ratePctPerUsd && costSinceDrop > 1e-6) {
+      const preModels = state.pendingDrop.preDropModelCostsUsd;
+      const curModels = state.lastModelCostsUsd;
+      if (preModels && curModels && typeof preModels === 'object' && typeof curModels === 'object' && Object.keys(curModels).length > 0) {
+        const deltaModels = {};
+        for (const [mKey, curVal] of Object.entries(curModels)) {
+          const pendingM = Number(state.pendingModelCostsUsd?.[mKey]) || 0;
+          const settledVal = Math.max(0, (Number(curVal) || 0) - pendingM);
+          const diff = settledVal - (Number(preModels[mKey]) || 0);
+          if (diff > 1e-6) deltaModels[mKey] = diff;
+        }
+        expectedSinceDrop = qrEstimateModelWeightedPct(state, deltaModels, costSinceDrop, state.ratePctPerUsd, syntheticModelRates);
+      } else {
+        expectedSinceDrop = costSinceDrop * state.ratePctPerUsd;
+      }
+    }
     dropOffset = Math.max(0, state.pendingDrop.preDropUsedPct + expectedSinceDrop - safeOfficial);
   }
-  const visibleRaw = Math.max(0, rawSum - dropOffset);
-  const rawReserved = qrClamp(visibleRaw, 0, safeOfficial);
-  const hasVisibleReserved = rawReserved >= QR_MIN_DISPLAY_RESERVED_PCT;
-  const reservedPct = hasVisibleReserved
-    ? qrClamp(qrRound1(rawReserved), 0, roundedOfficial)
-    : 0;
+  const rawReserved = Math.max(0, rawSum - dropOffset);
+  const hasVisibleReserved = rawReserved >= QR_MIN_DISPLAY_RESERVED_PCT && roundedOfficial >= 0.1;
+  const reservedPct = hasVisibleReserved ? qrClamp(qrRound1(rawReserved), 0, roundedOfficial) : 0;
 
   let earliestExpiresAtMs = null;
   let visibleCount = 0;
@@ -454,31 +553,20 @@ export function qrFormatOutput(state, officialUsedPct) {
     for (let i = 0; i < state.activeLeases.length; i += 1) {
       if (state.activeLeases[i]?.tentative) continue;
       visibleCount += 1;
-      const exp =
-        (state.activeLeases[i].lastTouchedMs || state.activeLeases[i].createdAtMs || 0) +
-        QR_LEASE_TTL_MS;
-      if (exp > 0 && (earliestExpiresAtMs === null || exp < earliestExpiresAtMs)) {
-        earliestExpiresAtMs = exp;
-      }
+      const exp = (state.activeLeases[i].lastTouchedMs || state.activeLeases[i].createdAtMs || 0) + QR_LEASE_TTL_MS;
+      if (exp > 0 && (earliestExpiresAtMs === null || exp < earliestExpiresAtMs)) earliestExpiresAtMs = exp;
     }
   }
 
   const maxSafetyRaw = Math.max(0, safeOfficial - (hasVisibleReserved ? rawReserved : 0));
   const rawSafety = qrClamp(Number(state.safetyReviewUsedPct) || 0, 0, maxSafetyRaw);
   const maxSafetyRounded = Math.max(0, qrRound1(roundedOfficial - reservedPct));
-  const safetyReviewUsedPct =
-    rawSafety >= QR_MIN_DISPLAY_RESERVED_PCT
-      ? qrClamp(qrRound1(rawSafety), 0, maxSafetyRounded)
-      : 0;
+  const safetyReviewUsedPct = rawSafety >= QR_MIN_DISPLAY_RESERVED_PCT ? qrClamp(qrRound1(rawSafety), 0, maxSafetyRounded) : 0;
 
-  // 严格守恒：externalUsedPct >= 0 且 externalUsedPct + safetyReviewUsedPct + reservedPct <= officialUsedPct
   const maxExtRaw = Math.max(0, maxSafetyRaw - rawSafety);
   const rawExternal = qrClamp(Number(state.externalUsedPct) || 0, 0, maxExtRaw);
   const maxExtRounded = Math.max(0, qrRound1(roundedOfficial - reservedPct - safetyReviewUsedPct));
-  const externalUsedPct =
-    rawExternal >= QR_MIN_DISPLAY_RESERVED_PCT
-      ? qrClamp(qrRound1(rawExternal), 0, maxExtRounded)
-      : 0;
+  const externalUsedPct = rawExternal >= QR_MIN_DISPLAY_RESERVED_PCT ? qrClamp(qrRound1(rawExternal), 0, maxExtRounded) : 0;
 
   return {
     reservedPct,
@@ -508,6 +596,8 @@ export function qrSanitizePersistedLeases(rawLeases) {
       sessionCount: Math.max(1, Number(item.sessionCount) || 1),
       confirmed: item.confirmed !== false,
       tentative: item.tentative === true,
+      ...(item.fromZeroCostRayAdvance === true ? { fromZeroCostRayAdvance: true } : {}),
+      ...(item.bootstrapCandidate === true ? { bootstrapCandidate: true } : {}),
       unabsorbedNormalSteps: Math.max(0, Math.floor(Number(item.unabsorbedNormalSteps) || 0)),
       unabsorbedExpectedPct: Math.max(0, Number(item.unabsorbedExpectedPct) || 0),
     });
@@ -524,9 +614,13 @@ export function qrSanitizePersistedPendingDrop(raw) {
   if (!Number.isFinite(preDropUsedPct) || !Number.isFinite(lowestUsedPct) || !Number.isFinite(dropPct) || dropPct <= 0 || droppedAtMs <= 0) {
     return null;
   }
+  const preDropModelCostsUsd = qrSanitizeModelCosts(raw.preDropModelCostsUsd);
+  const siblingPreDropUsedPct = Number(raw.siblingPreDropUsedPct);
   return {
     preDropUsedPct: qrClamp(preDropUsedPct, 0, 100),
     preDropCostUsd: Math.max(0, Number(raw.preDropCostUsd) || 0),
+    ...(Object.keys(preDropModelCostsUsd).length > 0 ? { preDropModelCostsUsd } : {}),
+    ...(Number.isFinite(siblingPreDropUsedPct) ? { siblingPreDropUsedPct: qrClamp(siblingPreDropUsedPct, 0, 100) } : {}),
     dropPct: qrClamp(dropPct, 0, 100),
     droppedAtMs,
     lowSamples: Math.max(1, Math.floor(Number(raw.lowSamples) || 1)),
@@ -540,46 +634,108 @@ export function qrSanitizeModelCosts(raw) {
   for (const [k, v] of Object.entries(raw)) {
     const cleanKey = String(k || '').trim();
     const num = Number(v);
-    if (cleanKey && Number.isFinite(num) && num > 0) {
-      out[cleanKey] = num;
-    }
+    if (cleanKey && Number.isFinite(num) && num > 0) out[cleanKey] = num;
   }
   return out;
+}
+
+export function qrAddCostMapInto(target, addition, scale = 1) {
+  if (!target || !addition || typeof addition !== 'object' || !(scale > 0)) return target;
+  for (const [mKey, val] of Object.entries(addition)) {
+    const added = (Number(val) || 0) * scale;
+    if (Number.isFinite(added) && added > 1e-6) {
+      target[mKey] = (target[mKey] || 0) + added;
+    }
+  }
+  return target;
+}
+
+export function qrExtractModelDeltaInfo(prevSt, safeCost, safeModelCosts) {
+  const prevModels = prevSt?.lastModelCostsUsd && typeof prevSt.lastModelCostsUsd === 'object' ? prevSt.lastModelCostsUsd : {};
+  const prevCost = Number(prevSt?.lastCycleCostUsd) || 0;
+  const rawDeltaCost = Math.max(0, (Number(safeCost) || 0) - prevCost);
+  const hasBaseline = prevCost <= 1e-6 || Object.keys(prevModels).length > 0;
+  const deltaModels = {};
+  let totalModelDelta = 0;
+  let dominantKey = '';
+  let dominantDelta = 0;
+  if (hasBaseline && safeModelCosts && typeof safeModelCosts === 'object') {
+    for (const [mKey, curVal] of Object.entries(safeModelCosts)) {
+      const d = (Number(curVal) || 0) - (Number(prevModels[mKey]) || 0);
+      if (d > 1e-6) {
+        deltaModels[mKey] = d;
+        totalModelDelta += d;
+        if (d > dominantDelta) {
+          dominantDelta = d;
+          dominantKey = mKey;
+        }
+      }
+    }
+  }
+  const matchesTotal = totalModelDelta > 0 && totalModelDelta <= rawDeltaCost * 1.15 + 0.01;
+  const isPureSingleModel = Boolean(
+    hasBaseline && matchesTotal && dominantKey &&
+      dominantDelta / totalModelDelta >= QR_MODEL_SINGLE_DOMINANCE_RATIO && dominantDelta >= 0.04
+  );
+  return { rawDeltaCost, prevModels, hasBaseline, deltaModels, totalModelDelta, dominantKey, dominantDelta, isPureSingleModel };
+}
+
+export function qrResolveBucketEffectiveDeltaCost(st, cycleCostUsd, nowMs) {
+  const rawDeltaCost = Math.max(0, Math.max(0, Number(cycleCostUsd) || 0) - (Number(st?.lastCycleCostUsd) || 0));
+  const pendingValid = Boolean(st && st.pendingCostUsd > 0 && nowMs - st.pendingCostAtMs <= QR_PENDING_COST_TTL_MS);
+  const carryValid = Boolean(
+    st && !st.pendingRecalibration && Number(st.carryOverCostUsd) > 0 &&
+      nowMs - (Number(st.carryOverAtMs) || 0) <= QR_CARRY_OVER_COST_TTL_MS
+  );
+  return rawDeltaCost + (pendingValid ? st.pendingCostUsd : 0) + (carryValid ? Number(st.carryOverCostUsd) || 0 : 0);
+}
+
+export function qrAreStepModelsCalibrated(st, deltaModelCosts, syntheticModelRates = null) {
+  if (!st || st.ratePctPerUsd === null) return false;
+  const entries = deltaModelCosts && typeof deltaModelCosts === 'object' ? Object.entries(deltaModelCosts) : [];
+  if (entries.length === 0) {
+    return Array.isArray(st.rateWindow) && st.rateWindow.length >= QR_MODEL_RATE_MIN_UI_SAMPLES;
+  }
+  let calibratedUsd = 0;
+  let totalUsd = 0;
+  for (const [mKey, mUsd] of entries) {
+    if (!(mUsd > 0)) continue;
+    totalUsd += mUsd;
+    const mr = st.modelRates?.[mKey];
+    const synR = syntheticModelRates?.[mKey];
+    if ((mr && mr.rateSamples >= 2 && mr.ratePctPerUsd > 0) || (Number.isFinite(synR) && synR > 0)) {
+      calibratedUsd += mUsd;
+    }
+  }
+  return totalUsd > 0 && calibratedUsd / totalUsd >= 0.85;
 }
 
 export function qrSanitizePersistedModelRates(raw, { preserveRate = true } = {}) {
   const out = {};
   if (!preserveRate || !raw || typeof raw !== 'object') return out;
-  const entries = Object.entries(raw).slice(-QR_MAX_MODELS_PER_BUCKET);
-  for (const [k, item] of entries) {
+  for (const [k, v] of Object.entries(raw).slice(-QR_MAX_MODELS_PER_BUCKET)) {
     const cleanKey = String(k || '').trim();
-    if (!cleanKey || !item || typeof item !== 'object') continue;
-    const rateWindow = Array.isArray(item.rateWindow)
-      ? item.rateWindow
-          .map((v) => qrClampRate(Number(v)))
-          .filter((v) => v !== null)
-          .slice(-QR_RATE_WINDOW_SIZE)
+    if (!cleanKey || !v || typeof v !== 'object') continue;
+    const rw = Array.isArray(v.rateWindow)
+      ? v.rateWindow.map((n) => qrClampRate(Number(n))).filter((n) => n !== null).slice(-QR_RATE_WINDOW_SIZE)
       : [];
-    const rate =
-      rateWindow.length > 0
-        ? qrClampRate(qrComputeMedian(rateWindow))
-        : item.ratePctPerUsd !== undefined && item.ratePctPerUsd !== null
-          ? qrClampRate(Number(item.ratePctPerUsd))
-          : null;
-    if (rate === null) continue;
+    const r = rw.length > 0
+      ? qrClampRate(qrComputeMedian(rw))
+      : v.ratePctPerUsd !== undefined && v.ratePctPerUsd !== null ? qrClampRate(Number(v.ratePctPerUsd)) : null;
+    if (r === null) continue;
     out[cleanKey] = {
-      ratePctPerUsd: rate,
-      rateSamples: Math.max(rateWindow.length, Math.floor(Number(item.rateSamples) || 0)),
-      rateWindow,
+      ratePctPerUsd: r,
+      rateSamples: Math.max(rw.length, Math.floor(Number(v.rateSamples) || 0)),
+      rateWindow: rw,
       rateOutlierSide: 0,
       rateOutlierBuf: [],
-      lastSeenMs: Math.max(0, Number(item.lastSeenMs) || 0),
+      lastSeenMs: Math.max(0, Number(v.lastSeenMs) || 0),
     };
   }
   return out;
 }
 
-export function qrGetOrCreateModelRate(st, modelKey, nowMs) {
+export function qrGetOrCreateModelRate(st, modelKey, nowMs = Date.now()) {
   const map = st.modelRates && typeof st.modelRates === 'object' ? st.modelRates : (st.modelRates = {});
   if (map[modelKey]) return map[modelKey];
   const keys = Object.keys(map);
@@ -595,43 +751,38 @@ export function qrGetOrCreateModelRate(st, modelKey, nowMs) {
     }
     if (oldestKey) delete map[oldestKey];
   }
-  const entry = {
-    ratePctPerUsd: null,
-    rateSamples: 0,
-    rateWindow: [],
-    rateOutlierSide: 0,
-    rateOutlierBuf: [],
-    lastSeenMs: nowMs,
-  };
+  const entry = { ratePctPerUsd: null, rateSamples: 0, rateWindow: [], rateOutlierSide: 0, rateOutlierBuf: [], lastSeenMs: nowMs };
   map[modelKey] = entry;
   return entry;
 }
 
-export function qrEstimateModelWeightedPct(st, deltaModelCosts, totalDeltaCostUsd, fallbackRate) {
-  if (fallbackRate === null || !Number.isFinite(fallbackRate) || totalDeltaCostUsd <= 0) return 0;
-  const modelRates = st.modelRates && typeof st.modelRates === 'object' ? st.modelRates : null;
-  if (!modelRates || !deltaModelCosts || typeof deltaModelCosts !== 'object') {
-    return totalDeltaCostUsd * fallbackRate;
-  }
+export function qrEstimateModelWeightedPct(st, deltaModelCosts, totalDeltaCostUsd, fallbackRate, syntheticModelRates = null) {
+  if (fallbackRate === null || totalDeltaCostUsd <= 0) return 0;
+  const modelRates = st?.modelRates;
+  const synRates = syntheticModelRates && typeof syntheticModelRates === 'object' ? syntheticModelRates : null;
+  if (!deltaModelCosts || (!modelRates && !synRates)) return totalDeltaCostUsd * fallbackRate;
+  const entries = Object.entries(deltaModelCosts);
+  if (entries.length === 0) return totalDeltaCostUsd * fallbackRate;
   let attributedCost = 0;
   let weightedPct = 0;
   let usedPerModel = false;
-  for (const [mKey, costDelta] of Object.entries(deltaModelCosts)) {
+  for (const [mKey, costDelta] of entries) {
     if (!Number.isFinite(costDelta) || costDelta <= 0) continue;
     attributedCost += costDelta;
-    const mr = modelRates[mKey];
+    const mr = modelRates?.[mKey];
+    const synRate = synRates ? Number(synRates[mKey]) : NaN;
     if (mr && mr.rateSamples >= 2 && Number.isFinite(mr.ratePctPerUsd) && mr.ratePctPerUsd > 0) {
       weightedPct += costDelta * mr.ratePctPerUsd;
+      usedPerModel = true;
+    } else if (Number.isFinite(synRate) && synRate > 0) {
+      weightedPct += costDelta * synRate;
       usedPerModel = true;
     } else {
       weightedPct += costDelta * fallbackRate;
     }
   }
-  if (!usedPerModel || attributedCost <= 0) {
-    return totalDeltaCostUsd * fallbackRate;
-  }
-  const unattributedCost = Math.max(0, totalDeltaCostUsd - attributedCost);
-  return weightedPct + unattributedCost * fallbackRate;
+  if (!usedPerModel || attributedCost <= 0) return totalDeltaCostUsd * fallbackRate;
+  return weightedPct + Math.max(0, totalDeltaCostUsd - attributedCost) * fallbackRate;
 }
 
 export function qrResolveIdleExternalThreshold(win) {
@@ -640,43 +791,32 @@ export function qrResolveIdleExternalThreshold(win) {
   return QR_EXTERNAL_MIN_IDLE_DELTA_PCT;
 }
 
+export function qrResolveAdaptiveIdleExternalThreshold(win, baseRate = 0, { rayCorroborated = false, externalActiveRecently = false } = {}) {
+  const defaultPct = qrResolveIdleExternalThreshold(win);
+  const safeBase = Number(baseRate) || 0;
+  if (safeBase > 0 && (rayCorroborated || externalActiveRecently)) {
+    const minNoiseFloor = win === 'weekly' ? 0.02 : QR_MIN_DISPLAY_RESERVED_PCT;
+    return qrClamp(QR_EXTERNAL_IDLE_USD_EQUIV * safeBase, minNoiseFloor, defaultPct);
+  }
+  return defaultPct;
+}
+
 export function qrResolveLocalCoverTolerance(localExpectedPct) {
-  return Math.max(
-    QR_EXTERNAL_SOLO_DRIFT_FLOOR_PCT,
-    Math.max(0, Number(localExpectedPct) || 0) * QR_EXTERNAL_LOCAL_COVER_RATIO
-  );
+  return Math.max(QR_EXTERNAL_SOLO_DRIFT_FLOOR_PCT, Math.max(0, Number(localExpectedPct) || 0) * QR_EXTERNAL_LOCAL_COVER_RATIO);
 }
 
 export function qrResolveSoloDriftTolerance(localExpectedPct) {
-  return Math.max(
-    QR_EXTERNAL_SOLO_DRIFT_FLOOR_PCT,
-    Math.max(0, Number(localExpectedPct) || 0) * QR_EXTERNAL_SOLO_DRIFT_RATIO
-  );
+  return Math.max(QR_EXTERNAL_SOLO_DRIFT_FLOOR_PCT, Math.max(0, Number(localExpectedPct) || 0) * QR_EXTERNAL_SOLO_DRIFT_RATIO);
 }
 
 export function qrClearBucketExternalUsage(st) {
   if (!st || typeof st !== 'object') return false;
   let mutated = false;
-  if (st.hasExternalUsage) {
-    st.hasExternalUsage = false;
-    mutated = true;
-  }
-  if ((Number(st.externalUsedPct) || 0) !== 0) {
-    st.externalUsedPct = 0;
-    mutated = true;
-  }
-  if ((Number(st.lastExternalUsageAtMs) || 0) !== 0) {
-    st.lastExternalUsageAtMs = 0;
-    mutated = true;
-  }
-  if ((Number(st.externalEvents) || 0) !== 0) {
-    st.externalEvents = 0;
-    mutated = true;
-  }
-  if ((Number(st.idleUnexplainedAccumPct) || 0) !== 0) {
-    st.idleUnexplainedAccumPct = 0;
-    mutated = true;
-  }
+  if (st.hasExternalUsage) { st.hasExternalUsage = false; mutated = true; }
+  if ((Number(st.externalUsedPct) || 0) !== 0) { st.externalUsedPct = 0; mutated = true; }
+  if ((Number(st.lastExternalUsageAtMs) || 0) !== 0) { st.lastExternalUsageAtMs = 0; mutated = true; }
+  if ((Number(st.externalEvents) || 0) !== 0) { st.externalEvents = 0; mutated = true; }
+  if ((Number(st.idleUnexplainedAccumPct) || 0) !== 0) { st.idleUnexplainedAccumPct = 0; mutated = true; }
   if (Array.isArray(st.activeLeases)) {
     for (let i = 0; i < st.activeLeases.length; i += 1) {
       if (st.activeLeases[i]?.tentative) {
@@ -689,103 +829,52 @@ export function qrClearBucketExternalUsage(st) {
 }
 
 export function qrDetectBucketReset(st, safeUsed, safeResetMs, win = '') {
-  const resetShifted = Boolean(
-    safeResetMs > 0 &&
-      st.resetTimeMs > 0 &&
-      Math.abs(safeResetMs - st.resetTimeMs) > QR_CYCLE_RESET_SHIFT_MS
-  );
-  const rolloverDrop = Boolean(
-    st.lastOfficialUsedPct !== null && st.lastOfficialUsedPct >= 5 && safeUsed < 1
-  );
+  const resetShifted = Boolean(safeResetMs > 0 && st.resetTimeMs > 0 && Math.abs(safeResetMs - st.resetTimeMs) > QR_CYCLE_RESET_SHIFT_MS);
+  const rolloverDrop = Boolean(st.lastOfficialUsedPct !== null && st.lastOfficialUsedPct >= 5 && safeUsed < 1);
   let weeklySuddenResetDrop = false;
-  if (
-    !resetShifted &&
-    !rolloverDrop &&
-    win === 'weekly' &&
-    st.lastOfficialUsedPct !== null &&
-    st.lastOfficialUsedPct >= 15
-  ) {
+  if (!resetShifted && !rolloverDrop && win === 'weekly' && st.lastOfficialUsedPct !== null && st.lastOfficialUsedPct >= 15) {
     const activeLeaseSum = qrSumLeases(st.activeLeases || [], { includeTentative: true });
     const dropAmt = st.lastOfficialUsedPct - safeUsed;
-    weeklySuddenResetDrop =
-      safeUsed <= st.lastOfficialUsedPct * 0.25 &&
-      dropAmt >= Math.max(15, activeLeaseSum * 1.5 + 5);
+    weeklySuddenResetDrop = safeUsed <= st.lastOfficialUsedPct * 0.25 && dropAmt >= Math.max(15, activeLeaseSum * 1.5 + 5);
   }
-  return {
-    isReset: resetShifted || rolloverDrop || weeklySuddenResetDrop,
-    resetShifted,
-    rolloverDrop,
-    weeklySuddenResetDrop,
-  };
+  return { isReset: resetShifted || rolloverDrop || weeklySuddenResetDrop, resetShifted, rolloverDrop, weeklySuddenResetDrop };
 }
 
 export function qrHasCalibratedHistory(st) {
   if (!st || typeof st !== 'object') return false;
-  if (
-    (Number(st.rateSamples) || 0) > 0 ||
-    (Array.isArray(st.rateWindow) && st.rateWindow.length > 0)
-  ) {
-    return true;
-  }
+  if ((Number(st.rateSamples) || 0) > 0 || (Array.isArray(st.rateWindow) && st.rateWindow.length > 0)) return true;
   return Boolean(st.modelRates && Object.keys(st.modelRates).length > 0);
 }
 
 export function qrCreatePendingRecalibration(nowMs = Date.now()) {
-  return {
-    startedAtMs: Math.max(0, Number(nowMs) || 0),
-    ratePctPerUsd: null,
-    rateSamples: 0,
-    rateWindow: [],
-    rateOutlierSide: 0,
-    rateOutlierBuf: [],
-    modelRates: {},
-  };
+  return { startedAtMs: Math.max(0, Number(nowMs) || 0), ratePctPerUsd: null, rateSamples: 0, rateWindow: [], rateOutlierSide: 0, rateOutlierBuf: [], modelRates: {} };
 }
 
 export function qrGetPendingRecalSampleCount(recal) {
   if (!recal || typeof recal !== 'object') return 0;
-  return Math.max(
-    Array.isArray(recal.rateWindow) ? recal.rateWindow.length : 0,
-    Math.floor(Number(recal.rateSamples) || 0)
-  );
+  return Math.max(Array.isArray(recal.rateWindow) ? recal.rateWindow.length : 0, Math.floor(Number(recal.rateSamples) || 0));
 }
 
-export function qrIsPendingRecalReady(
-  st,
-  { minSamples = QR_RECAL_MIN_SAMPLES, fallbackSamples = QR_RECAL_SOLO_FALLBACK_SAMPLES } = {}
-) {
+export function qrIsPendingRecalReady(st, { minSamples = QR_RECAL_MIN_SAMPLES, fallbackSamples = QR_RECAL_SOLO_FALLBACK_SAMPLES } = {}) {
   const recal = st?.pendingRecalibration;
   if (!recal || typeof recal !== 'object') return false;
   const samples = qrGetPendingRecalSampleCount(recal);
-  if (samples < minSamples || !Number.isFinite(recal.ratePctPerUsd) || recal.ratePctPerUsd <= 0) {
-    return false;
-  }
+  if (samples < minSamples || !Number.isFinite(recal.ratePctPerUsd) || recal.ratePctPerUsd <= 0) return false;
   if (samples >= fallbackSamples) return true;
   const hadUiModel = Object.values(st.modelRates || {}).some(
-    (mr) =>
-      mr &&
-      (Number(mr.rateSamples) || 0) >= QR_MODEL_RATE_MIN_UI_SAMPLES &&
-      Number.isFinite(mr.ratePctPerUsd)
+    (mr) => mr && (Number(mr.rateSamples) || 0) >= QR_MODEL_RATE_MIN_UI_SAMPLES && Number.isFinite(mr.ratePctPerUsd)
   );
   if (!hadUiModel) return true;
   return Object.values(recal.modelRates || {}).some(
-    (mr) =>
-      mr &&
-      (Number(mr.rateSamples) || 0) >= QR_MODEL_RATE_MIN_UI_SAMPLES &&
-      Number.isFinite(mr.ratePctPerUsd)
+    (mr) => mr && (Number(mr.rateSamples) || 0) >= QR_MODEL_RATE_MIN_UI_SAMPLES && Number.isFinite(mr.ratePctPerUsd)
   );
 }
 
 export function qrCommitPendingRecalibration(st) {
   const recal = st?.pendingRecalibration;
   if (!recal || typeof recal !== 'object') return false;
-  const nextWindow = Array.isArray(recal.rateWindow)
-    ? recal.rateWindow.slice(-QR_RATE_WINDOW_SIZE)
-    : [];
-  const nextRate =
-    nextWindow.length > 0
-      ? qrClampRate(qrComputeMedian(nextWindow))
-      : qrClampRate(recal.ratePctPerUsd);
+  const nextWindow = Array.isArray(recal.rateWindow) ? recal.rateWindow.slice(-QR_RATE_WINDOW_SIZE) : [];
+  const nextRate = nextWindow.length > 0 ? qrClampRate(qrComputeMedian(nextWindow)) : qrClampRate(recal.ratePctPerUsd);
   if (nextRate === null) return false;
   st.rateWindow = nextWindow;
   st.ratePctPerUsd = nextRate;
@@ -800,17 +889,11 @@ export function qrCommitPendingRecalibration(st) {
 export function qrSanitizePersistedPendingRecalibration(raw, { preserveRate = true } = {}) {
   if (!preserveRate || !raw || typeof raw !== 'object') return null;
   const rateWindow = Array.isArray(raw.rateWindow)
-    ? raw.rateWindow
-        .map((v) => qrClampRate(Number(v)))
-        .filter((v) => v !== null)
-        .slice(-QR_RATE_WINDOW_SIZE)
+    ? raw.rateWindow.map((v) => qrClampRate(Number(v))).filter((v) => v !== null).slice(-QR_RATE_WINDOW_SIZE)
     : [];
-  const ratePctPerUsd =
-    rateWindow.length > 0
-      ? qrClampRate(qrComputeMedian(rateWindow))
-      : raw.ratePctPerUsd !== undefined && raw.ratePctPerUsd !== null
-        ? qrClampRate(Number(raw.ratePctPerUsd))
-        : null;
+  const ratePctPerUsd = rateWindow.length > 0
+    ? qrClampRate(qrComputeMedian(rateWindow))
+    : raw.ratePctPerUsd !== undefined && raw.ratePctPerUsd !== null ? qrClampRate(Number(raw.ratePctPerUsd)) : null;
   return {
     startedAtMs: Math.max(0, Number(raw.startedAtMs) || 0),
     ratePctPerUsd,

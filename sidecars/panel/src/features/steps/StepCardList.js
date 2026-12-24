@@ -41,7 +41,7 @@ function turnGroupKey(st, turn = turnOf(st)) {
 }
 
 /** 按轮分组：新的轮在前，轮内新的步骤在前；没有轮次的步骤归进一个不显示轮标题的组 */
-export function groupStepsByTurn(steps) {
+export function groupStepCardsByTurn(steps) {
   const groups = new Map();
   for (const st of Array.isArray(steps) ? steps : []) {
     if (!st) continue;
@@ -278,7 +278,7 @@ export function createStepCardList({ onOpenStep, onLayoutChange } = {}) {
     lastArgs = [tableSteps, rawCtx];
     // 显示设置变了（模型名显示方式、配色分档）也要重画卡片
     const ctx = { ...rawCtx, displaySig: JSON.stringify(rawCtx.displaySettings || {}) };
-    const groups = groupStepsByTurn(tableSteps);
+    const groups = groupStepCardsByTurn(tableSteps);
     patchAttr(emptyEl, 'hidden', groups.length > 0);
     patchText(emptyEl, t('steps.modelsEmpty'));
     const sums = getTurnSummaries(ctx.allSteps || tableSteps);

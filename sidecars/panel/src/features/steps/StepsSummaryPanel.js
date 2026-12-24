@@ -3,8 +3,16 @@
  */
 
 import { h, patchAttr, patchClasses, patchKeyedList, patchText } from '../../core/domPatch.js';
-import { buildModelAnomalyDiagnostic, formatAnomalyKindLabel, formatAnomalyTagText, resolveModelAnomalySummary } from '../../domain/stepDiagnostics.js';
-import { formatMetric, formatPctNumber, formatSpeedMetric, formatTokens, formatTokensPrecise, formatUsd } from '../../core/formatters.js';
+import { findWidthMorphingPopover } from '../../core/geometry.js';
+import {
+  buildCacheMissSummaryDiagnostic,
+  buildModelAnomalyDiagnostic,
+  formatAnomalyKindLabel,
+  formatAnomalyTagText,
+  resolveModelAnomalySummary,
+  summarizeStepListCacheMisses,
+} from '../../domain/stepDiagnostics.js';
+import { formatMetric, formatPctNumber, formatSpeedMetric, formatTokens, formatTokensPrecise, formatUsd, getEffectiveTokenUnitSig } from '../../core/formatters.js';
 import { mergeModelsByDisplayName } from '../../domain/modelPresentation.js';
 import { t } from '../../i18n/index.js';
 import { getStepModelGroupKey, toChronologicalSteps } from '../../components/charts/stepChartMath.js';
@@ -200,32 +208,71 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
   let cachedChronoSrc = null;
   let cachedChronoMerged = false;
   let cachedChronoOut = [];
+  let fallbackStats = null;
+  let fallbackMissSummary = null;
 
   function getMemoizedChronoSteps(steps, isMergedMultiAgents) {
-    if (cachedChronoSrc === steps && cachedChronoMerged === isMergedMultiAgents) {
+    if (cachedChronoSrc === steps && cachedChronoOut.length === steps.length && cachedChronoMerged === isMergedMultiAgents) {
       return cachedChronoOut;
     }
     cachedChronoSrc = steps;
+    fallbackStats = null;
+    fallbackMissSummary = null;
     cachedChronoMerged = isMergedMultiAgents;
     cachedChronoOut = toChronologicalSteps(steps, isMergedMultiAgents);
     return cachedChronoOut;
   }
 
-  function render({ steps, isMergedMultiAgents, models, activeModelSource, availableModelKeys, hasMultipleModels, modelSelectOptions, modelColorByGroup, showAgentPrefix, displaySettings, locale }) {
-    const chronoSteps = getMemoizedChronoSteps(steps, isMergedMultiAgents);
+  function getFallbackStats(chronoSteps, locale) {
+    if (fallbackStats?.steps === chronoSteps && fallbackStats.locale === locale) return fallbackStats;
     const stepTtftFallbackMap = new Map();
-    const needTtftFallback = models.some((m) => m && m.avgTtftSec == null);
-    if (needTtftFallback) {
-      for (const st of chronoSteps) {
-        if (!st.isCompactionStep && !st.isFailedAttemptStep && Number.isFinite(st.ttftSec) && st.ttftSec >= 0) {
-          const gk = getStepModelGroupKey(st);
-          const prev = stepTtftFallbackMap.get(gk) || { sum: 0, count: 0 };
-          prev.sum += Number(st.ttftSec);
-          prev.count += 1;
-          stepTtftFallbackMap.set(gk, prev);
+    let stepAnomalyByGroup = null;
+    for (const st of chronoSteps) {
+      if (!st.isCompactionStep && !st.isFailedAttemptStep && Number.isFinite(st.ttftSec) && st.ttftSec >= 0) {
+        const gk = getStepModelGroupKey(st);
+        const prev = stepTtftFallbackMap.get(gk) || { sum: 0, count: 0 };
+        prev.sum += Number(st.ttftSec);
+        prev.count += 1;
+        stepTtftFallbackMap.set(gk, prev);
+      }
+      const a = st?.anomaly;
+      if (!a || !(Number(a.count) > 0)) continue;
+      if (!stepAnomalyByGroup) stepAnomalyByGroup = new Map();
+      const gk = getStepModelGroupKey(st);
+      let acc = stepAnomalyByGroup.get(gk);
+      if (!acc) {
+        acc = {
+          anomalySteps: 0,
+          anomalyCount: 0,
+          anomalyDangerCount: 0,
+          anomalyTotalDelaySec: 0,
+          anomalyByKind: {},
+        };
+        stepAnomalyByGroup.set(gk, acc);
+      }
+      acc.anomalySteps += 1;
+      acc.anomalyCount += Number(a.count) || 0;
+      if (a.severity === 'danger') acc.anomalyDangerCount += 1;
+      acc.anomalyTotalDelaySec += Number(a.totalDelaySec) || 0;
+      if (a.kinds && typeof a.kinds === 'object') {
+        for (const [k, cnt] of Object.entries(a.kinds)) {
+          const n = Math.max(0, Number(cnt || 0));
+          if (n > 0) acc.anomalyByKind[k] = (acc.anomalyByKind[k] || 0) + n;
         }
       }
     }
+    fallbackStats = { steps: chronoSteps, locale, stepTtftFallbackMap, stepAnomalyByGroup };
+    return fallbackStats;
+  }
+
+  function render({ steps, isMergedMultiAgents, models, activeModelSource, availableModelKeys, hasMultipleModels, modelSelectOptions, modelColorByGroup, showAgentPrefix, displaySettings, locale, cacheMissSummary = null, currencyOpts = null, skipChartMorph = false }) {
+    const chronoSteps = getMemoizedChronoSteps(steps, isMergedMultiAgents);
+    const displayModels = mergeModelsByDisplayName(models, displaySettings, { fallback: '—' });
+    const needTtftFallback = models.some((m) => m && m.avgTtftSec == null);
+    const needStepAnomalyFallback = displayModels.every((m) => !(Number(m?.anomalyCount) > 0));
+    const fallback = needTtftFallback || needStepAnomalyFallback ? getFallbackStats(chronoSteps, locale) : null;
+    const stepTtftFallbackMap = needTtftFallback ? fallback.stepTtftFallbackMap : new Map();
+    const stepAnomalyByGroup = needStepAnomalyFallback ? fallback.stepAnomalyByGroup : null;
 
     // 2. 顶部“会话走势”更新
     selectedLineModels = normalizeMultiModelSelection(
@@ -271,6 +318,7 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
       metric: selectedLineMetric,
       showAgentPrefix,
       displaySettings,
+      _skipMorph: Boolean(skipChartMorph),
     });
     patchText(lineSummaryBadge, lineRes.summaryBadge);
 
@@ -303,42 +351,11 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
       metric: selectedFitMetric,
       showAgentPrefix,
       displaySettings,
+      _skipMorph: Boolean(skipChartMorph),
     });
     patchText(fitSummaryBadge, fitRes.summaryBadge);
 
     // 4. 极简模型总览列表增量对账
-    const displayModels = mergeModelsByDisplayName(models, displaySettings, { fallback: '—' });
-    const needStepAnomalyFallback = displayModels.every((m) => !(Number(m?.anomalyCount) > 0));
-    let stepAnomalyByGroup = null;
-    if (needStepAnomalyFallback) {
-      for (const st of chronoSteps) {
-        const a = st?.anomaly;
-        if (!a || !(Number(a.count) > 0)) continue;
-        if (!stepAnomalyByGroup) stepAnomalyByGroup = new Map();
-        const gk = getStepModelGroupKey(st);
-        let acc = stepAnomalyByGroup.get(gk);
-        if (!acc) {
-          acc = {
-            anomalySteps: 0,
-            anomalyCount: 0,
-            anomalyDangerCount: 0,
-            anomalyTotalDelaySec: 0,
-            anomalyByKind: {},
-          };
-          stepAnomalyByGroup.set(gk, acc);
-        }
-        acc.anomalySteps += 1;
-        acc.anomalyCount += Number(a.count) || 0;
-        if (a.severity === 'danger') acc.anomalyDangerCount += 1;
-        acc.anomalyTotalDelaySec += Number(a.totalDelaySec) || 0;
-        if (a.kinds && typeof a.kinds === 'object') {
-          for (const [k, cnt] of Object.entries(a.kinds)) {
-            const n = Math.max(0, Number(cnt || 0));
-            if (n > 0) acc.anomalyByKind[k] = (acc.anomalyByKind[k] || 0) + n;
-          }
-        }
-      }
-    }
     const resolveEffectiveAnomalyModel = (m) => {
       if (Number(m?.anomalyCount) > 0 || !stepAnomalyByGroup) return m;
       const gk = getStepModelGroupKey(m);
@@ -417,19 +434,41 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
       locale,
     });
 
-    if (sumAnomalyCount > 0) {
+    const effectiveCacheMissSummary =
+      cacheMissSummary && Number.isFinite(Number(cacheMissSummary.totalCount))
+        ? cacheMissSummary
+        : activeModelSource?.cacheMissSummary && Number.isFinite(Number(activeModelSource.cacheMissSummary.totalCount))
+          ? activeModelSource.cacheMissSummary
+          : (fallbackMissSummary ??= summarizeStepListCacheMisses(chronoSteps));
+    const hasAnomalies = sumAnomalyCount > 0;
+    const hasCacheMisses = Boolean(
+      effectiveCacheMissSummary && Number(effectiveCacheMissSummary.totalCount) > 0
+    );
+
+    if (hasAnomalies || hasCacheMisses) {
       patchAttr(modelsAnomalyStripEl, 'hidden', false);
+      patchAttr(modelsAnomalyMetaEl, 'hidden', !hasAnomalies);
       const hasDangerKind = sortedKinds.some(
         ([kind]) => kind === 'rate_limit' || kind === 'auth_or_model'
       );
       patchClasses(modelsAnomalyStripEl, { 'has-danger': hasDangerKind });
-      const stripSig = `${locale}:${sumAnomalyCount}:${sumAnomalySteps}:${sortedKinds.map(([k, v]) => `${k}=${v}`).join(',')}`;
+      const cacheReasonsSig = hasCacheMisses && Array.isArray(effectiveCacheMissSummary.byReason)
+        ? effectiveCacheMissSummary.byReason
+            .map((r) => `${r.kind}=${r.count}:${r.penaltyUsd}:${r.missedTokens}`)
+            .join(',')
+        : '';
+      const cacheSig = hasCacheMisses
+        ? `${effectiveCacheMissSummary.totalCount}:${effectiveCacheMissSummary.totalPenaltyUsd}:${effectiveCacheMissSummary.totalMissedTokens}:${cacheReasonsSig}:${currencyOpts?.displayCurrency || ''}:${currencyOpts?.fxStatus?.fetchedAtMs || 0}`
+        : '';
+      const stripSig = `${locale}:${getEffectiveTokenUnitSig(locale)}:${sumAnomalyCount}:${sumAnomalySteps}:${sortedKinds.map(([k, v]) => `${k}=${v}`).join(',')}|${cacheSig}`;
       if (stripSig !== lastAnomalyStripSig) {
         lastAnomalyStripSig = stripSig;
-        patchText(
-          modelsAnomalyMetaEl,
-          t('steps.anomalySummaryMeta', { count: sumAnomalyCount, steps: sumAnomalySteps })
-        );
+        if (hasAnomalies) {
+          patchText(
+            modelsAnomalyMetaEl,
+            t('steps.anomalySummaryMeta', { count: sumAnomalyCount, steps: sumAnomalySteps })
+          );
+        }
         while (modelsAnomalyTagsEl.firstChild) {
           modelsAnomalyTagsEl.removeChild(modelsAnomalyTagsEl.firstChild);
         }
@@ -446,6 +485,26 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
             },
           });
           modelsAnomalyTagsEl.appendChild(btn);
+        }
+        if (hasCacheMisses) {
+          const cacheMissBtn = h('button', {
+            type: 'button',
+            className: 'step-anomaly-tag smodel-anomaly-tag is-cache-miss text-mono',
+            text: formatAnomalyTagText('cache_miss', effectiveCacheMissSummary.totalCount),
+            onclick: () => {
+              hideAnomalyTip();
+              onFilterSteps(['__all__'], 'cache_miss');
+            },
+          });
+          const showCacheMissTip = () => {
+            const diag = buildCacheMissSummaryDiagnostic(effectiveCacheMissSummary, currencyOpts);
+            if (diag) showAnomalyTip(cacheMissBtn, diag);
+          };
+          cacheMissBtn.onmouseenter = showCacheMissTip;
+          cacheMissBtn.onfocus = showCacheMissTip;
+          cacheMissBtn.onmouseleave = hideAnomalyTip;
+          cacheMissBtn.onblur = hideAnomalyTip;
+          modelsAnomalyTagsEl.appendChild(cacheMissBtn);
         }
       }
     } else {
@@ -765,8 +824,10 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
       },
     });
 
-    modelsScroll.refresh();
-    onLayoutChange?.();
+    if (!findWidthMorphingPopover(modelsScroll.el)) {
+      modelsScroll.refresh();
+      onLayoutChange?.();
+    }
   }
   function syncConversation(cascadeId) {
     if (cascadeId === fitLockedCascadeId) return false;
@@ -808,5 +869,5 @@ export function createStepsSummaryPanel({ onChange, onFilterSteps, showAnomalyTi
     modelsScroll.destroy();
   }
 
-  return { render, syncConversation, refreshLocale, releasePin, suspendAutomaticPin, destroy, refs: { modelsScroll, modelsAnomalyStripEl, modelsListEl, sessionSumsCard, sessionAnomalyCard, lineModelSelect, lineMetricSwitch, fitModelSelect, fitMetricSwitch } };
+  return { render, syncConversation, refreshLocale, releasePin, suspendAutomaticPin, destroy, refs: { modelsScroll, modelsAnomalyStripEl, modelsAnomalyTagsEl, modelsListEl, sessionSumsCard, sessionAnomalyCard, lineModelSelect, lineMetricSwitch, fitModelSelect, fitMetricSwitch } };
 }

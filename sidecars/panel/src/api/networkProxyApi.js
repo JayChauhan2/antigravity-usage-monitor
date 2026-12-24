@@ -1,5 +1,5 @@
 /**
- * @fileoverview Application Network Proxy transport API (`networkProxyApi.js`).
+ * @fileoverview Plugin Network Proxy transport API (`networkProxyApi.js`).
  */
 
 import { callSidecarApiWithCompatibility } from '../core/httpClient.js';
@@ -25,18 +25,6 @@ export function postNetworkProxyTest(payload = {}, context) {
     method: 'POST',
     body,
     compatibilityBody: { __networkProxyAction: 'test', payload: body },
-    context,
-    businessResult: true,
-  });
-}
-
-export function postNetworkProxyRelaunch(payload = {}, context) {
-  const action = payload?.action === 'restore_direct' ? 'restore_direct' : 'relaunch';
-  const body = { ...(payload && typeof payload === 'object' ? payload : {}), action };
-  return callSidecarApiWithCompatibility('/api/network-proxy', {
-    method: 'POST',
-    body,
-    compatibilityBody: { __networkProxyAction: action, payload: body },
     context,
     businessResult: true,
   });

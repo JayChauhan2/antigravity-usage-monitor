@@ -13,19 +13,78 @@ const DEVTOOLS_PROBE_DEFAULT_TIMEOUT_MS = 1000;
 
 const DEVTOOLS_PROBE_TIMEOUT_NEG_TTL_MS = 15_000;
 
+const DEVTOOLS_PROCESS_SCAN_COOLDOWN_MS = 15_000;
+
+const DEVTOOLS_PROCESS_SCAN_MAX_PORTS = 24;
+
+const DEVTOOLS_PROBE_REFUSED_NEG_TTL_MS = 60_000;
+
 const DEVTOOLS_PROBE_MAX_NEGATIVE_CACHE = 64;
 
 const DEVTOOLS_PROBE_MAX_BODY_BYTES = 16 * 1024;
 
 const DEVTOOLS_PROBE_MAX_LIST_BODY_BYTES = 256 * 1024;
 
+const BROWSER_CDP_WS_URL_RE =
+  /^ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(\/devtools\/browser\/[^\s/?#]+)$/i;
+
+const WIN_PRODUCT_BY_IMAGE_NAME = Object.freeze({
+  'antigravity ide.exe': 'ide',
+  'antigravity.exe': 'desktop',
+  'code.exe': 'vscode',
+  'code - insiders.exe': 'vscode',
+});
+
+const PERMANENT_IDENTITY_MISMATCH_REASONS = new Set([
+  'browser_ws_path_mismatch',
+  'not_devtools_endpoint',
+  'missing_browser_ws_url',
+  'invalid_version_payload',
+]);
+
+const HARD_DEVTOOLS_PORT_FAILURE_REASONS = new Set([
+  'ECONNREFUSED',
+  ...PERMANENT_IDENTITY_MISMATCH_REASONS,
+]);
+
+/**
+ * 判断 `DevToolsActivePort` 探活失败原因是否属于明确的硬性拒绝或身份碰撞
+ * （而非系统休眠/待机、瞬时断连、超时或截断响应等可自愈瞬态错误）。
+ *
+ * @param {unknown} reason
+ * @returns {boolean}
+ */
+export function isHardDevToolsPortFailureReason(reason) {
+  return HARD_DEVTOOLS_PORT_FAILURE_REASONS.has(String(reason || ''));
+}
+
 let cachedDevToolsNodeHttpPromise = null;
+let cachedDevToolsNodeChildProcessPromise = null;
 
 async function getDevToolsProbeHttpModule() {
   if (!cachedDevToolsNodeHttpPromise) {
     cachedDevToolsNodeHttpPromise = import('node:http').then((mod) => mod.default || mod);
   }
   return cachedDevToolsNodeHttpPromise;
+}
+
+async function getDevToolsProbeChildProcessModule() {
+  if (!cachedDevToolsNodeChildProcessPromise) {
+    cachedDevToolsNodeChildProcessPromise = import('node:child_process').then(
+      (mod) => mod.default || mod
+    );
+  }
+  return cachedDevToolsNodeChildProcessPromise;
+}
+
+async function execDevToolsProbeCommand(command, args, opts) {
+  const cp = await getDevToolsProbeChildProcessModule();
+  return new Promise((resolve, reject) => {
+    cp.execFile(command, args, opts, (err, stdout) => {
+      if (err) reject(err);
+      else resolve(String(stdout || ''));
+    });
+  });
 }
 
 /**
@@ -145,9 +204,12 @@ async function defaultFetchLocalDevToolsJson(
         port,
         path: urlPath,
         timeout: timeoutMs,
+        agent: false,
+        headers: { Connection: 'close' },
       },
       (res) => {
         res.on('error', (err) => finish(err));
+        res.on('aborted', () => finish(new Error('RESPONSE_ABORTED')));
         if (res.statusCode !== 200) {
           res.resume();
           finish(new Error(`HTTP_${res.statusCode || 0}`));
@@ -165,10 +227,19 @@ async function defaultFetchLocalDevToolsJson(
           raw += chunk;
         });
         res.on('end', () => {
+          if (res.complete === false) {
+            finish(new Error('RESPONSE_INCOMPLETE'));
+            return;
+          }
           try {
             finish(null, JSON.parse(raw));
           } catch {
             finish(new Error('INVALID_JSON'));
+          }
+        });
+        res.on('close', () => {
+          if (!settled && res.complete === false) {
+            finish(new Error('RESPONSE_INCOMPLETE'));
           }
         });
       }
@@ -204,6 +275,104 @@ async function defaultFetchDevToolsList(port, timeoutMs = DEVTOOLS_PROBE_DEFAULT
 }
 
 /**
+ * 校验 `/json/version` 返回体是否为 Chromium/Electron 主浏览器的 CDP 端点（排除 Node utility inspector 等服务），
+ * 并提取 `/devtools/browser/<id>` 路径及可辨识的宿主产品类型。
+ *
+ * @param {unknown} versionPayload
+ * @returns {{ valid: boolean, browserWsPath: string, detectedProduct: ''|'ide'|'desktop' }}
+ */
+function inspectBrowserCdpVersionPayload(versionPayload) {
+  if (!verifyDevToolsBrowserIdentity(versionPayload, '').valid) {
+    return { valid: false, browserWsPath: '', detectedProduct: '' };
+  }
+  const wsUrl = String(versionPayload?.webSocketDebuggerUrl || '').trim();
+  const match = BROWSER_CDP_WS_URL_RE.exec(wsUrl);
+  if (!match || !match[1]) {
+    return { valid: false, browserWsPath: '', detectedProduct: '' };
+  }
+  const ua = String(versionPayload?.['User-Agent'] || '');
+  let detectedProduct = '';
+  if (/\bAntigravityIDE\//i.test(ua)) {
+    detectedProduct = 'ide';
+  } else if (/\bAntigravity\//i.test(ua)) {
+    detectedProduct = 'desktop';
+  }
+  return { valid: true, browserWsPath: match[1], detectedProduct };
+}
+
+export function parseWindowsNetstatListeningPorts(netstatOut, pidToProduct) {
+  if (typeof netstatOut !== 'string' || !(pidToProduct instanceof Map) || pidToProduct.size === 0) {
+    return [];
+  }
+  const found = [];
+  const seenPorts = new Set();
+  for (const rawLine of netstatOut.split(/\r?\n/)) {
+    const cols = rawLine.trim().split(/\s+/);
+    if (cols.length < 5 || !/^TCP$/i.test(cols[0])) continue;
+    const foreignAddr = cols[2] || '';
+    const isListening =
+      /\bLISTENING\b/i.test(rawLine) || foreignAddr === '0.0.0.0:0' || foreignAddr === '[::]:0';
+    if (!isListening) continue;
+    const pid = cols[cols.length - 1];
+    const product = pidToProduct.get(pid);
+    if (!product) continue;
+    const addrMatch = /^(?:127\.0\.0\.1|\[::1\]):(\d+)$/.exec(cols[1]);
+    if (!addrMatch) continue;
+    const port = Number(addrMatch[1]);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || seenPorts.has(port)) continue;
+    seenPorts.add(port);
+    found.push({ product, port });
+    if (found.length >= DEVTOOLS_PROCESS_SCAN_MAX_PORTS) break;
+  }
+  return found;
+}
+
+/**
+ * 在 Windows 下通过系统原生 `tasklist` + `netstat`（零 PowerShell、隐藏窗口）枚举仍存活的目标宿主进程
+ * 在本机回环地址监听的 TCP 端口，用于 `DevToolsActivePort` 被二次拉起瞬态覆盖后自动找回真实 CDP 端口。
+ *
+ * @param {Set<'ide'|'desktop'|'vscode'>} targetProducts
+ * @returns {Promise<Array<{ product: 'ide'|'desktop'|'vscode', port: number }>>}
+ */
+async function discoverWindowsProcessListeningPorts(targetProducts) {
+  if (!(targetProducts instanceof Set) || targetProducts.size === 0) {
+    return [];
+  }
+  const execOpts = {
+    encoding: 'utf8',
+    timeout: 2000,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+  };
+  let taskOut = '';
+  try {
+    taskOut = await execDevToolsProbeCommand('tasklist', ['/FO', 'CSV', '/NH'], execOpts);
+  } catch {
+    return [];
+  }
+  /** @type {Map<string, 'ide'|'desktop'|'vscode'>} */
+  const pidToProduct = new Map();
+  for (const rawLine of taskOut.split(/\r?\n/)) {
+    const match = rawLine.match(/^"([^"]+)","(\d+)"/);
+    if (!match) continue;
+    const product = WIN_PRODUCT_BY_IMAGE_NAME[match[1].trim().toLowerCase()];
+    if (product && targetProducts.has(product)) {
+      pidToProduct.set(match[2], product);
+    }
+  }
+  if (pidToProduct.size === 0) {
+    return [];
+  }
+  let netstatOut = '';
+  try {
+    netstatOut = await execDevToolsProbeCommand('netstat', ['-ano', '-p', 'tcp'], execOpts);
+  } catch {
+    return [];
+  }
+  return parseWindowsNetstatListeningPorts(netstatOut, pidToProduct);
+}
+
+/**
  * 创建带陈旧端口文件有界负缓存（默认 64 条）的 `DevToolsActivePort` 快速探活器。
  *
  * @param {{
@@ -220,6 +389,10 @@ export function createDevToolsPortProber(options = {}) {
     100,
     Number(options.timeoutNegativeTtlMs) || DEVTOOLS_PROBE_TIMEOUT_NEG_TTL_MS
   );
+  const refusedNegTtlMs = Math.max(
+    100,
+    Number(options.refusedNegativeTtlMs) || DEVTOOLS_PROBE_REFUSED_NEG_TTL_MS
+  );
   const nowFn = options.nowFn || Date.now;
   const maxCache = Math.max(8, Number(options.maxNegativeCacheEntries) || DEVTOOLS_PROBE_MAX_NEGATIVE_CACHE);
   const fetchVersion = options.fetchVersionFn || defaultFetchDevToolsVersion;
@@ -233,11 +406,33 @@ export function createDevToolsPortProber(options = {}) {
   const fsExists = options.fsOps?.existsSync || existsSync;
   const fsRead = options.fsOps?.readFileSync || readFileSync;
   const fsStat = options.fsOps?.statSync || statSync;
+  const platform = options.platform || process.platform;
+  const processFallbackEnabled = Boolean(options.enableProcessFallback) && platform === 'win32';
+  const discoverProcessPorts =
+    typeof options.discoverProcessPortsFn === 'function'
+      ? options.discoverProcessPortsFn
+      : processFallbackEnabled
+        ? discoverWindowsProcessListeningPorts
+        : null;
+  const processScanCooldownMs = Math.max(
+    1000,
+    Number(options.processScanCooldownMs) || DEVTOOLS_PROCESS_SCAN_COOLDOWN_MS
+  );
 
   /** @type {Map<string, { mtimeMs: number, size: number, port: number, browserWsPath: string, reason: string, cachedAtMs?: number }>} */
   const negativeCache = new Map();
   /** @type {Map<string, { mtimeMs: number, size: number, port: number, browserWsPath: string }>} */
   const verifiedLiveFiles = new Map();
+  /** @type {Map<'ide'|'desktop'|'vscode', Array<{ port: number, browserWsPath: string }>>} */
+  const recoveredLiveByProduct = new Map();
+  /** @type {Map<'ide'|'desktop'|'vscode', { lastScanAtMs: number, consecutiveMisses: number, staleSig: string }>} */
+  const processScanStateByProduct = new Map();
+
+  function computeProcessScanCooldownForMisses(consecutiveMisses) {
+    if (consecutiveMisses <= 1) return processScanCooldownMs;
+    if (consecutiveMisses === 2) return processScanCooldownMs * 4;
+    return processScanCooldownMs * 20;
+  }
 
   function rememberNegative(filePath, entry) {
     if (!filePath) return;
@@ -284,12 +479,16 @@ export function createDevToolsPortProber(options = {}) {
     const transientTimeoutFiles = [];
     const staleProductsSet = new Set();
     const liveProductsSet = new Set();
-    /** @type {Array<{ source: 'file'|'env', filePath: string, product: 'ide'|'desktop', port: number, browserWsPath: string, mtimeMs: number, size: number }>} */
+    const candidateProductsSet = new Set();
+    /** @type {Map<'ide'|'desktop'|'vscode', string[]>} */
+    const fileSigsByProduct = new Map();
+    /** @type {Array<{ source: 'file'|'env', filePath: string, product: 'ide'|'desktop'|'vscode', port: number, browserWsPath: string, mtimeMs: number, size: number }>} */
     const toProbe = [];
 
     for (const rawFile of Array.isArray(candidateFiles) ? candidateFiles : []) {
       const filePath = String(rawFile || '').trim();
       if (!filePath) continue;
+      candidateProductsSet.add(classifyDevToolsPortProduct(filePath));
       let rawText = '';
       let mtimeMs = 0;
       let size = 0;
@@ -315,13 +514,24 @@ export function createDevToolsPortProber(options = {}) {
       }
 
       const product = classifyDevToolsPortProduct(filePath);
+      const sigList = fileSigsByProduct.get(product) || [];
+      sigList.push(`${filePath}:${mtimeMs}:${size}:${desc.port}:${desc.browserWsPath}`);
+      fileSigsByProduct.set(product, sigList);
       const cachedNeg = negativeCache.get(filePath);
-      const isTimeoutNegExpired =
-        cachedNeg?.reason === 'PROBE_TIMEOUT' &&
-        nowFn() - Number(cachedNeg.cachedAtMs || 0) >= timeoutNegTtlMs;
+      const isCachedNegExpired = (() => {
+        if (!cachedNeg) return false;
+        if (PERMANENT_IDENTITY_MISMATCH_REASONS.has(cachedNeg.reason)) {
+          return false;
+        }
+        const ageMs = nowFn() - Number(cachedNeg.cachedAtMs || 0);
+        if (cachedNeg.reason === 'ECONNREFUSED') {
+          return ageMs >= refusedNegTtlMs;
+        }
+        return ageMs >= timeoutNegTtlMs;
+      })();
       if (
         cachedNeg &&
-        !isTimeoutNegExpired &&
+        !isCachedNegExpired &&
         cachedNeg.mtimeMs === mtimeMs &&
         cachedNeg.size === size &&
         cachedNeg.port === desc.port &&
@@ -333,7 +543,7 @@ export function createDevToolsPortProber(options = {}) {
         staleProductsSet.add(product);
         continue;
       }
-      if (isTimeoutNegExpired) {
+      if (isCachedNegExpired) {
         negativeCache.delete(filePath);
       }
 
@@ -462,9 +672,9 @@ export function createDevToolsPortProber(options = {}) {
       const failReason = probeRes?.errorReason || 'unreachable';
       if (item.source === 'file') {
         const isTransientBusyLivePort =
-          failReason === 'PROBE_TIMEOUT' && matchesVerifiedLive(item.filePath, item);
+          !isHardDevToolsPortFailureReason(failReason) && matchesVerifiedLive(item.filePath, item);
         if (isTransientBusyLivePort) {
-          // 已经成功连通的活端口在高负载下单次超时绝不封禁 15 秒，下一轮立即复测
+          // 已经成功连通的活端口在高负载或系统待机瞬断（超时、ECONNRESET 等）时不封禁，下一轮立即复测
           transientTimeoutFiles.push({
             filePath: item.filePath,
             port: item.port,
@@ -494,24 +704,196 @@ export function createDevToolsPortProber(options = {}) {
       }
     }
 
+    for (const prod of liveProductsSet) {
+      recoveredLiveByProduct.delete(prod);
+      processScanStateByProduct.delete(prod);
+    }
+
+    const missingProducts = new Set();
+    for (const prod of candidateProductsSet) {
+      if (liveProductsSet.has(prod)) continue;
+      if (staleProductsSet.has(prod) || recoveredLiveByProduct.has(prod)) {
+        missingProducts.add(prod);
+      } else {
+        processScanStateByProduct.delete(prod);
+      }
+    }
+
+    const recoveryTimeoutMs = Math.min(timeoutMs, 650);
+    const registerRecoveredPort = (product, port, browserWsPath) => {
+      if (!candidateProductsSet.has(product)) return;
+      liveProductsSet.add(product);
+      if (product === 'vscode') {
+        vsCodeLivePortsSet.add(port);
+      }
+      if (!seenLivePorts.has(port)) {
+        seenLivePorts.add(port);
+        livePorts.push(port);
+      }
+      const existingList = recoveredLiveByProduct.get(product) || [];
+      if (!existingList.some((entry) => entry.port === port && entry.browserWsPath === browserWsPath)) {
+        const nextList = existingList.filter((entry) => entry.port !== port);
+        nextList.push({ port, browserWsPath });
+        recoveredLiveByProduct.set(product, nextList);
+      }
+      missingProducts.delete(product);
+    };
+
+    if (missingProducts.size > 0 && recoveredLiveByProduct.size > 0) {
+      const cachedChecks = [];
+      for (const prod of Array.from(missingProducts)) {
+        const entries = recoveredLiveByProduct.get(prod);
+        if (!Array.isArray(entries) || entries.length === 0) continue;
+        for (const entry of entries) {
+          if (seenLivePorts.has(entry.port)) {
+            registerRecoveredPort(prod, entry.port, entry.browserWsPath);
+            continue;
+          }
+          cachedChecks.push({ prod, entry });
+        }
+      }
+      if (cachedChecks.length > 0) {
+        const settled = await Promise.allSettled(
+          cachedChecks.map(async ({ prod, entry }) => {
+            const payload = await fetchVersion(entry.port, recoveryTimeoutMs);
+            const inspected = inspectBrowserCdpVersionPayload(payload);
+            const pathMatches =
+              inspected.valid &&
+              (!entry.browserWsPath || inspected.browserWsPath === entry.browserWsPath);
+            return { prod, entry, ok: pathMatches, inspected };
+          })
+        );
+        const stillLiveByProd = new Map();
+        for (const item of settled) {
+          if (item.status !== 'fulfilled' || !item.value?.ok) continue;
+          const { prod, entry, inspected } = item.value;
+          if (!stillLiveByProd.has(prod)) stillLiveByProd.set(prod, []);
+          stillLiveByProd.get(prod).push({
+            port: entry.port,
+            browserWsPath: inspected.browserWsPath,
+          });
+          registerRecoveredPort(prod, entry.port, inspected.browserWsPath);
+        }
+        for (const { prod } of cachedChecks) {
+          if (!stillLiveByProd.has(prod)) {
+            recoveredLiveByProduct.delete(prod);
+          } else {
+            recoveredLiveByProduct.set(prod, stillLiveByProd.get(prod));
+          }
+        }
+      }
+    }
+
+    if (missingProducts.size > 0 && typeof discoverProcessPorts === 'function') {
+      const scanNowMs = nowFn();
+      const staleSigByProduct = new Map();
+      const eligibleProducts = new Set();
+      for (const prod of missingProducts) {
+        const staleSig = (fileSigsByProduct.get(prod) || []).slice().sort().join('|');
+        staleSigByProduct.set(prod, staleSig);
+        const prevState = processScanStateByProduct.get(prod);
+        const sigChanged = Boolean(prevState && prevState.staleSig !== staleSig);
+        if (!prevState || sigChanged) {
+          eligibleProducts.add(prod);
+          continue;
+        }
+        const cooldownMs = computeProcessScanCooldownForMisses(prevState.consecutiveMisses);
+        if (scanNowMs - prevState.lastScanAtMs >= cooldownMs) {
+          eligibleProducts.add(prod);
+        }
+      }
+
+      if (eligibleProducts.size > 0) {
+        const procCandidates = await Promise.resolve(discoverProcessPorts(eligibleProducts)).catch(
+          () => []
+        );
+        const filteredCandidates = (Array.isArray(procCandidates) ? procCandidates : [])
+          .filter(
+            (cand) =>
+              cand &&
+              Number.isInteger(cand.port) &&
+              cand.port >= 1024 &&
+              cand.port <= 65535 &&
+              !seenLivePorts.has(cand.port)
+          )
+          .slice(0, DEVTOOLS_PROCESS_SCAN_MAX_PORTS);
+        const recoveredThisScan = new Set();
+        if (filteredCandidates.length > 0) {
+          const settled = await Promise.allSettled(
+            filteredCandidates.map(async (cand) => {
+              const payload = await fetchVersion(cand.port, recoveryTimeoutMs);
+              const inspected = inspectBrowserCdpVersionPayload(payload);
+              return { cand, inspected };
+            })
+          );
+          for (const item of settled) {
+            if (item.status !== 'fulfilled' || !item.value?.inspected?.valid) continue;
+            const { cand, inspected } = item.value;
+            const resolvedProd =
+              cand.product && candidateProductsSet.has(cand.product)
+                ? cand.product
+                : inspected.detectedProduct && candidateProductsSet.has(inspected.detectedProduct)
+                  ? inspected.detectedProduct
+                  : '';
+            if (resolvedProd && candidateProductsSet.has(resolvedProd)) {
+              registerRecoveredPort(resolvedProd, cand.port, inspected.browserWsPath);
+              recoveredThisScan.add(resolvedProd);
+            }
+          }
+        }
+        for (const prod of eligibleProducts) {
+          const staleSig = staleSigByProduct.get(prod) || '';
+          const prev = processScanStateByProduct.get(prod);
+          const sigChanged = Boolean(prev && prev.staleSig !== staleSig);
+          const prevMisses = prev && !sigChanged ? prev.consecutiveMisses : 0;
+          processScanStateByProduct.set(prod, {
+            lastScanAtMs: scanNowMs,
+            consecutiveMisses: recoveredThisScan.has(prod) ? 0 : Math.min(4, prevMisses + 1),
+            staleSig,
+          });
+        }
+      }
+    }
+
+    for (const prod of liveProductsSet) {
+      staleProductsSet.delete(prod);
+    }
+    const effectiveStaleFiles = staleFiles.filter((item) => !liveProductsSet.has(item.product));
+
     return {
       livePorts,
       vsCodeLivePorts: Array.from(vsCodeLivePortsSet),
       liveProducts: Array.from(liveProductsSet),
-      staleFiles,
+      staleFiles: effectiveStaleFiles,
       transientTimeoutFiles,
       hasTransientTimeout: transientTimeoutFiles.length > 0,
       staleProducts: Array.from(staleProductsSet),
-      stalePortDetected: staleFiles.length > 0,
+      stalePortDetected: effectiveStaleFiles.length > 0,
       explicitPortUnreachable,
     };
   }
 
   return {
     probeActiveDevToolsPorts,
+    getRecoveredLivePorts: ({ includeVsCode = true } = {}) => {
+      const out = [];
+      const seen = new Set();
+      for (const [prod, entries] of recoveredLiveByProduct.entries()) {
+        if (!includeVsCode && prod === 'vscode') continue;
+        for (const entry of entries || []) {
+          if (entry?.port && !seen.has(entry.port)) {
+            seen.add(entry.port);
+            out.push(entry.port);
+          }
+        }
+      }
+      return out;
+    },
     clearCache: () => {
       negativeCache.clear();
       verifiedLiveFiles.clear();
+      recoveredLiveByProduct.clear();
+      processScanStateByProduct.clear();
     },
     getNegativeCacheSize: () => negativeCache.size,
   };
@@ -577,7 +959,7 @@ export function resolveCurrentHostProbeState({
       staleDetected: nonVsStaleFiles.length > 0,
       hasTransientTimeout:
         nonVsTransientFiles.length > 0 ||
-        nonVsStaleFiles.some((f) => f?.reason === 'PROBE_TIMEOUT'),
+        nonVsStaleFiles.some((f) => !isHardDevToolsPortFailureReason(f?.reason)),
       liveProducts: effectiveLiveProducts,
       staleProducts: nonVsStaleProducts,
     };
@@ -595,7 +977,7 @@ export function resolveCurrentHostProbeState({
     staleDetected: ownStaleFiles.length > 0,
     hasTransientTimeout:
       ownTransientFiles.length > 0 ||
-      ownStaleFiles.some((f) => f?.reason === 'PROBE_TIMEOUT'),
+      ownStaleFiles.some((f) => !isHardDevToolsPortFailureReason(f?.reason)),
     liveProducts: effectiveLiveProducts,
     staleProducts: nonVsStaleProducts,
   };

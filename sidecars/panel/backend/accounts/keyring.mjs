@@ -13,6 +13,8 @@ export { isWslEnvironment };
 export const HOST_CREDENTIAL_SERVICE = 'gemini';
 export const HOST_CREDENTIAL_ACCOUNT = 'antigravity';
 export const HOST_CREDENTIAL_TARGET = 'gemini:antigravity';
+export const HOST_UNIFIED_CREDENTIAL_ACCOUNT = 'antigravity-unified';
+export const HOST_UNIFIED_CREDENTIAL_TARGET = 'gemini:antigravity-unified';
 export const MONITOR_VAULT_SERVICE = 'antigravity-usage-monitor';
 export const MONITOR_MASTER_KEY_ACCOUNT = 'vault-master-key';
 const UNSUPPORTED_PROBE_TTL_MS = 15_000;
@@ -247,6 +249,12 @@ export function resolveWslWindowsAppDataPosix(runSpawn, env = process.env) {
   }
 }
 
+export function deriveWslWindowsHomeFromAppDataPosix(appDataPosix) {
+  const clean = String(appDataPosix || '').replace(/[\\/]+$/, '');
+  const m = clean.match(/^(.*)[\\/]AppData[\\/]Roaming$/i);
+  return m && m[1] ? m[1] : '';
+}
+
 export function createPosixKeyringAdapter({
   platform = process.platform,
   env = process.env,
@@ -258,6 +266,15 @@ export function createPosixKeyringAdapter({
 } = {}) {
   const wslDistro = wslMode ? sanitizeWslDistroSlug(env) : '';
   const wslMasterKeyTarget = `AntigravityUsageMonitor:wsl:${wslDistro}:master-key`;
+  const resolveWslCredTarget = (service, account) => {
+    if (service === HOST_CREDENTIAL_SERVICE && account === HOST_CREDENTIAL_ACCOUNT) {
+      return HOST_CREDENTIAL_TARGET;
+    }
+    if (service === HOST_CREDENTIAL_SERVICE && account === HOST_UNIFIED_CREDENTIAL_ACCOUNT) {
+      return HOST_UNIFIED_CREDENTIAL_TARGET;
+    }
+    return wslMasterKeyTarget;
+  };
   const cacheKey = `${platform}|${wslMode ? `wsl:${wslDistro}` : 'native'}`;
   let instanceProbe = forcePassphraseOnly
     ? {
@@ -378,10 +395,7 @@ export function createPosixKeyringAdapter({
       return { ok: true, exists: Boolean(value), value };
     }
     if (cap.backend === 'wsl-wincred') {
-      const target =
-        service === HOST_CREDENTIAL_SERVICE && account === HOST_CREDENTIAL_ACCOUNT
-          ? HOST_CREDENTIAL_TARGET
-          : wslMasterKeyTarget;
+      const target = resolveWslCredTarget(service, account);
       const res = runWslWinCredOp(runSpawn, env, 'read', target);
       if (!res?.ok) return { ok: false, exists: false, error: 'credentialAccessDenied' };
       if (!res.exists || !res.data) return { ok: true, exists: false, value: '' };
@@ -444,10 +458,7 @@ export function createPosixKeyringAdapter({
         return { ok: true };
       }
       if (cap.backend === 'wsl-wincred') {
-        const target =
-          service === HOST_CREDENTIAL_SERVICE && account === HOST_CREDENTIAL_ACCOUNT
-            ? HOST_CREDENTIAL_TARGET
-            : wslMasterKeyTarget;
+        const target = resolveWslCredTarget(service, account);
         const res = runWslWinCredOp(runSpawn, env, 'write', target, {
           user: account,
           inputB64: rawBuf.toString('base64'),
@@ -493,10 +504,7 @@ export function createPosixKeyringAdapter({
       return { ok: res?.status === 0 || res?.status === 44 };
     }
     if (cap.backend === 'wsl-wincred') {
-      const target =
-        service === HOST_CREDENTIAL_SERVICE && account === HOST_CREDENTIAL_ACCOUNT
-          ? HOST_CREDENTIAL_TARGET
-          : wslMasterKeyTarget;
+      const target = resolveWslCredTarget(service, account);
       return runWslWinCredOp(runSpawn, env, 'delete', target);
     }
     if (cap.backend === 'linux-secret-service') {

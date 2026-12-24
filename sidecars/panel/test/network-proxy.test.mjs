@@ -20,7 +20,6 @@ import {
   isNetworkProxyGateOpen,
   isValidNetworkProxyBypass,
   maskNetworkProxyUrl,
-  normalizeNetworkProxyAutoRelaunch,
   normalizeNetworkProxyBypass,
   normalizeNetworkProxyMode,
   normalizeNetworkProxyUrl,
@@ -29,11 +28,11 @@ import {
 import { normalizeFullSettings } from '../backend/settings/schema.mjs';
 
 import {
-  NETWORK_PROXY_MANAGED_ENV_KEY,
   clearOsSystemProxyCache,
   detectOsSystemProxySnapshot,
   detectSystemHttpsProxy,
   getCachedOsSystemProxyUrl,
+  inspectNetworkProxyRuntime,
   normalizeSystemProxyCandidateUrl,
   parseDarwinScutilProxyOutput,
   parseLinuxGsettingsProxyOutput,
@@ -48,18 +47,8 @@ import {
   probeNetworkProxyDiagnostics,
 } from '../backend/proxy/tunnel.mjs';
 
-import {
-  applyOrClearManagedProxyEnv,
-  buildChromiumProxyArgs,
-  buildCliProxyEnvSnippets,
-  buildHostLaunchProxyProfile,
-  inspectNetworkProxyRuntime,
-  mergeGodebugForceHttp1,
-} from '../backend/proxy/host-profile.mjs';
-
 import { buildWindowsRelaunchInnerScript } from '../backend/launcher/windows.mjs';
 import { triggerDesktopHostRelaunch } from '../backend/launcher/configure.mjs';
-import { maybeAutoRelaunchNetworkProxy } from '../backend/api/network-proxy.mjs';
 import { runPosixCredentialStore } from '../backend/accounts/vault-store.mjs';
 import { createStandaloneWebServer } from '../backend/runtime/standalone-server.mjs';
 
@@ -89,20 +78,18 @@ function closeServer(server) {
   });
 }
 
-test('network proxy normalization, password-only auth, CIDR bypass, GODEBUG merge, and settings backup exclusion', () => {
+test('plugin proxy normalization, password-only auth, CIDR bypass, and settings backup exclusion', () => {
   assert.equal(DEFAULT_NETWORK_PROXY_MODE, 'system');
   assert.equal(normalizeNetworkProxyMode('system'), 'system');
   assert.equal(normalizeNetworkProxyMode('MANUAL'), 'manual');
   assert.equal(normalizeNetworkProxyMode('off'), 'off');
   assert.equal(normalizeNetworkProxyMode(undefined), 'system');
   assert.equal(normalizeNetworkProxyMode('invalid'), 'system');
-  assert.equal(normalizeNetworkProxyAutoRelaunch(undefined), false);
-  assert.equal(normalizeNetworkProxyAutoRelaunch(true), true);
-  assert.equal(normalizeNetworkProxyAutoRelaunch('true'), false);
 
   const defaults = normalizeFullSettings({});
   assert.equal(defaults.networkProxyMode, 'system');
-  assert.equal(defaults.networkProxyAutoRelaunch, false);
+  assert.equal(Object.hasOwn(defaults, 'networkProxyAutoRelaunch'), false);
+  assert.equal(Object.hasOwn(defaults, 'networkProxyForceHttp1'), false);
 
   assert.equal(formatNetworkProxyHost('::1'), '[::1]');
   assert.equal(formatNetworkProxyHost('[::1]'), '[::1]');
@@ -147,25 +134,17 @@ test('network proxy normalization, password-only auth, CIDR bypass, GODEBUG merg
   assert.equal(shouldNetworkProxyBypassHost('api.corp.local', 'localhost,.corp.local'), true);
   assert.equal(shouldNetworkProxyBypassHost('daily-cloudcode-pa.googleapis.com', 'localhost,.corp.local'), false);
 
-  // Token-safe GODEBUG merging preserves pre-existing flags
-  assert.equal(mergeGodebugForceHttp1('netdns=go', true), 'netdns=go,http2client=0');
-  assert.equal(mergeGodebugForceHttp1('netdns=go,http2client=0', true), 'netdns=go,http2client=0');
-  assert.equal(mergeGodebugForceHttp1('netdns=go,http2client=0', false), 'netdns=go');
-  assert.equal(mergeGodebugForceHttp1('http2client=0', false), '');
-
-  // Application Proxy is a regular setting (works regardless of developerModeEnabled)
+  // Plugin Proxy is a regular setting (works regardless of developerModeEnabled)
   const regularEnabled = normalizeFullSettings({
     developerModeEnabled: false,
     networkProxyMode: 'manual',
     networkProxyUrl: 'http://127.0.0.1:7890',
     networkProxyBypass: 'localhost,*.internal',
-    networkProxyForceHttp1: true,
   });
   assert.equal(isNetworkProxyGateOpen(regularEnabled), true);
   assert.equal(isNetworkProxyFeatureActive(regularEnabled), true);
   assert.equal(regularEnabled.networkProxyMode, 'manual');
   assert.equal(regularEnabled.networkProxyUrl, 'http://127.0.0.1:7890');
-  assert.equal(regularEnabled.networkProxyForceHttp1, true);
 
   const unlocked = normalizeFullSettings({
     developerModeEnabled: true,
@@ -177,10 +156,9 @@ test('network proxy normalization, password-only auth, CIDR bypass, GODEBUG merg
   assert.equal(unlocked.networkProxyMode, 'manual');
 
   // Portable settings backup intentionally excludes machine-local proxy fields
-  const exportedJson = buildExportableSettingsJson({ ...unlocked, networkProxyAutoRelaunch: true });
+  const exportedJson = buildExportableSettingsJson(unlocked);
   assert.equal(exportedJson.includes('networkProxyMode'), false);
   assert.equal(exportedJson.includes('networkProxyUrl'), false);
-  assert.equal(exportedJson.includes('networkProxyAutoRelaunch'), false);
   const imported = parseImportedSettingsJson(
     JSON.stringify({
       version: 1,
@@ -188,17 +166,15 @@ test('network proxy normalization, password-only auth, CIDR bypass, GODEBUG merg
         language: 'zh-CN',
         networkProxyMode: 'manual',
         networkProxyUrl: 'http://127.0.0.1:7890',
-        networkProxyAutoRelaunch: true,
       },
     })
   );
   assert.equal(imported.ok, true);
   assert.equal('networkProxyMode' in imported.patch, false);
   assert.equal('networkProxyUrl' in imported.patch, false);
-  assert.equal('networkProxyAutoRelaunch' in imported.patch, false);
 });
 
-test('OS system proxy parsers (Win/macOS/Linux @as []), hashed specKey, managed env anti-pollution, and runtime state machine', async () => {
+test('OS system proxy parsers (Win/macOS/Linux @as []), plugin runtime state machine, and off=direct precedence', async () => {
   // Windows ProxyServer registry parser
   assert.equal(parseWindowsProxyServerValue('127.0.0.1:7890'), 'http://127.0.0.1:7890');
   assert.equal(
@@ -242,29 +218,9 @@ test('OS system proxy parsers (Win/macOS/Linux @as []), hashed specKey, managed 
     bypass: '',
   });
 
-  // detectOsSystemProxySnapshot AND detectSystemHttpsProxy both ignore our own managed env vars
+  // External env proxy fallback when OS query fails
   clearOsSystemProxyCache();
   const failExecFile = (_cmd, _args, _opts, cb) => cb(new Error('no gsettings'));
-  const managedEnv = {
-    HTTPS_PROXY: 'http://127.0.0.1:7890',
-    [NETWORK_PROXY_MANAGED_ENV_KEY]: 'manual|0123456789abcdef|localhost,127.0.0.1,::1|auto',
-  };
-  const snapManaged = await detectOsSystemProxySnapshot({
-    forceRefresh: true,
-    platform: 'linux',
-    execFileFn: failExecFile,
-    env: managedEnv,
-  });
-  assert.equal(snapManaged.url, '');
-  assert.equal(snapManaged.source, 'none');
-
-  const sysHttpsManaged = await detectSystemHttpsProxy('daily-cloudcode-pa.googleapis.com', {
-    platform: 'linux',
-    execFileFn: failExecFile,
-    env: managedEnv,
-  });
-  assert.equal(sysHttpsManaged, '');
-
   const snapExternalEnv = await detectOsSystemProxySnapshot({
     forceRefresh: true,
     platform: 'linux',
@@ -276,108 +232,55 @@ test('OS system proxy parsers (Win/macOS/Linux @as []), hashed specKey, managed 
   assert.equal(snapExternalEnv.url, 'http://127.0.0.1:9090');
   assert.equal(snapExternalEnv.source, 'env');
 
-  // Chromium flags strip credentials, map socks5h -> socks5, and bracket IPv6
-  const chromium = buildChromiumProxyArgs('socks5h://alice:pw@[::1]:7891', 'localhost,*.local');
-  assert.equal(chromium.server, 'socks5://[::1]:7891');
-  assert.deepEqual(chromium.args, [
-    '--proxy-server=socks5://[::1]:7891',
-    '--proxy-bypass-list=localhost;127.0.0.1;[::1];*.local',
-  ]);
+  const sysHttpsEnv = await detectSystemHttpsProxy('daily-cloudcode-pa.googleapis.com', {
+    platform: 'linux',
+    execFileFn: failExecFile,
+    env: { HTTPS_PROXY: 'http://127.0.0.1:9090' },
+  });
+  assert.equal(sysHttpsEnv, 'http://127.0.0.1:9090');
 
-  // Host launch profile hashes URL in specKey (zero plaintext credentials) & masks CLI snippets
+  // Plugin-only runtime state transitions (no Antigravity host fields)
   const settingsManual = {
-    developerModeEnabled: true,
     networkProxyMode: 'manual',
     networkProxyUrl: 'http://alice:supersecret@127.0.0.1:7890',
     networkProxyBypass: 'localhost,*.corp',
-    networkProxyForceHttp1: true,
   };
-  const profile = buildHostLaunchProxyProfile(settingsManual);
-  assert.equal(profile.active, true);
-  assert.equal(profile.displayUrl, 'http://***@127.0.0.1:7890');
-  assert.equal(profile.specKey.includes('supersecret'), false, 'specKey hashes URL without plaintext secrets');
-  assert.equal(profile.envSet.HTTPS_PROXY, 'http://alice:supersecret@127.0.0.1:7890');
-  assert.equal(profile.envSet.GODEBUG, 'http2client=0');
-  assert.ok(profile.chromiumArgs.includes('--proxy-server=http://127.0.0.1:7890'));
-  const snippets = buildCliProxyEnvSnippets(profile);
-  assert.equal(snippets.bash.includes('supersecret'), false);
-  assert.equal(snippets.powershell.includes('supersecret'), false);
-  assert.equal(snippets.bash.includes('http://***@127.0.0.1:7890'), true);
-  assert.equal(snippets.powershell.includes('GODEBUG'), true);
+  const stManual = inspectNetworkProxyRuntime(settingsManual, { systemProxyUrl: '' });
+  assert.equal(stManual.state, 'active');
+  assert.equal(stManual.pluginActive, true);
+  assert.equal(stManual.pluginUrl, 'http://***@127.0.0.1:7890');
+  assert.equal(stManual.pluginSource, 'manual');
+  assert.equal(Object.hasOwn(stManual, 'hostState'), false);
+  assert.equal(Object.hasOwn(stManual, 'hostActive'), false);
+  assert.equal(Object.hasOwn(stManual, 'canRelaunch'), false);
 
-  // applyOrClearManagedProxyEnv merges and restores GODEBUG tokens cleanly
-  const envTarget = { GODEBUG: 'netdns=go' };
-  applyOrClearManagedProxyEnv(envTarget, profile);
-  assert.equal(envTarget.GODEBUG, 'netdns=go,http2client=0');
-  applyOrClearManagedProxyEnv(
-    envTarget,
-    { active: false, clearManaged: true },
-    { hadManagedInEnv: true }
+  const stSystemOk = inspectNetworkProxyRuntime(
+    { networkProxyMode: 'system' },
+    { systemProxyUrl: 'http://127.0.0.1:10808' }
   );
-  assert.equal(envTarget.HTTPS_PROXY, undefined);
-  assert.equal(envTarget[NETWORK_PROXY_MANAGED_ENV_KEY], undefined);
-  assert.equal(envTarget.GODEBUG, 'netdns=go');
+  assert.equal(stSystemOk.state, 'active');
+  assert.equal(stSystemOk.pluginActive, true);
+  assert.equal(stSystemOk.pluginUrl, 'http://127.0.0.1:10808');
+  assert.equal(stSystemOk.pluginSource, 'system');
 
-  // Runtime state transitions (including dual plugin & Antigravity host status fields)
-  const stNotApplied = inspectNetworkProxyRuntime(settingsManual, { env: {} });
-  assert.equal(stNotApplied.state, 'not_applied');
-  assert.equal(stNotApplied.mismatch, true);
-  assert.equal(stNotApplied.pluginActive, true);
-  assert.equal(stNotApplied.pluginUrl, 'http://***@127.0.0.1:7890');
-  assert.equal(stNotApplied.pluginSource, 'manual');
-  assert.equal(stNotApplied.hostActive, false);
-  assert.equal(stNotApplied.hostState, 'pending_relaunch');
-
-  const stActive = inspectNetworkProxyRuntime(settingsManual, {
-    env: {
-      [NETWORK_PROXY_MANAGED_ENV_KEY]: profile.specKey,
-      HTTPS_PROXY: profile.url,
-    },
-  });
-  assert.equal(stActive.state, 'active');
-  assert.equal(stActive.mismatch, false);
-  assert.equal(stActive.pluginActive, true);
-  assert.equal(stActive.hostActive, true);
-  assert.equal(stActive.hostUrl, 'http://***@127.0.0.1:7890');
-  assert.equal(stActive.hostState, 'active');
-
-  const stChanged = inspectNetworkProxyRuntime(
-    { ...settingsManual, networkProxyUrl: 'http://127.0.0.1:7899' },
-    {
-      env: {
-        [NETWORK_PROXY_MANAGED_ENV_KEY]: profile.specKey,
-        HTTPS_PROXY: profile.url,
-      },
-    }
+  const stSystemMissing = inspectNetworkProxyRuntime(
+    { networkProxyMode: 'system' },
+    { systemProxyUrl: '' }
   );
-  assert.equal(stChanged.state, 'config_changed');
-  assert.equal(stChanged.mismatch, true);
-  assert.equal(stChanged.pluginActive, true);
-  assert.equal(stChanged.pluginUrl, 'http://127.0.0.1:7899');
-  assert.equal(stChanged.hostActive, true);
-  assert.equal(stChanged.hostState, 'config_changed');
+  assert.equal(stSystemMissing.state, 'system_unavailable');
+  assert.equal(stSystemMissing.pluginActive, false);
+  assert.equal(stSystemMissing.pluginSource, 'direct');
 
-  const stNeedsRestore = inspectNetworkProxyRuntime(
+  const stOff = inspectNetworkProxyRuntime(
     { networkProxyMode: 'off' },
-    {
-      env: {
-        [NETWORK_PROXY_MANAGED_ENV_KEY]: profile.specKey,
-        HTTPS_PROXY: profile.url,
-      },
-    }
+    { systemProxyUrl: 'http://127.0.0.1:10808' }
   );
-  assert.equal(stNeedsRestore.state, 'needs_restore');
-  assert.equal(stNeedsRestore.mismatch, true);
-  assert.equal(stNeedsRestore.pluginActive, false);
-  assert.equal(stNeedsRestore.hostActive, true);
-  assert.equal(stNeedsRestore.hostState, 'needs_restore');
+  assert.equal(stOff.state, 'direct');
+  assert.equal(stOff.pluginActive, false);
+  assert.equal(stOff.pluginUrl, '');
+  assert.equal(stOff.pluginSource, 'direct');
 
-  const stRemote = inspectNetworkProxyRuntime(settingsManual, { isRemote: true, env: {} });
-  assert.equal(stRemote.state, 'unsupported_remote');
-  assert.equal(stRemote.hostState, 'unsupported_remote');
-  assert.equal(stRemote.supported, false);
-
-  // Plugin effective proxy precedence: manual overrides OS; loopback bypassed; off ignores our stale managed env
+  // Plugin effective proxy precedence: manual overrides OS; loopback bypassed; off forces direct even if env has proxy
   assert.equal(
     await resolveEffectivePluginProxyUrl('daily-cloudcode-pa.googleapis.com', {
       settings: settingsManual,
@@ -398,10 +301,19 @@ test('OS system proxy parsers (Win/macOS/Linux @as []), hashed specKey, managed 
   );
   assert.equal(
     await resolveEffectivePluginProxyUrl('daily-cloudcode-pa.googleapis.com', {
-      settings: { developerModeEnabled: false, networkProxyMode: 'off' },
+      settings: { networkProxyMode: 'system' },
       platform: 'linux',
       execFileFn: failExecFile,
-      env: managedEnv,
+      env: { HTTPS_PROXY: 'http://127.0.0.1:1080' },
+    }),
+    'http://127.0.0.1:1080'
+  );
+  assert.equal(
+    await resolveEffectivePluginProxyUrl('daily-cloudcode-pa.googleapis.com', {
+      settings: { networkProxyMode: 'off' },
+      platform: 'linux',
+      execFileFn: failExecFile,
+      env: { HTTPS_PROXY: 'http://127.0.0.1:1080' },
     }),
     ''
   );
@@ -481,17 +393,15 @@ test('getCachedOsSystemProxyUrl preserves last-known OS proxy across 15s TTL via
     assert.equal(queryCount, 4);
     assert.equal(getCachedOsSystemProxyUrl('win32', { env: {} }), '');
 
-    // 5. External env fallback works while plugin-managed env stays ignored
+    // 5. External env fallback works when OS system proxy is disabled
     assert.equal(
       getCachedOsSystemProxyUrl('win32', { env: { HTTPS_PROXY: 'http://127.0.0.1:9090' } }),
       'http://127.0.0.1:9090'
     );
     assert.equal(
       getCachedOsSystemProxyUrl('win32', {
-        env: {
-          HTTPS_PROXY: 'http://127.0.0.1:9090',
-          [NETWORK_PROXY_MANAGED_ENV_KEY]: 'manual|abc|localhost,127.0.0.1,::1|auto',
-        },
+        env: { HTTPS_PROXY: 'http://127.0.0.1:9090' },
+        fallbackExternalEnv: false,
       }),
       ''
     );
@@ -744,16 +654,8 @@ test('live loopback TCP, HTTP CONNECT (200 & 407), SOCKS5 auth, and clean SOCKS5
   }
 });
 
-test('desktop relaunch & POSIX account switch forward/inject/clear proxy profile safely across platforms', async () => {
-  const activeProfile = buildHostLaunchProxyProfile({
-    developerModeEnabled: true,
-    networkProxyMode: 'manual',
-    networkProxyUrl: 'http://127.0.0.1:7890',
-    networkProxyBypass: 'localhost,*.corp',
-    networkProxyForceHttp1: true,
-  });
-
-  // 0. POSIX credential store forwards proxyProfile into background switch workerJob (P0 regression)
+test('desktop relaunch & POSIX account switch never inject Antigravity host proxy flags or env vars', async () => {
+  // 0. POSIX credential store does not forward host proxyProfile into workerJob
   let capturedWorkerJob = null;
   const tempPosixHome = fs.mkdtempSync(join(tmpdir(), 'ag-proxy-posix-'));
   try {
@@ -805,7 +707,6 @@ test('desktop relaunch & POSIX account switch forward/inject/clear proxy profile
         credential: '{"access_token":"tok"}',
         vaultCredential: '{"access_token":"tok"}',
         expectedCredential: '{"access_token":"tok"}',
-        proxyProfile: activeProfile,
         vault: posixVault,
         statusFile: posixStatus,
         fallbacks: [],
@@ -813,41 +714,25 @@ test('desktop relaunch & POSIX account switch forward/inject/clear proxy profile
       posixOpts
     );
     assert.equal(switchRes.scheduled, true);
-    assert.deepEqual(capturedWorkerJob?.proxyProfile, activeProfile);
+    assert.equal(Object.hasOwn(capturedWorkerJob || {}, 'proxyProfile'), false);
   } finally {
     fs.rmSync(tempPosixHome, { recursive: true, force: true });
   }
 
-  // 1. Windows PowerShell script generation (active proxy with token-safe GODEBUG merge)
+  // 1. Windows PowerShell relaunch script emits clean debug-port launch without proxy injection
   const winScript = buildWindowsRelaunchInnerScript(
     'C:\\Program Files\\Antigravity\\Antigravity.exe',
     [],
     'desktop',
-    { proxyProfile: activeProfile, includeDebugPort: true }
+    { includeDebugPort: true }
   );
-  assert.ok(winScript.includes("$env:HTTPS_PROXY = 'http://127.0.0.1:7890'"));
-  assert.ok(winScript.includes("$gdTokens += 'http2client=0'"));
-  assert.ok(winScript.includes('--proxy-server=http://127.0.0.1:7890'));
-  assert.ok(winScript.includes('--proxy-bypass-list=localhost;127.0.0.1;[::1];*.corp'));
-  assert.ok(winScript.includes('$hasProxyEnv = $true'));
+  assert.doesNotMatch(winScript, /--proxy-server=|USAGE_MONITOR_PROXY_SPEC|http2client=0|\$env:HTTPS_PROXY/);
 
-  // 2. Windows PowerShell script generation (restore direct)
-  const winClearScript = buildWindowsRelaunchInnerScript(
-    'C:\\Program Files\\Antigravity\\Antigravity.exe',
-    [],
-    'desktop',
-    { proxyProfile: { active: false, clearManaged: true }, clearManagedProxy: true }
-  );
-  assert.ok(winClearScript.includes('Remove-Item Env:HTTP_PROXY,Env:HTTPS_PROXY'));
-  assert.ok(winClearScript.includes('Env:USAGE_MONITOR_PROXY_SPEC'));
-
-  // On Windows, verify PowerShell AST parses generated scripts AND account-credentials.ps1 cleanly
   if (process.platform === 'win32') {
     const ps1Path = fileURLToPath(new URL('../backend/accounts/account-credentials.ps1', import.meta.url));
     const ps1Source = fs.readFileSync(ps1Path, 'utf8');
     for (const [label, code] of [
       ['winScript', winScript],
-      ['winClearScript', winClearScript],
       ['account-credentials.ps1', ps1Source],
     ]) {
       const check = spawnSync(
@@ -864,12 +749,11 @@ test('desktop relaunch & POSIX account switch forward/inject/clear proxy profile
     }
   }
 
-  // 3. macOS relaunch passes proxy config via child env to shell script & uses open -n -a --env
+  // 2. macOS and Linux relaunches never inject proxy env or Chromium proxy flags
   const macSpawns = [];
   const macRes = await triggerDesktopHostRelaunch({
     platform: 'darwin',
     preferredProduct: 'desktop',
-    proxyProfile: activeProfile,
     allowInTest: true,
     env: {},
     existsFn: (p) => String(p).includes('Antigravity.app'),
@@ -880,22 +764,12 @@ test('desktop relaunch & POSIX account switch forward/inject/clear proxy profile
   });
   assert.equal(macRes.ok, true);
   assert.equal(macSpawns.length, 1);
-  const macSh = macSpawns[0].args[1];
-  assert.ok(macSh.includes('--env "HTTPS_PROXY=$p_url"'));
-  assert.ok(macSh.includes('"--proxy-server=$p_chrome"'));
-  assert.equal(macSpawns[0].opts.env.AGY_PROXY_URL, 'http://127.0.0.1:7890');
-  assert.equal(macSpawns[0].opts.env.AGY_PROXY_FORCE_HTTP1, '1');
+  assert.doesNotMatch(macSpawns[0].args[1], /--proxy-server=|AGY_PROXY_|USAGE_MONITOR_PROXY_SPEC/);
 
-  // 4. Linux relaunch exports proxy env + Chromium flags, and strips managed env while preserving user GODEBUG
   const linuxSpawns = [];
   const linuxRes = await triggerDesktopHostRelaunch({
     platform: 'linux',
     preferredProduct: 'desktop',
-    proxyProfile: buildHostLaunchProxyProfile({
-      developerModeEnabled: true,
-      networkProxyMode: 'manual',
-      networkProxyUrl: 'socks5://127.0.0.1:1080',
-    }),
     allowInTest: true,
     env: {},
     existsFn: (p) => p === '/usr/bin/antigravity',
@@ -905,37 +779,11 @@ test('desktop relaunch & POSIX account switch forward/inject/clear proxy profile
     },
   });
   assert.equal(linuxRes.ok, true);
-  assert.ok(linuxSpawns[0].args[1].includes('HTTPS_PROXY="$p_url"'));
-  assert.equal(linuxSpawns[0].opts.env.AGY_PROXY_URL, 'socks5://127.0.0.1:1080');
-
-  const linuxRestoreSpawns = [];
-  const linuxRestore = await triggerDesktopHostRelaunch({
-    platform: 'linux',
-    preferredProduct: 'desktop',
-    proxyProfile: buildHostLaunchProxyProfile({
-      developerModeEnabled: true,
-      networkProxyMode: 'off',
-    }),
-    allowInTest: true,
-    env: {
-      HTTPS_PROXY: 'http://127.0.0.1:7890',
-      GODEBUG: 'netdns=go,http2client=0',
-      [NETWORK_PROXY_MANAGED_ENV_KEY]: activeProfile.specKey,
-    },
-    existsFn: (p) => p === '/usr/bin/antigravity',
-    spawnFn: (cmd, args, opts) => {
-      linuxRestoreSpawns.push({ cmd, args, opts });
-      return { unref() {} };
-    },
-  });
-  assert.equal(linuxRestore.ok, true);
-  assert.equal(linuxRestoreSpawns[0].opts.env.HTTPS_PROXY, undefined);
-  assert.equal(linuxRestoreSpawns[0].opts.env.GODEBUG, 'netdns=go');
-  assert.equal(linuxRestoreSpawns[0].opts.env[NETWORK_PROXY_MANAGED_ENV_KEY], undefined);
-  assert.equal(linuxRestoreSpawns[0].args[1].includes('--proxy-server='), false);
+  assert.equal(linuxSpawns.length, 1);
+  assert.doesNotMatch(linuxSpawns[0].args[1], /--proxy-server=|AGY_PROXY_|USAGE_MONITOR_PROXY_SPEC/);
 });
 
-test('backend /api/network-proxy works without dev mode, parses refresh flags, blocks SSRF, validates 400s, and enforces standalone loopback isolation', async () => {
+test('backend /api/network-proxy exposes plugin-only status & test, blocks SSRF & removed relaunch actions, and enforces loopback isolation', async () => {
   const h = backendHarness();
 
   // Regular feature: GET /api/network-proxy defaults to system mode even when developerModeEnabled is false
@@ -945,18 +793,14 @@ test('backend /api/network-proxy works without dev mode, parses refresh flags, b
   assert.equal(initialBody.ok, true);
   assert.equal(initialBody.mode, 'system');
   assert.equal(initialBody.state, 'system_unavailable');
-  assert.equal(initialBody.hostState, 'direct');
-
-  // Configure manual proxy pointing to a closed loopback port (without Developer Mode)
-  const closedDummy = net.createServer();
-  const closedPort = await listenEphemeral(closedDummy);
-  await closeServer(closedDummy);
+  assert.equal(Object.hasOwn(initialBody, 'hostState'), false);
+  assert.equal(Object.hasOwn(initialBody, 'canRelaunch'), false);
 
   const saveRes = h.executeSettingsAction({
     developerModeEnabled: false,
     windowMountMode: 'sidebar',
     networkProxyMode: 'manual',
-    networkProxyUrl: `http://127.0.0.1:${closedPort}`,
+    networkProxyUrl: 'http://127.0.0.1:7890',
     networkProxyBypass: 'localhost,*.corp',
   });
   assert.equal(saveRes.updated.developerModeEnabled, false);
@@ -1005,46 +849,12 @@ test('backend /api/network-proxy works without dev mode, parses refresh flags, b
   assert.equal(capturedProbeOpts?.targetHost, undefined);
   assert.equal(capturedProbeOpts?.targetPort, undefined);
 
-  // Invalid settingsPatch returns HTTP 400 instead of silently wiping URL/bypass
-  const badUrlRes = await h.executeNetworkProxyPostAction({
-    action: 'relaunch',
-    settingsPatch: { networkProxyUrl: 'ftp://evil:21' },
-  });
-  assert.equal(badUrlRes.status, 400);
-  assert.equal(JSON.parse(badUrlRes.body).errorCode, 'invalid_proxy_url');
-
-  const badBypassRes = await h.executeNetworkProxyPostAction({
-    action: 'relaunch',
-    settingsPatch: { networkProxyBypass: 'localhost,"bad"' },
-  });
-  assert.equal(badBypassRes.status, 400);
-  assert.equal(JSON.parse(badBypassRes.body).errorCode, 'invalid_proxy_bypass');
-
-  // Relaunch without force is intercepted by the port-reachability guard
-  const guardedRelaunch = await h.executeNetworkProxyPostAction(
-    { action: 'relaunch' },
-    { checkPortFn: checkNetworkProxyPortOpen }
-  );
-  assert.equal(guardedRelaunch.status, 200);
-  const guardedBody = JSON.parse(guardedRelaunch.body);
-  assert.equal(guardedBody.ok, false);
-  assert.equal(guardedBody.portUnreachable, true);
-  assert.equal(guardedBody.port, closedPort);
-
-  // Forced relaunch in sidebar-only mode sets includeDebugPort: false (P1 regression)
-  let relaunchArgs = null;
-  const forcedRelaunch = await h.executeNetworkProxyPostAction(
-    { action: 'relaunch', force: true },
-    {
-      skipCooldown: true,
-      relaunchFn: async (args) => {
-        relaunchArgs = args;
-        return { ok: true, relaunching: true };
-      },
-    }
-  );
-  assert.equal(forcedRelaunch.status, 200);
-  assert.equal(relaunchArgs?.includeDebugPort, false);
+  // Removed host-proxy actions return HTTP 400 unsupported_action
+  for (const removedAction of ['relaunch', 'restore_direct']) {
+    const removedRes = await h.executeNetworkProxyPostAction({ action: removedAction });
+    assert.equal(removedRes.status, 400);
+    assert.equal(JSON.parse(removedRes.body).error, 'unsupported_action');
+  }
 
   // Standalone server enforces loopback-only access for /api/network-proxy & /api/bridge/relaunch
   const srv = createStandaloneWebServer({
@@ -1080,210 +890,13 @@ test('backend /api/network-proxy works without dev mode, parses refresh flags, b
   assert.equal(afterDevOffGet.status, 200);
 });
 
-test('cold-start auto-relaunch respects default-off opt-in, hot-reload guard, port reachability, session dedupe, cooldown, and circuit breaker', async () => {
-  const tempDir = fs.mkdtempSync(join(tmpdir(), 'ag-proxy-autorelaunch-'));
-  const stateFilePath = join(tempDir, 'network-proxy-relaunch-state.json');
-  try {
-    let relaunchedCount = 0;
-    let lastRelaunchProfile = null;
-    const fakeRelaunch = async (args) => {
-      relaunchedCount += 1;
-      lastRelaunchProfile = args?.proxyProfile || null;
-      return { ok: true, relaunching: true };
-    };
-    const baseEnv = { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42001' };
-    const sysSettings = {
-      networkProxyMode: 'system',
-      networkProxyAutoRelaunch: true,
-    };
-
-    // 1. Disabled by default (opt-in = false) -> skips without probing OS or relaunching
-    const rDisabled = await maybeAutoRelaunchNetworkProxy({
-      settings: { networkProxyMode: 'system', networkProxyAutoRelaunch: false },
-      env: baseEnv,
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_000_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rDisabled.relaunched, false);
-    assert.equal(rDisabled.reason, 'auto_relaunch_disabled');
-    assert.equal(relaunchedCount, 0);
-
-    // 2. Worker hot-reload (isInitialBoot: false) -> never relaunches mid-session
-    const rHotReload = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: baseEnv,
-      platform: 'win32',
-      isInitialBoot: false,
-      stateFilePath,
-      now: 1_000_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rHotReload.relaunched, false);
-    assert.equal(rHotReload.reason, 'not_initial_boot');
-
-    // 3. SSH remote or test.invalid -> skipped
-    const rRemote = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: { ...baseEnv, SSH_CONNECTION: '1.2.3.4 22 5.6.7.8 22' },
-      platform: 'linux',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_000_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rRemote.relaunched, false);
-    assert.equal(rRemote.reason, 'ssh_remote');
-
-    // 4. Proxy port unreachable -> skips cleanly without burning circuit breaker
-    const rUnreach = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: baseEnv,
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_000_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: false, error: 'ECONNREFUSED' }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rUnreach.relaunched, false);
-    assert.equal(rUnreach.reason, 'proxy_unreachable');
-    assert.equal(relaunchedCount, 0);
-
-    // 5. Cold start in system mode with reachable OS proxy -> relaunches once with resolved profile
-    const rFirst = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: baseEnv,
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_000_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rFirst.relaunched, true);
-    assert.equal(rFirst.reason, 'scheduled');
-    assert.equal(relaunchedCount, 1);
-    assert.equal(lastRelaunchProfile?.url, 'http://127.0.0.1:10808');
-
-    // 6. Same ANTIGRAVITY_LS_ADDRESS -> blocked by already_attempted_session even after cooldown
-    const rSameSession = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: baseEnv,
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_500_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rSameSession.relaunched, false);
-    assert.equal(rSameSession.reason, 'already_attempted_session');
-
-    // 7. New LS address within 120s cooldown -> blocked by cooldown
-    const rCooldown = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42002' },
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_060_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rCooldown.relaunched, false);
-    assert.equal(rCooldown.reason, 'cooldown');
-
-    // 8. Second attempt after cooldown succeeds -> 3rd consecutive attempt trips circuit_open
-    const rSecond = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42003' },
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_200_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rSecond.relaunched, true);
-    assert.equal(relaunchedCount, 2);
-
-    const rCircuitOpen = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42004' },
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_500_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rCircuitOpen.relaunched, false);
-    assert.equal(rCircuitOpen.reason, 'circuit_open');
-    assert.equal(relaunchedCount, 2);
-
-    // 9. Observing an active managed proxy resets circuit breaker so future cold starts work again
-    const activeProfile = buildHostLaunchProxyProfile(sysSettings, {
-      systemProxyUrl: 'http://127.0.0.1:10808',
-    });
-    const rActive = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: {
-        ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42005',
-        HTTPS_PROXY: activeProfile.url,
-        [NETWORK_PROXY_MANAGED_ENV_KEY]: activeProfile.specKey,
-      },
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_600_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rActive.relaunched, false);
-    assert.equal(rActive.reason, 'active');
-
-    const rAfterReset = await maybeAutoRelaunchNetworkProxy({
-      settings: sysSettings,
-      env: { ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:42006' },
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath,
-      now: 1_800_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rAfterReset.relaunched, true);
-    assert.equal(relaunchedCount, 3);
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
-});
-
-test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual plugin/host pills without system-row bloat, and handle edits safely', async () => {
+test('SettingsOtherTab & NetworkProxyCard expose Plugin Proxy only (single plugin pill, immediate save, connectivity test)', async () => {
   const { document } = createMockDom();
   const origDocument = globalThis.document;
   const origWindow = globalThis.window;
   const origFetch = globalThis.fetch;
   const savedPatches = [];
   const fetchHits = [];
-  let simulateCooldown429 = false;
 
   globalThis.document = document;
   globalThis.window = {
@@ -1300,11 +913,17 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
       savedPatches.push(patch);
       return { ok: true, status: 200, json: async () => ({ ...patch }) };
     }
-    if (u.includes('/api/network-proxy') && method === 'POST' && simulateCooldown429) {
+    if (u.includes('/api/network-proxy') && method === 'POST') {
       return {
-        ok: false,
-        status: 429,
-        json: async () => ({ ok: false, error: 'relaunch_cooldown', errorCode: 'relaunch_cooldown' }),
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          tcpOk: true,
+          tunnelOk: true,
+          tcpLatencyMs: 8,
+          tunnelLatencyMs: 145,
+        }),
       };
     }
     if (u.includes('/api/network-proxy') && method === 'GET') {
@@ -1313,12 +932,13 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
         status: 200,
         json: async () => ({
           ok: true,
-          supported: true,
-          canRelaunch: true,
           mode: 'off',
-          state: 'disabled',
+          state: 'direct',
           configuredUrl: '',
           systemProxyDetected: '',
+          pluginActive: false,
+          pluginUrl: '',
+          pluginSource: 'direct',
         }),
       };
     }
@@ -1326,9 +946,8 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
   };
 
   try {
-    const [{ setI18nLanguage }, { telemetryStore }, { SettingsOtherTab }] = await Promise.all([
+    const [{ setI18nLanguage }, { SettingsOtherTab }] = await Promise.all([
       import('../src/i18n/index.js'),
-      import('../src/store/telemetryState.js'),
       import('../src/views/settings/SettingsOtherTab.js'),
     ]);
     setI18nLanguage('zh-CN');
@@ -1341,11 +960,15 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
     const proxyIdx = children.indexOf(proxyCard.el);
     assert.equal(proxyIdx, 1);
     assert.ok(children[proxyIdx + 1].textContent.includes('运行设置'));
-    assert.equal(proxyCard.el.querySelector('.proxy-system-row'), null, 'No redundant system proxy row');
-    assert.equal(proxyCard.refs.copyCliBtn, undefined, 'No redundant Copy CLI button');
-    assert.equal(proxyCard.el.querySelector('.panel-title').textContent.trim(), '应用代理');
+    assert.equal(proxyCard.el.querySelector('.panel-title').textContent.trim(), '插件代理');
+    // Zero Antigravity host proxy controls remain
+    assert.equal(proxyCard.refs.hostPillEl, undefined);
+    assert.equal(proxyCard.refs.applyBtn, undefined);
+    assert.equal(proxyCard.refs.restoreDirectBtn, undefined);
+    assert.equal(proxyCard.refs.autoRelaunchToggle, undefined);
+    assert.equal(proxyCard.refs.forceHttp1Toggle, undefined);
 
-    // Always visible even when developerModeEnabled is false
+    // Direct status in off mode
     tab.refs.renderSettings(
       { developerModeEnabled: false, riskyFeaturesEnabled: false, networkProxyMode: 'off' },
       [],
@@ -1354,21 +977,23 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
       null,
       null,
       {
-        supported: true,
-        canRelaunch: true,
-        state: 'disabled',
+        mode: 'off',
+        state: 'direct',
         pluginActive: false,
         pluginUrl: '',
-        hostActive: false,
-        hostState: 'direct',
+        pluginSource: 'direct',
       }
     );
     assert.equal(proxyCard.el.hasAttribute('hidden'), false);
     assert.equal(tab.refs.baselinePanel.hasAttribute('hidden'), true);
-    assert.ok(proxyCard.refs.pluginPillEl.textContent.includes('插件未代理'));
-    assert.ok(proxyCard.refs.hostPillEl.textContent.includes('Antigravity 未代理'));
+    assert.equal(proxyCard.refs.actionsRowEl.children[0], proxyCard.refs.testBtn);
+    assert.equal(proxyCard.refs.actionsRowEl.children[1], proxyCard.refs.saveBtn);
+    assert.equal(proxyCard.refs.actionsRowEl.children.length, 2);
+    assert.equal(proxyCard.refs.actionsRowEl.hasAttribute('hidden'), true);
+    assert.equal(proxyCard.refs.testBtn.hasAttribute('hidden'), true);
+    assert.equal(proxyCard.refs.saveBtn.hasAttribute('hidden'), true);
 
-    // Dual status pills reflect plugin active vs Antigravity active independently
+    // System proxy detected vs missing
     tab.refs.renderSettings(
       { developerModeEnabled: false, networkProxyMode: 'system' },
       [],
@@ -1377,21 +1002,17 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
       null,
       null,
       {
-        supported: true,
-        canRelaunch: true,
-        state: 'not_applied',
+        mode: 'system',
+        state: 'active',
         configuredUrl: 'http://127.0.0.1:10808',
         pluginActive: true,
         pluginUrl: 'http://127.0.0.1:10808',
-        hostActive: false,
-        hostState: 'pending_relaunch',
+        pluginSource: 'system',
       }
     );
-    assert.equal(proxyCard.refs.pluginPillEl.classList.contains('is-active'), true);
-    assert.ok(proxyCard.refs.pluginPillEl.textContent.includes('插件已代理：http://127.0.0.1:10808'));
-    assert.equal(proxyCard.refs.hostPillEl.classList.contains('is-warn'), true);
-    assert.ok(proxyCard.refs.hostPillEl.textContent.includes('Antigravity 待重启生效'));
-    assert.equal(proxyCard.refs.statusBannerEl.hasAttribute('hidden'), true, 'No redundant banner on not_applied');
+    assert.equal(proxyCard.refs.actionsRowEl.hasAttribute('hidden'), false);
+    assert.equal(proxyCard.refs.testBtn.hasAttribute('hidden'), false);
+    assert.equal(proxyCard.refs.saveBtn.hasAttribute('hidden'), true);
 
     tab.refs.renderSettings(
       { developerModeEnabled: false, networkProxyMode: 'system' },
@@ -1401,74 +1022,14 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
       null,
       null,
       {
-        supported: true,
-        canRelaunch: true,
-        state: 'active',
-        activeUrl: 'http://127.0.0.1:10808',
-        pluginActive: true,
-        pluginUrl: 'http://127.0.0.1:10808',
-        hostActive: true,
-        hostUrl: 'http://127.0.0.1:10808',
-        hostState: 'active',
+        mode: 'system',
+        state: 'system_unavailable',
+        pluginActive: false,
+        pluginUrl: '',
+        pluginSource: 'direct',
       }
     );
-    assert.equal(proxyCard.refs.hostPillEl.classList.contains('is-active'), true);
-    assert.ok(proxyCard.refs.hostPillEl.textContent.includes('Antigravity 已代理：http://127.0.0.1:10808'));
-    assert.equal(proxyCard.refs.statusBannerEl.hasAttribute('hidden'), true, 'No duplicate banner when healthy');
-    assert.equal(proxyCard.refs.applyBtn.hasAttribute('hidden'), true, 'Hide relaunch CTA once host proxy is already active and synced');
-
-    // Mismatched config brings the relaunch CTA back immediately
-    tab.refs.renderSettings(
-      { developerModeEnabled: false, networkProxyMode: 'system', networkProxyForceHttp1: true },
-      [],
-      { state: 'active' },
-      'win32',
-      null,
-      null,
-      {
-        supported: true,
-        canRelaunch: true,
-        state: 'mismatch',
-        mismatch: true,
-        activeUrl: 'http://127.0.0.1:10808',
-        pluginActive: true,
-        pluginUrl: 'http://127.0.0.1:10808',
-        hostActive: true,
-        hostUrl: 'http://127.0.0.1:10808',
-        hostState: 'config_changed',
-      }
-    );
-    assert.equal(proxyCard.refs.applyBtn.hasAttribute('hidden'), false, 'Show relaunch CTA when saved proxy config diverges from running host');
-
-    // Restore synced active state before testing auto-relaunch toggle
-    tab.refs.renderSettings(
-      { developerModeEnabled: false, networkProxyMode: 'system', networkProxyForceHttp1: false },
-      [],
-      { state: 'active' },
-      'win32',
-      null,
-      null,
-      {
-        supported: true,
-        canRelaunch: true,
-        state: 'active',
-        activeUrl: 'http://127.0.0.1:10808',
-        pluginActive: true,
-        pluginUrl: 'http://127.0.0.1:10808',
-        hostActive: true,
-        hostUrl: 'http://127.0.0.1:10808',
-        hostState: 'active',
-      }
-    );
-    assert.equal(proxyCard.refs.applyBtn.hasAttribute('hidden'), true);
-
-    // Auto-relaunch toggle defaults to off and persists immediately on click
-    const autoOnBtn = proxyCard.refs.autoRelaunchToggle.el.querySelectorAll('button')[0];
-    assert.equal(autoOnBtn.getAttribute('aria-pressed'), 'false');
-    savedPatches.length = 0;
-    autoOnBtn.dispatchEvent({ type: 'click', target: autoOnBtn, stopPropagation() {} });
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(savedPatches, [{ networkProxyAutoRelaunch: true }]);
+    assert.equal(proxyCard.refs.actionsRowEl.hasAttribute('hidden'), false);
 
     // Reset back to off before testing manual draft preservation across polls
     tab.refs.renderSettings(
@@ -1478,13 +1039,13 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
       'win32',
       null,
       null,
-      { supported: true, canRelaunch: true, state: 'disabled', pluginActive: false, hostActive: false, hostState: 'direct' }
+      { mode: 'off', state: 'direct', pluginActive: false, pluginUrl: '', pluginSource: 'direct' }
     );
 
     // P0 #2 regression: switching to Manual survives subsequent 2s telemetry poll reporting networkProxyMode='off'
     const manualSegBtn = proxyCard.refs.modeSwitch.el.querySelectorAll('button')[2];
     manualSegBtn.dispatchEvent({ type: 'click', target: manualSegBtn, stopPropagation() {} });
-    tab.refs.renderSettings({ developerModeEnabled: true, networkProxyMode: 'off' });
+    tab.refs.renderSettings({ developerModeEnabled: false, networkProxyMode: 'off' });
     assert.equal(
       proxyCard.refs.hostInput.parentNode.parentNode.hasAttribute('hidden'),
       false,
@@ -1519,7 +1080,7 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
     assert.equal(proxyCard.refs.clearAuthBtn.hasAttribute('hidden'), true);
     assert.equal(previewEl.textContent, 'socks5://proxyB.local:7891');
 
-    // Paste IPv6 [::1]:7890 keeps current SOCKS5 protocol, and :80/:443 default ports populate cleanly
+    // Paste IPv6 [::1]:7890 keeps current SOCKS5 protocol, and :443 default port populates cleanly
     proxyCard.refs.hostInput.dispatchEvent({
       type: 'paste',
       clipboardData: { getData: () => '[::1]:7890' },
@@ -1549,212 +1110,31 @@ test('SettingsOtherTab & NetworkProxyCard sit above Runtime Settings, show dual 
     assert.equal(proxyCard.refs.saveBtn.hasAttribute('disabled'), false);
     assert.equal(bypassHintEl.hasAttribute('hidden'), true, 'Valid bypass hides hint again');
 
-    // P1 #10: HTTP 429 cooldown from /api/network-proxy does NOT replay POST /api/settings & shows localized text
-    telemetryStore.setState({ telemetry: { runningConversations: [] } });
-    savedPatches.length = 0;
+    // Clicking Test posts action='test' to /api/network-proxy and reports latency inline in header
     fetchHits.length = 0;
-    simulateCooldown429 = true;
-    proxyCard.refs.applyBtn.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
-    await new Promise((r) => setTimeout(r, 25));
-    assert.equal(
-      fetchHits.filter((h) => h === 'POST /api/network-proxy').length,
-      1,
-      'Relaunch posts once to /api/network-proxy'
-    );
-    assert.equal(
-      savedPatches.some((p) => p.__networkProxyAction),
-      false,
-      'HTTP 429 must not replay __networkProxyAction via /api/settings'
-    );
-    assert.ok(proxyCard.refs.headerStatusEl.textContent.includes('刚刚已触发过重启'));
-    assert.equal(proxyCard.refs.headerStatusEl.classList.contains('is-warn'), true);
-    assert.equal(proxyCard.refs.feedbackBoxEl.hasAttribute('hidden'), true, 'Non-confirm feedback stays inline in header row');
+    proxyCard.refs.testBtn.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(fetchHits.filter((h) => h === 'POST /api/network-proxy').length, 1);
+    assert.equal(proxyCard.refs.headerStatusEl.classList.contains('is-ok'), true);
+    assert.ok(proxyCard.refs.headerStatusEl.textContent.includes('8ms'));
+    assert.ok(proxyCard.refs.headerStatusEl.textContent.includes('145ms'));
 
-    // needs_restore shows warning pill + Restore Direct banner while keeping card controls accessible
-    tab.refs.renderSettings(
-      { developerModeEnabled: false, networkProxyMode: 'off' },
-      [],
-      { state: 'active' },
-      'win32',
-      null,
-      null,
+    // Clicking Save persists only plugin proxy fields via /api/settings (zero host-proxy keys)
+    savedPatches.length = 0;
+    proxyCard.refs.saveBtn.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(savedPatches, [
       {
-        supported: true,
-        canRelaunch: true,
-        state: 'needs_restore',
-        pluginActive: false,
-        hostActive: true,
-        hostState: 'needs_restore',
-      }
-    );
-    assert.equal(proxyCard.el.hasAttribute('hidden'), false);
-    assert.equal(proxyCard.refs.restoreDirectBtn.hasAttribute('hidden'), false);
-    assert.equal(proxyCard.refs.hostPillEl.classList.contains('is-warn'), true);
-    assert.ok(proxyCard.refs.hostPillEl.textContent.includes('Antigravity 仍带代理'));
-
-    // Once host restarts to direct (state='disabled'), restore banner hides while card stays visible as a regular setting
-    tab.refs.renderSettings(
-      { developerModeEnabled: false, networkProxyMode: 'off' },
-      [],
-      { state: 'active' },
-      'win32',
-      null,
-      null,
-      {
-        supported: true,
-        canRelaunch: true,
-        state: 'disabled',
-        pluginActive: false,
-        hostActive: false,
-        hostState: 'direct',
-      }
-    );
-    assert.equal(proxyCard.el.hasAttribute('hidden'), false);
-    assert.equal(proxyCard.refs.statusBannerEl.hasAttribute('hidden'), true);
-    assert.ok(proxyCard.refs.hostPillEl.textContent.includes('Antigravity 未代理'));
+        networkProxyMode: 'manual',
+        networkProxyUrl: 'https://proxy.corp',
+        networkProxyBypass: 'localhost,127.0.0.1,::1',
+      },
+    ]);
 
     tab.destroy();
   } finally {
     globalThis.document = origDocument;
     globalThis.window = origWindow;
     globalThis.fetch = origFetch;
-  }
-});
-
-test('proxy host relaunch locks to current host product (never hijacked by bridge targetProduct=ide when Desktop is running)', async () => {
-  const { detectCurrentAntigravityHostProduct } = await import(
-    '../shared/window-bridge-protocol.mjs'
-  );
-  assert.equal(
-    detectCurrentAntigravityHostProduct('https://127.0.0.1:41234/c/587a41c4-601e-4c2c-8de4-e058316d5d14'),
-    'desktop'
-  );
-  assert.equal(
-    detectCurrentAntigravityHostProduct(
-      'vscode-file://vscode-app/c:/Users/Admin/AppData/Local/Programs/Antigravity%20IDE/resources/app/out/vs/code/electron-browser/workbench/workbench.html'
-    ),
-    'ide'
-  );
-  assert.equal(
-    detectCurrentAntigravityHostProduct(
-      'vscode-file://vscode-app/c:/Program%20Files/Microsoft%20VS%20Code/resources/app/out/vs/code/electron-browser/workbench/workbench.html'
-    ),
-    'auto'
-  );
-  assert.equal(detectCurrentAntigravityHostProduct('blob:http://localhost:29230/uuid-1'), 'auto');
-  assert.equal(detectCurrentAntigravityHostProduct('http://127.0.0.1:38080/'), 'auto');
-
-  const tempDir = fs.mkdtempSync(join(tmpdir(), 'agy-proxy-host-detect-'));
-  try {
-    const desktopRoot = join(tempDir, 'Antigravity');
-    const desktopExe = join(desktopRoot, 'Antigravity.exe');
-    const desktopBinDir = join(desktopRoot, 'resources', 'bin');
-    const desktopLs = join(desktopBinDir, 'language_server.exe');
-    fs.mkdirSync(desktopBinDir, { recursive: true });
-    fs.writeFileSync(desktopExe, 'stub');
-    fs.writeFileSync(desktopLs, 'stub');
-
-    const ideRoot = join(tempDir, 'Antigravity IDE');
-    const ideExe = join(ideRoot, 'Antigravity IDE.exe');
-    const ideBinDir = join(ideRoot, 'resources', 'bin');
-    const ideLs = join(ideBinDir, 'language_server.exe');
-    fs.mkdirSync(ideBinDir, { recursive: true });
-    fs.writeFileSync(ideExe, 'stub');
-    fs.writeFileSync(ideLs, 'stub');
-
-    const { executeNetworkProxyPostAction, maybeAutoRelaunchNetworkProxy } = await import(
-      '../backend/api/network-proxy.mjs'
-    );
-    const captured = [];
-    const fakeRelaunch = async (args) => {
-      captured.push(args);
-      return { ok: true, relaunching: true, product: args.preferredProduct };
-    };
-
-    const rDesktop = await maybeAutoRelaunchNetworkProxy({
-      settings: {
-        networkProxyMode: 'system',
-        networkProxyAutoRelaunch: true,
-        networkProxyUrl: '',
-        networkProxyBypass: 'localhost,127.0.0.1,::1',
-        networkProxyForceHttp1: false,
-      },
-      env: {
-        ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43001',
-        ANTIGRAVITY_AGENTAPI_EXE: desktopLs,
-      },
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath: join(tempDir, 'state-desktop.json'),
-      now: 1_000_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rDesktop.relaunched, true);
-    assert.equal(captured[0].preferredProduct, 'desktop');
-
-    const rIde = await maybeAutoRelaunchNetworkProxy({
-      settings: {
-        networkProxyMode: 'system',
-        networkProxyAutoRelaunch: true,
-        networkProxyUrl: '',
-        networkProxyBypass: 'localhost,127.0.0.1,::1',
-        networkProxyForceHttp1: false,
-      },
-      env: {
-        ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43002',
-        ANTIGRAVITY_AGENTAPI_EXE: ideLs,
-      },
-      platform: 'win32',
-      isInitialBoot: true,
-      stateFilePath: join(tempDir, 'state-ide.json'),
-      now: 1_000_000,
-      detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-      checkPortFn: async () => ({ ok: true }),
-      relaunchFn: fakeRelaunch,
-    });
-    assert.equal(rIde.relaunched, true);
-    assert.equal(captured[1].preferredProduct, 'ide');
-
-    // Manual relaunch action with no product field respects Desktop env hint instead of stale bridge targetProduct
-    const manualRes = await executeNetworkProxyPostAction(
-      { action: 'relaunch', force: true },
-      {
-        platform: 'win32',
-        env: {
-          ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43003',
-          ANTIGRAVITY_AGENTAPI_EXE: desktopLs,
-        },
-        stateFilePath: join(tempDir, 'state-manual.json'),
-        skipCooldown: true,
-        detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-        checkPortFn: async () => ({ ok: true }),
-        relaunchFn: fakeRelaunch,
-      }
-    );
-    assert.equal(manualRes.status, 200);
-    assert.equal(captured[2].preferredProduct, 'desktop');
-
-    // Explicit product from overlay window wins over env hint
-    const explicitRes = await executeNetworkProxyPostAction(
-      { action: 'relaunch', force: true, product: 'ide' },
-      {
-        platform: 'win32',
-        env: {
-          ANTIGRAVITY_LS_ADDRESS: '127.0.0.1:43004',
-          ANTIGRAVITY_AGENTAPI_EXE: desktopLs,
-        },
-        stateFilePath: join(tempDir, 'state-explicit.json'),
-        skipCooldown: true,
-        detectSystemProxyFn: async () => 'http://127.0.0.1:10808',
-        checkPortFn: async () => ({ ok: true }),
-        relaunchFn: fakeRelaunch,
-      }
-    );
-    assert.equal(explicitRes.status, 200);
-    assert.equal(captured[3].preferredProduct, 'ide');
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

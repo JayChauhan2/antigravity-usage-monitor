@@ -44,7 +44,7 @@ export function buildWindowRemoteRpcExpression(method, body = {}, timeoutMs = 50
         methodName === 'GetCascadeTrajectoryGeneratorMetadata';
       if (isTrajMethod && data && typeof data === 'object') {
         try {
-          const KEEP_TOOL_RE = /^(?:default_api:)?(?:swarm|swarm_wait|invoke_subagent|update_steps|update_focus|task_boundary)$/i;
+          const KEEP_TOOL_RE = /^(?:default_api:)?(?:swarm|swarm_wait|invoke_subagent|update_steps|update_focus|task_boundary|manage_task)$/i;
           const DETAIL_PROMPT_TITLE_RE = /(?:skills|user[_-]?rules|mcp[_-]?(?:servers|tools)|subagents|featured[_-]?plugins)/i;
           const DETAIL_PROMPT_TAG_RE = /<(?:skills|user_rules|RULE\\[|mcp_servers|subagents|featured_plugins)\\b/i;
           const slimPlannerConfig = (pc) => {
@@ -652,6 +652,7 @@ export function registerClassifiedEndpoints({
   ideSshCoordinator,
   classifiedTargets,
   localVsCodeSupport,
+  vsCodeIntegrationEnabled = true,
   defaultHubPort,
   localHubInfo,
   probedByWsUrl,
@@ -671,6 +672,14 @@ export function registerClassifiedEndpoints({
       };
     };
 
+    // Resolve collisions before registration so neither window inherits a shared ledger.
+    const desktopOrigins = new Map();
+    for (const { cls, wsUrl } of classifiedTargets) {
+      if (!wsUrl || !cls.isRemote || cls.isIdeRemoteSsh || !cls.stableHostKey) continue;
+      const key = cls.stableHostKey.toLowerCase();
+      if (!desktopOrigins.has(key)) desktopOrigins.set(key, new Set());
+      desktopOrigins.get(key).add(cls.origin);
+    }
     for (const { target, wsUrl, cls, disabledSshRemote } of classifiedTargets) {
       target.forceTopbarMode = false;
       target.skipOverlayInjection = false;
@@ -778,7 +787,9 @@ export function registerClassifiedEndpoints({
             csrfToken: cls.csrfToken,
             wsUrl,
             label: cls.hostLabel,
-            stableHostKey: cls.stableHostKey,
+            isDesktopSsh: true,
+            stableHostKey: desktopOrigins.get(cls.stableHostKey?.toLowerCase())?.size > 1
+              ? '' : cls.stableHostKey,
           });
         }
         if (ep) {
@@ -793,7 +804,7 @@ export function registerClassifiedEndpoints({
           ct.endpointLabel = target.endpointLabel;
         }
       } else if (target.isVsCodeHost) {
-        if (disabledSshRemote || cls.isNonSshRemote) {
+        if (!vsCodeIntegrationEnabled || disabledSshRemote || cls.isNonSshRemote) {
           target.skipOverlayInjection = true;
           target.forceTopbarMode = false;
         } else {

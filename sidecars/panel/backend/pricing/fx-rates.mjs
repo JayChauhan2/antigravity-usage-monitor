@@ -18,6 +18,10 @@ import {
   lsRuntimeEndpoint,
 } from '../core/environment.mjs';
 import { loadJson, saveJson } from '../storage/cache/json-files.mjs';
+import {
+  normalizeNetworkProxyMode,
+  normalizeNetworkProxyUrl,
+} from '../../shared/settings-normalization.mjs';
 import { loadSettings } from '../settings/store.mjs';
 import { resolveEffectivePluginProxyUrl } from '../proxy/system-proxy.mjs';
 import { fetchHttpsViaExplicitProxy } from '../proxy/tunnel.mjs';
@@ -85,7 +89,8 @@ async function fetchJsonWithTimeout(
   if (useProxy) {
     const settings = loadSettings();
     const isExplicitManualProxy =
-      settings?.developerModeEnabled === true && settings?.networkProxyMode === 'manual';
+      normalizeNetworkProxyMode(settings?.networkProxyMode) === 'manual' &&
+      Boolean(normalizeNetworkProxyUrl(settings?.networkProxyUrl));
     let proxyUrl = '';
     try {
       const host = new URL(safeUrl).hostname;

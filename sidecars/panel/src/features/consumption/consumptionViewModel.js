@@ -2,10 +2,17 @@
  * @fileoverview Consumption range helpers, model projections and shared color preparation.
  */
 
-import { buildDeterministicModelColorMap, mergeModelsByDisplayName } from '../../domain/modelPresentation.js';
+import { buildDeterministicModelColorMap, getCanonicalModelColorSeed, mergeModelsByDisplayName } from '../../domain/modelPresentation.js';
 import { formatPctNumber, formatUsd } from '../../core/formatters.js';
-import { normalizeModelDisplayMode } from '../../../shared/settings-normalization.mjs';
+import {
+  buildModelDisplaySettingsSig,
+  normalizeModelDisplayMode,
+  normalizeModelHideEffortSuffix,
+  normalizeModelHideVendorPrefix,
+  normalizeModelPlaceholderCodeMode,
+} from '../../../shared/settings-normalization.mjs';
 import { normalizeDisplayCurrency } from '../../../shared/currency-catalog.mjs';
+import { getEffectiveTokenUnitSig } from '../../core/formatters.js';
 import { t } from '../../i18n/index.js';
 
 export function floorToStartOfMinuteMs(ms) {
@@ -109,15 +116,27 @@ export function createConsumptionViewModel() {
   let cachedMonthlyDisplayKey = '';
   let cachedMonthsMergedModels = null;
   let cachedAllMonthMergedModels = null;
+  let cachedTrend = null;
 
 
-  function prepare(slice, cons, modelsSortBy, localeSig) {
+  function prepare(slice, cons, modelsSortBy, localeSig, activeModules = null) {
+    const hasMod = (k) => !activeModules || activeModules.has(k);
+    const needRanking = hasMod('ranking');
+    const needSources = hasMod('sources');
+    const needMonthly = hasMod('monthly');
+    const needTrend = hasMod('trend');
     const displaySettings = {
       modelDisplayMode: normalizeModelDisplayMode(
         slice.modelDisplayMode,
         slice.showUpstreamModel
       ),
       showUpstreamModel: Boolean(slice.showUpstreamModel),
+      modelHideVendorPrefix: normalizeModelHideVendorPrefix(
+        slice.modelHideVendorPrefix,
+        slice.modelDisplayMode
+      ),
+      modelPlaceholderCodeMode: normalizeModelPlaceholderCodeMode(slice.modelPlaceholderCodeMode),
+      modelHideEffortSuffix: normalizeModelHideEffortSuffix(slice.modelHideEffortSuffix),
     };
     const mergeAndSortBucketModels = (rawList) =>
       mergeModelsByDisplayName(rawList || [], displaySettings, {
@@ -161,9 +180,9 @@ export function createConsumptionViewModel() {
       locale: localeSig,
       fxStatus: slice.fxStatus || null,
     };
-    const modelsCurrencySig = `${modelsTotalsCtx.displayCurrency}|${slice.fxStatus?.source || 'builtin'}|${Number(slice.fxStatus?.fetchedAtMs || 0)}`;
+    const modelsCurrencySig = `${modelsTotalsCtx.displayCurrency}|${getEffectiveTokenUnitSig(localeSig)}|${slice.fxStatus?.source || 'builtin'}|${Number(slice.fxStatus?.fetchedAtMs || 0)}`;
 
-    const rawTopConvs = Array.isArray(cons.topConversations) ? cons.topConversations : [];
+    const rawTopConvs = needRanking && Array.isArray(cons.topConversations) ? cons.topConversations : [];
     const allTopConvMergedModels = [];
     const topConvsWithModels = rawTopConvs.map((c) => {
       const mergedModels = mergeAndSortBucketModels(c.models);
@@ -173,7 +192,7 @@ export function createConsumptionViewModel() {
       return { ...c, mergedModels };
     });
 
-    const rawTopWorkspaces = Array.isArray(cons.topWorkspaces) ? cons.topWorkspaces : [];
+    const rawTopWorkspaces = needRanking && Array.isArray(cons.topWorkspaces) ? cons.topWorkspaces : [];
     const allWorkspaceMergedModels = [];
     const topWorkspacesWithModels = rawTopWorkspaces.map((w) => {
       const mergedModels = mergeAndSortBucketModels(w.models);
@@ -183,7 +202,7 @@ export function createConsumptionViewModel() {
       return { ...w, isWorkspaceRow: true, mergedModels };
     });
 
-    const rawSources = cons.sourcesBreakdown || [];
+    const rawSources = needSources ? cons.sourcesBreakdown || [] : [];
     const sourcesTotalTok = rawSources.reduce((s, x) => s + Number(x.totalTokens || 0), 0);
     const allSourceMergedModels = [];
     const sourcesWithModels = rawSources.map((s) => {
@@ -194,11 +213,14 @@ export function createConsumptionViewModel() {
       return { ...s, mergedModels };
     });
 
-    const monthlySeries = cons.monthlySeries || [];
-    const monthlyDisplayKey = `${displaySettings.modelDisplayMode}|${displaySettings.showUpstreamModel ? 1 : 0}`;
+    const monthlySeries = needMonthly ? cons.monthlySeries || [] : [];
+    const monthlyDisplayKey = buildModelDisplaySettingsSig(displaySettings);
     let monthsMergedModels;
     let allMonthMergedModels;
-    if (
+    if (!needMonthly) {
+      monthsMergedModels = [];
+      allMonthMergedModels = [];
+    } else if (
       cachedMonthlySeriesRef === monthlySeries &&
       cachedMonthlyDisplayKey === monthlyDisplayKey &&
       cachedMonthsMergedModels &&
@@ -221,16 +243,22 @@ export function createConsumptionViewModel() {
       cachedAllMonthMergedModels = allMonthMergedModels;
     }
 
-    const rawTrendSeries = cons.trendSeries || [];
-    const allTrendMergedModels = [];
-    const trendMergedByIdx = rawTrendSeries.map((slot) => {
-      if (!Array.isArray(slot?.models) || slot.models.length === 0) return null;
-      const merged = mergeAndSortBucketModels(slot.models);
-      for (const m of merged) {
-        allTrendMergedModels.push(m);
-      }
-      return merged;
-    });
+    const rawTrendSeries = needTrend ? cons.trendSeries || [] : [];
+    const trendKey = JSON.stringify([localeSig, monthlyDisplayKey]);
+    if (cachedTrend?.series !== rawTrendSeries || cachedTrend.key !== trendKey ||
+        cachedTrend.trendMergedByIdx.length !== rawTrendSeries.length) {
+      const trendSeeds = new Set();
+      const trendMergedByIdx = rawTrendSeries.map((slot) => {
+        if (!Array.isArray(slot?.models) || slot.models.length === 0) return null;
+        const merged = mergeAndSortBucketModels(slot.models);
+        for (const m of merged) {
+          trendSeeds.add(getCanonicalModelColorSeed(m));
+        }
+        return merged;
+      });
+      cachedTrend = { series: rawTrendSeries, key: trendKey, allTrendMergedModels: [...trendSeeds], trendMergedByIdx };
+    }
+    const { allTrendMergedModels, trendMergedByIdx } = cachedTrend;
 
     const modelColorMap = buildDeterministicModelColorMap([
       ...models,

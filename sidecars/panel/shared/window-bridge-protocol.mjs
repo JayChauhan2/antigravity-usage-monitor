@@ -57,8 +57,11 @@ export const BRIDGE_API_ROUTE_DEFS = Object.freeze([
   Object.freeze({ path: '/api/host-i18n', method: 'POST', action: 'host_i18n_action' }),
   Object.freeze({ path: '/api/network-proxy', method: 'GET', action: 'network_proxy_get' }),
   Object.freeze({ path: '/api/network-proxy', method: 'POST', action: 'network_proxy_action' }),
+  Object.freeze({ path: '/api/developer-radar', method: 'GET', action: 'developer_radar_get' }),
+  Object.freeze({ path: '/api/developer-radar', method: 'POST', action: 'developer_radar_action' }),
   Object.freeze({ path: '/api/sessions/list', method: 'POST', action: 'sessions_list_page' }),
   Object.freeze({ path: '/api/sessions/list', method: 'GET', action: 'sessions_list' }),
+  Object.freeze({ path: '/api/sessions/search', method: 'GET', action: 'sessions_search' }),
   Object.freeze({
     path: '/api/sessions/cleanup-preview',
     method: 'POST',
@@ -71,6 +74,11 @@ export const BRIDGE_API_ROUTE_DEFS = Object.freeze([
     action: 'sessions_redact_ledger',
   }),
   Object.freeze({ path: '/api/sessions/reveal', method: 'POST', action: 'sessions_reveal' }),
+  Object.freeze({
+    path: '/api/prompt-cache/auto-compact',
+    method: 'POST',
+    action: 'prompt_cache_auto_compact',
+  }),
 ]);
 
 export const BRIDGE_API_PATHS = Object.freeze(BRIDGE_API_ROUTE_DEFS.map((r) => r.path));
@@ -154,7 +162,7 @@ export function isForceTopbarOverlay(bridge = readInjectedWindowBridge()) {
 const ANTIGRAVITY_IDE_WORKBENCH_URL_RE =
   /^vscode-file:\/\/vscode-app\/.+\/workbench(?:\.esm|-jetski-agent)?\.html(?:[?#]|$)/i;
 const ANTIGRAVITY_DESKTOP_LOOPBACK_URL_RE =
-  /^https:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?:\/|$)/i;
+  /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?:\/|$)/i;
 
 /**
  * 在主窗口浮层模式下识别当前正在操作的 Antigravity 宿主产品（`'desktop'` 或 `'ide'`），
@@ -169,7 +177,16 @@ export function detectCurrentAntigravityHostProduct(rawHref = '') {
   ).trim();
   if (!href || isVsCodeHostUrl(href)) return 'auto';
   if (ANTIGRAVITY_IDE_WORKBENCH_URL_RE.test(href)) return 'ide';
-  if (ANTIGRAVITY_DESKTOP_LOOPBACK_URL_RE.test(href)) return 'desktop';
+  if (ANTIGRAVITY_DESKTOP_LOOPBACK_URL_RE.test(href)) {
+    if (/^https:\/\//i.test(href)) return 'desktop';
+    if (
+      rawHref ||
+      (typeof window !== 'undefined' &&
+        (Boolean(readInjectedWindowBridge()) || Boolean(window.__APP_CONFIG__)))
+    ) {
+      return 'desktop';
+    }
+  }
   return 'auto';
 }
 

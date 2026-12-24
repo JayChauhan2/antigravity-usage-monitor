@@ -1,10 +1,9 @@
 /**
- * @fileoverview Application Network Proxy store actions (`networkProxyActions.js`).
+ * @fileoverview Plugin Network Proxy store actions (`networkProxyActions.js`).
  */
 
 import { assertRequestContext } from '../core/httpClient.js';
 import {
-  postNetworkProxyRelaunch,
   postNetworkProxyTest,
   requestNetworkProxyStatus,
 } from '../api/networkProxyApi.js';
@@ -29,13 +28,6 @@ export async function fetchNetworkProxyStatus({ refresh = false } = {}) {
 export async function testNetworkProxyConnectivity(payload = {}) {
   const context = captureEndpointContext();
   const res = await postNetworkProxyTest(payload, context);
-  assertRequestContext(context);
-  return res;
-}
-
-export async function relaunchHostWithNetworkProxy(payload = {}) {
-  const context = captureEndpointContext();
-  const res = await postNetworkProxyRelaunch(payload, context);
   assertRequestContext(context);
   return res;
 }

@@ -16,7 +16,6 @@ import {
 import { basename, join } from 'node:path';
 import { homedir } from 'node:os';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { NETWORK_PROXY_MANAGED_ENV_KEY } from '../proxy/system-proxy.mjs';
 
 export const MACOS_MANAGED_WRAPPER_KEY = 'com.yuhuan.usageMonitor.managedWrapper';
 
@@ -754,19 +753,9 @@ export async function relaunchPosixHost(
   targetKind,
   cleanStaleFiles,
   cleanEnv,
-  { resolvedProxyProfile = null, includeDebugPort = true } = {}
+  { includeDebugPort = true } = {}
 ) {
   const spawner = spawnFn || spawnDetachedProcess;
-  const posixProxyEnv = resolvedProxyProfile?.active
-    ? {
-        AGY_PROXY_URL: resolvedProxyProfile.url,
-        AGY_PROXY_BYPASS: resolvedProxyProfile.bypass,
-        AGY_PROXY_SPEC: resolvedProxyProfile.specKey,
-        AGY_PROXY_CHROME_SERVER: resolvedProxyProfile.chromiumServer,
-        AGY_PROXY_CHROME_BYPASS: resolvedProxyProfile.chromiumBypass,
-        AGY_PROXY_FORCE_HTTP1: resolvedProxyProfile.forceHttp1 ? '1' : '0',
-      }
-    : {};
 
   if (platform === 'darwin') {
     const appTarget = hostInfo.appBundlePath || hostInfo.executablePath;
@@ -779,17 +768,7 @@ export async function relaunchPosixHost(
       ? `${hostInfo.appBundlePath.replace(/\/+$/, '')}/Contents/MacOS/`
       : '';
     const debugArgPart = includeDebugPort ? '--remote-debugging-port=0' : '';
-    const darwinLaunchCmd = resolvedProxyProfile?.active
-      ? [
-          'p_url="$AGY_PROXY_URL"; p_bypass="$AGY_PROXY_BYPASS"; p_spec="$AGY_PROXY_SPEC"; p_chrome="$AGY_PROXY_CHROME_SERVER"; p_cbypass="$AGY_PROXY_CHROME_BYPASS"; p_h1="$AGY_PROXY_FORCE_HTTP1"',
-          'unset AGY_PROXY_URL AGY_PROXY_BYPASS AGY_PROXY_SPEC AGY_PROXY_CHROME_SERVER AGY_PROXY_CHROME_BYPASS AGY_PROXY_FORCE_HTTP1',
-          `export HTTP_PROXY="$p_url" HTTPS_PROXY="$p_url" ALL_PROXY="$p_url" http_proxy="$p_url" https_proxy="$p_url" all_proxy="$p_url" NO_PROXY="$p_bypass" no_proxy="$p_bypass" ${NETWORK_PROXY_MANAGED_ENV_KEY}="$p_spec"`,
-          'gd_clean=""; old_ifs="$IFS"; IFS=","; for tok in $GODEBUG; do [ -n "$tok" ] && [ "$tok" != "http2client=0" ] && gd_clean="${gd_clean:+$gd_clean,}$tok"; done; IFS="$old_ifs"; if [ "$p_h1" = "1" ]; then gd_clean="${gd_clean:+$gd_clean,}http2client=0"; fi; if [ -n "$gd_clean" ]; then export GODEBUG="$gd_clean"; else unset GODEBUG; fi',
-          `set -- --env "HTTP_PROXY=$p_url" --env "HTTPS_PROXY=$p_url" --env "ALL_PROXY=$p_url" --env "http_proxy=$p_url" --env "https_proxy=$p_url" --env "all_proxy=$p_url" --env "NO_PROXY=$p_bypass" --env "no_proxy=$p_bypass" --env "${NETWORK_PROXY_MANAGED_ENV_KEY}=$p_spec"`,
-          'if [ -n "$GODEBUG" ]; then set -- "$@" --env "GODEBUG=$GODEBUG"; fi',
-          `open -n -a "$AGY_RELAUNCH_APP" "$@" --args ${debugArgPart ? `${debugArgPart} ` : ''}"--proxy-server=$p_chrome" "--proxy-bypass-list=$p_cbypass" >/dev/null 2>&1 || open -n -a "$AGY_RELAUNCH_APP" --args ${debugArgPart ? `${debugArgPart} ` : ''}"--proxy-server=$p_chrome" "--proxy-bypass-list=$p_cbypass" >/dev/null 2>&1`,
-        ].join('; ')
-      : `open -n -a "$AGY_RELAUNCH_APP"${debugArgPart ? ` --args ${debugArgPart}` : ''} >/dev/null 2>&1 || open -a "$AGY_RELAUNCH_APP"${debugArgPart ? ` --args ${debugArgPart}` : ''} >/dev/null 2>&1`;
+    const darwinLaunchCmd = `open -n -a "$AGY_RELAUNCH_APP"${debugArgPart ? ` --args ${debugArgPart}` : ''} >/dev/null 2>&1 || open -a "$AGY_RELAUNCH_APP"${debugArgPart ? ` --args ${debugArgPart}` : ''} >/dev/null 2>&1`;
     const shScript = [
       'sleep 0.45',
       'find_main_pids() { if [ -n "$AGY_BUNDLE_MACOS" ]; then ps -axo pid=,command= 2>/dev/null | awk -v self="$$" \'BEGIN { pat = ENVIRON["AGY_BUNDLE_MACOS"] } $1 != self && index($0, pat) > 0 && tolower($0) !~ /helper/ { print $1 }\'; else pgrep -ax "$AGY_APP_NAME" 2>/dev/null || true; fi; }',
@@ -805,7 +784,6 @@ export async function relaunchPosixHost(
     await spawner('/bin/sh', ['-c', shScript], {
       env: {
         ...cleanEnv,
-        ...posixProxyEnv,
         AGY_APP_NAME: appName,
         AGY_RELAUNCH_APP: appTarget,
         AGY_BUNDLE_MACOS: bundleMacOsPrefix,
@@ -815,7 +793,6 @@ export async function relaunchPosixHost(
     return {
       ok: true,
       relaunching: true,
-      proxyActive: Boolean(resolvedProxyProfile?.active),
       product: targetKind,
       platform,
       executablePath: appTarget,
@@ -825,15 +802,7 @@ export async function relaunchPosixHost(
   const procLeaf =
     basename(hostInfo.executablePath) || (targetKind === 'ide' ? 'antigravity-ide' : 'antigravity');
   const linuxDebugPart = includeDebugPort ? '--remote-debugging-port=0' : '';
-  const linuxLaunchCmd = resolvedProxyProfile?.active
-    ? [
-        'p_url="$AGY_PROXY_URL"; p_bypass="$AGY_PROXY_BYPASS"; p_spec="$AGY_PROXY_SPEC"; p_chrome="$AGY_PROXY_CHROME_SERVER"; p_cbypass="$AGY_PROXY_CHROME_BYPASS"; p_h1="$AGY_PROXY_FORCE_HTTP1"',
-        'unset AGY_PROXY_URL AGY_PROXY_BYPASS AGY_PROXY_SPEC AGY_PROXY_CHROME_SERVER AGY_PROXY_CHROME_BYPASS AGY_PROXY_FORCE_HTTP1',
-        `export HTTP_PROXY="$p_url" HTTPS_PROXY="$p_url" ALL_PROXY="$p_url" http_proxy="$p_url" https_proxy="$p_url" all_proxy="$p_url" NO_PROXY="$p_bypass" no_proxy="$p_bypass" ${NETWORK_PROXY_MANAGED_ENV_KEY}="$p_spec"`,
-        'gd_clean=""; old_ifs="$IFS"; IFS=","; for tok in $GODEBUG; do [ -n "$tok" ] && [ "$tok" != "http2client=0" ] && gd_clean="${gd_clean:+$gd_clean,}$tok"; done; IFS="$old_ifs"; if [ "$p_h1" = "1" ]; then gd_clean="${gd_clean:+$gd_clean,}http2client=0"; fi; if [ -n "$gd_clean" ]; then export GODEBUG="$gd_clean"; else unset GODEBUG; fi',
-        `nohup "$AGY_RELAUNCH_EXE" ${linuxDebugPart ? `${linuxDebugPart} ` : ''}"--proxy-server=$p_chrome" "--proxy-bypass-list=$p_cbypass" >/dev/null 2>&1 &`,
-      ].join('; ')
-    : `nohup "$AGY_RELAUNCH_EXE"${linuxDebugPart ? ` ${linuxDebugPart}` : ''} >/dev/null 2>&1 &`;
+  const linuxLaunchCmd = `nohup "$AGY_RELAUNCH_EXE"${linuxDebugPart ? ` ${linuxDebugPart}` : ''} >/dev/null 2>&1 &`;
   const linuxScript = [
     'sleep 0.45',
     'uid="$(id -u)"',
@@ -850,7 +819,6 @@ export async function relaunchPosixHost(
   await spawner('/bin/sh', ['-c', linuxScript], {
     env: {
       ...cleanEnv,
-      ...posixProxyEnv,
       AGY_RELAUNCH_EXE: hostInfo.executablePath,
       AGY_PROC_NAME: procLeaf,
       AGY_STALE_PORT_FILES: cleanStaleFiles.join(':'),
@@ -859,7 +827,6 @@ export async function relaunchPosixHost(
   return {
     ok: true,
     relaunching: true,
-    proxyActive: Boolean(resolvedProxyProfile?.active),
     product: targetKind,
     platform,
     executablePath: hostInfo.executablePath,

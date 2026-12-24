@@ -113,23 +113,24 @@ test('SettingsStructureTab wide: shows both columns and restores the selected pr
   );
   const tab = SettingsStructureTab();
   try {
-    const { mountSection, cliSection, hoverSection, overviewSection, stepsSection, canvasMenu } = tab.refs;
-    const cards = [mountSection.el, cliSection.el, hoverSection.el, overviewSection.el, stepsSection.el];
+    const { mountSection, cliSection, hoverSection, overviewSection, consumptionSection, stepsSection, canvasMenu } = tab.refs;
+    const cards = [mountSection.el, cliSection.el, hoverSection.el, overviewSection.el, consumptionSection.el, stepsSection.el];
     const shown = () => cards.filter((card) => !card.hasAttribute('hidden'));
     const main = tab.el.querySelector('.settings-col.is-main');
     const side = tab.el.querySelector('.settings-col.is-side');
     assert.deepEqual(tab.el.children, [main, side, canvasMenu.el]);
-    assert.deepEqual(main.children, [overviewSection.el, stepsSection.el]);
+    assert.deepEqual(main.children, [overviewSection.el, consumptionSection.el, stepsSection.el]);
     assert.deepEqual(side.children, [mountSection.el, cliSection.el, hoverSection.el]);
     assert.equal(cliSection.el.hasAttribute('hidden'), true);
     tab.refs.renderSettings({ enableCliStatusLine: true }, null, 'win32', { installed: true });
     assert.deepEqual(shown(), cards);
 
-    const { capsulePreviewWidget, hoverPreviewHost, overviewPreviewHost, stepTablePreview } = tab.refs;
+    const { capsulePreviewWidget, hoverPreviewHost, overviewPreviewHost, consumptionPreviewHost, stepTablePreview } = tab.refs;
     const previews = [
       testContext.mock.method(capsulePreviewWidget.refs, 'update'),
       testContext.mock.method(hoverPreviewHost, 'update'),
       testContext.mock.method(overviewPreviewHost, 'update'),
+      testContext.mock.method(consumptionPreviewHost, 'render'),
       testContext.mock.method(stepTablePreview.refs, 'renderStepTable'),
     ];
     const refreshCounts = () => previews.map((preview) => preview.mock.callCount());
@@ -142,7 +143,7 @@ test('SettingsStructureTab wide: shows both columns and restores the selected pr
     assert.equal(closeMenu.mock.callCount(), 1);
     assert.deepEqual(tab.el.children, [...cards, canvasMenu.el]);
     assert.deepEqual(shown(), [hoverSection.el]);
-    assert.deepEqual(refreshCounts(), [0, 1, 0, 0]);
+    assert.deepEqual(refreshCounts(), [0, 1, 0, 0, 0]);
     assert.equal(pauseOverview.mock.callCount(), 1);
     assert.equal(hideStepTip.mock.callCount(), 1);
     assert.equal(uiStore.getState().settingsStructureTab, 'hover');
@@ -151,7 +152,7 @@ test('SettingsStructureTab wide: shows both columns and restores the selected pr
     setWidth(1200);
     assert.equal(closeMenu.mock.callCount(), 2);
     assert.deepEqual(shown(), cards);
-    assert.deepEqual(refreshCounts(), [1, 2, 1, 1]);
+    assert.deepEqual(refreshCounts(), [1, 2, 1, 1, 1]);
     assert.equal(resumeOverview.mock.callCount(), 1);
     assert.equal(hideStepTip.mock.callCount(), 1);
   } finally {

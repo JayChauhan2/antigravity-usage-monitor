@@ -3,13 +3,14 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
+import './isolated-telemetry-env.mjs';
 import {
   lsRuntimeEndpoint,
   setLsRuntimeEndpoint,
@@ -17,22 +18,43 @@ import {
 import { classifyDevToolsPortProduct, createDevToolsPortProber } from '../backend/host/devtools-port-probe.mjs';
 import {
   clearRemoteEndpointRegistry,
+  getEndpointCacheStore,
+  getEndpointQuotaCache,
   getRegisteredRemoteEndpoint,
+  isTrueRemoteEndpoint,
   registerRemoteEndpoint,
   resolveEndpointContext,
   setRemoteWindowRpcInvoker,
 } from '../backend/upstream/endpoints.mjs';
+import { discoverAntigravityLsEndpoint } from '../backend/upstream/discovery.mjs';
+import { mergeLocalAndHubSummaries } from '../backend/scanner/local-sources.mjs';
+import { executeAccountCredentialAction } from '../backend/api/accounts.mjs';
+import { executeSessionsSearchAction } from '../backend/api/sessions.mjs';
+import { localSummaryMemo } from '../backend/storage/sqlite/native-summary.mjs';
 import { IDE_SSH_REMOTE_PROBE_SH, parseRemoteProbeCapabilities } from '../backend/remote/ssh-probe.mjs';
 import { createIdeRemoteSshCoordinator } from '../backend/remote/ide-ssh.mjs';
 import { callLsRpc } from '../backend/upstream/rpc.mjs';
 import { normalizeFullSettings } from '../backend/settings/schema.mjs';
 import { buildTelemetryPayloadInternal } from '../backend/telemetry/service.mjs';
+import { getCompletedTelemetrySnapshot } from '../backend/telemetry/fast-scopes.mjs';
+import {
+  getQuotaReservationLogSnapshot,
+  resetQuotaReservationState,
+  updatePoolQuotaReservationEstimates,
+} from '../backend/quota/reservation-tracker.mjs';
+import {
+  resetExternalChannelBindingsState,
+  resolveExternalChannelBindings,
+} from '../backend/quota/account-history.mjs';
+import { resetLocalCacheRebuildState } from '../backend/scanner/background-drain.mjs';
 import {
   createWindowBridgeController,
 } from '../backend/bridge/controller.mjs';
 import {
+  createLocalVsCodeSupportCache,
   hasLocalAgyCli,
   hasLocalAgyCliPlugin,
+  hasVsCodeAntigravitySupport,
   resolveVsCodeDevToolsPortCandidates,
 } from '../backend/host/vscode-support.mjs';
 import {
@@ -52,26 +74,47 @@ import {
 import { I18N_DICTIONARIES } from '../src/i18n/index.js';
 import { I18N_MESSAGES_EN_US } from '../src/i18n/en-US.js';
 import { extractHostRouteCascadeId } from '../src/core/hostRoute.js';
+import { isEquivalentTelemetry } from '../src/store/telemetryReconcile.js';
 
-test('VS Code settings schema, portable backup, and all supported i18n locales support vsCodeMountMode', () => {
+test('VS Code settings schema, portable backup, and all supported i18n locales support vsCodeMountMode and enableVsCodeIntegration', () => {
   const def = normalizeFullSettings({});
   assert.equal(def.vsCodeMountMode, 'composer');
   assert.equal(def.windowMountMode, 'dual');
+  assert.equal(def.enableVsCodeIntegration, true);
   assert.equal(normalizeFullSettings({ vsCodeMountMode: 'sidebar' }).vsCodeMountMode, 'composer');
   assert.equal(normalizeFullSettings({ vsCodeMountMode: 'dual' }).vsCodeMountMode, 'dual');
   assert.equal(normalizeFullSettings({ vsCodeMountMode: 'topbar' }).vsCodeMountMode, 'dual');
+  assert.equal(normalizeFullSettings({ enableVsCodeIntegration: false }).enableVsCodeIntegration, false);
+  assert.equal(normalizeFullSettings({ enableVsCodeIntegration: 'off' }).enableVsCodeIntegration, false);
+  assert.equal(normalizeFullSettings({ enableVsCodeIntegration: 'on' }).enableVsCodeIntegration, true);
 
-  const exported = buildExportableSettingsJson({ vsCodeMountMode: 'dual', windowMountMode: 'sidebar' });
+  const exported = buildExportableSettingsJson({
+    vsCodeMountMode: 'dual',
+    windowMountMode: 'sidebar',
+    enableVsCodeIntegration: false,
+  });
   const imported = parseImportedSettingsJson(exported);
   assert.equal(imported.ok, true);
   assert.equal(imported.patch.vsCodeMountMode, 'dual');
   assert.equal(imported.patch.windowMountMode, 'sidebar');
+  assert.equal(imported.patch.enableVsCodeIntegration, false);
+
+  assert.equal(
+    isEquivalentTelemetry(
+      { settings: { enableVsCodeIntegration: true }, conversations: [], quotas: { pools: [] } },
+      { settings: { enableVsCodeIntegration: false }, conversations: [], quotas: { pools: [] } }
+    ),
+    false,
+    'isEquivalentTelemetry must detect enableVsCodeIntegration toggles'
+  );
 
   const locales = Object.values(I18N_DICTIONARIES);
   const baseKeys = Object.keys(I18N_MESSAGES_EN_US).sort();
   for (const dict of locales) {
     assert.ok(dict['settings.str.mountVsCodeComposer'], 'missing mountVsCodeComposer');
     assert.ok(dict['settings.str.mountVsCodeTopbar'], 'missing mountVsCodeTopbar');
+    assert.ok(dict['settings.oth.vsCodeIntegrationLabel'], 'missing vsCodeIntegrationLabel');
+    assert.ok(dict['settings.oth.vsCodeIntegrationDesc'], 'missing vsCodeIntegrationDesc');
     assert.deepEqual(Object.keys(dict).sort(), baseKeys);
   }
 });
@@ -1786,4 +1829,816 @@ test('P2-3, P3-1 & P3-3: syncAllWindows recovers after rejection, VS Code stable
   assert.equal(fail2.reason, 'handshake_failed');
   assert.equal(tunnels[0].closed, true, 'stale tunnel must be closed on handshake_failed');
   coord.disposeAll();
+});
+
+test('local VS Code Hub (isLocalVsCode) uses local summaries & shared cache when GetAllCascadeTrajectories returns {}, while keeping quota cache isolated and local APIs enabled', async (t) => {
+  const savedSummaryMemo = {
+    available: localSummaryMemo.available,
+    sig: localSummaryMemo.sig,
+    summariesObj: localSummaryMemo.summariesObj,
+    sideQuestionParents: localSummaryMemo.sideQuestionParents,
+    refreshedAtMs: localSummaryMemo.refreshedAtMs,
+    byId: new Map(localSummaryMemo.byId),
+  };
+  const localStore = getEndpointCacheStore(null);
+  const sampleCid = '99999999-aaaa-bbbb-cccc-111111111111';
+  const liveHubCid = '88888888-aaaa-bbbb-cccc-222222222222';
+  const nowIso = new Date().toISOString();
+  const prevLocalEntry = localStore.getCachedTrajectory(sampleCid);
+  t.after(() => {
+    clearRemoteEndpointRegistry();
+    localSummaryMemo.available = savedSummaryMemo.available;
+    localSummaryMemo.sig = savedSummaryMemo.sig;
+    localSummaryMemo.summariesObj = savedSummaryMemo.summariesObj;
+    localSummaryMemo.sideQuestionParents = savedSummaryMemo.sideQuestionParents;
+    localSummaryMemo.refreshedAtMs = savedSummaryMemo.refreshedAtMs;
+    localSummaryMemo.byId.clear();
+    for (const [k, v] of savedSummaryMemo.byId.entries()) localSummaryMemo.byId.set(k, v);
+    if (prevLocalEntry) localStore.setCachedTrajectory(sampleCid, prevLocalEntry);
+    else localStore.removeCachedTrajectory(sampleCid);
+  });
+
+  // 1. Verify mergeLocalAndHubSummaries zero-copy identity on {} and live status overlay
+  const baseSummaries = {
+    [sampleCid]: {
+      summary: 'Desktop Stored Session',
+      stepCount: 4,
+      status: 'CASCADE_RUN_STATUS_IDLE',
+      lastModifiedTime: '2026-12-16T10:00:00.000Z',
+      annotations: { title: 'Desktop Stored Session' },
+      workspaces: [{ workspaceFolderAbsoluteUri: 'file:///workspace/demo' }],
+    },
+  };
+  assert.strictEqual(
+    mergeLocalAndHubSummaries(baseSummaries, {}),
+    baseSummaries,
+    'empty hub summaries must return original local summary reference for WeakMap reuse'
+  );
+  const overlaid = mergeLocalAndHubSummaries(baseSummaries, {
+    [sampleCid]: {
+      stepCount: 5,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      lastModifiedTime: '2026-12-16T10:05:00.000Z',
+    },
+    [liveHubCid]: {
+      summary: 'Fresh VS Code Chat',
+      stepCount: 1,
+      status: 'CASCADE_RUN_STATUS_RUNNING',
+      lastModifiedTime: '2026-12-16T10:06:00.000Z',
+    },
+  });
+  assert.equal(overlaid[sampleCid].status, 'CASCADE_RUN_STATUS_RUNNING');
+  assert.equal(overlaid[sampleCid].stepCount, 5);
+  assert.equal(overlaid[sampleCid].annotations?.title, 'Desktop Stored Session');
+  assert.equal(overlaid[sampleCid].workspaces?.[0]?.workspaceFolderAbsoluteUri, 'file:///workspace/demo');
+  assert.equal(overlaid[liveHubCid]?.summary, 'Fresh VS Code Chat');
+
+  // 2. Live mock VS Code Hub that returns {} for GetAllCascadeTrajectories (2.34+ fresh-start behavior)
+  //    and reports official Gemini weekly quota (5 days left, 83.8% used).
+  const future5hIso = new Date(Date.now() + 5 * 3600 * 1000).toISOString();
+  const futureWeeklyIso = new Date(Date.now() + 5 * 24 * 3600 * 1000).toISOString();
+  let holdNextUserStatus = null;
+  const server = http.createServer((req, res) => {
+    const method = req.url.split('/').at(-1);
+    const finish = () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (method === 'GetUserStatus') {
+        res.end(
+          JSON.stringify({
+            userStatus: {
+              name: 'VSCode Local',
+              email: 'vsc-local@example.com',
+              userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+            },
+          })
+        );
+        return;
+      }
+      if (method === 'RetrieveUserQuotaSummary') {
+        res.end(
+          JSON.stringify({
+            groups: [
+              {
+                displayName: 'Gemini Models',
+                buckets: [
+                  { window: '5h', remainingFraction: 1, resetTime: future5hIso },
+                  { window: 'weekly', remainingFraction: 0.162, resetTime: futureWeeklyIso },
+                ],
+              },
+            ],
+          })
+        );
+        return;
+      }
+      if (method === 'GetAllCascadeTrajectories') {
+        res.end(JSON.stringify({}));
+        return;
+      }
+      res.end(JSON.stringify({}));
+    };
+    if (method === 'GetUserStatus' && typeof holdNextUserStatus === 'function') {
+      const hook = holdNextUserStatus;
+      holdNextUserStatus = null;
+      hook(finish);
+      return;
+    }
+    finish();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  const vscodeEp = registerRemoteEndpoint({
+    id: `remote:vscode-local-http-${port}`,
+    origin: `http://127.0.0.1:${port}`,
+    baseUrl: `http://127.0.0.1:${port}`,
+    csrfToken: 'vsc-token',
+    wsUrl: `ws://127.0.0.1:9999/devtools/page/vsc-${port}`,
+    label: 'VS Code',
+    isLocalVsCode: true,
+    tier1Verified: true,
+  });
+  const sshEp = registerRemoteEndpoint({
+    id: 'remote:ssh-box-unit',
+    origin: 'http://127.0.0.1:59999',
+    baseUrl: 'http://127.0.0.1:59999',
+    csrfToken: 'ssh-token',
+    wsUrl: 'ws://127.0.0.1:9999/devtools/page/ssh-box',
+    label: 'ssh-box',
+    stableHostKey: 'ssh-box-unit',
+  });
+
+  assert.equal(isTrueRemoteEndpoint(vscodeEp), false);
+  assert.equal(isTrueRemoteEndpoint(sshEp), true);
+  assert.equal(resolveEndpointContext(vscodeEp.id).isTrueRemote, false);
+  assert.equal(resolveEndpointContext(vscodeEp.id).isLocalVsCode, true);
+  assert.equal(resolveEndpointContext(sshEp.id).isTrueRemote, true);
+  assert.equal(getEndpointCacheStore(vscodeEp).endpointId, 'local');
+  assert.equal(getEndpointCacheStore(sshEp).endpointId, sshEp.id);
+  assert.notStrictEqual(getEndpointQuotaCache(vscodeEp), getEndpointQuotaCache(null));
+
+  // Seed local summary snapshot + matching cached trajectory
+  localSummaryMemo.available = true;
+  localSummaryMemo.sig = 'test-vscode-local-summary';
+  localSummaryMemo.refreshedAtMs = Date.now();
+  localSummaryMemo.summariesObj = {
+    [sampleCid]: {
+      summary: 'Existing Local Session',
+      stepCount: 2,
+      status: 'CASCADE_RUN_STATUS_IDLE',
+      lastModifiedTime: nowIso,
+      annotations: { title: 'Existing Local Session' },
+    },
+  };
+  localSummaryMemo.sideQuestionParents = {};
+  localSummaryMemo.byId.clear();
+  localSummaryMemo.byId.set(sampleCid, {
+    title: 'Existing Local Session',
+    stepCount: 2,
+    status: 'CASCADE_RUN_STATUS_IDLE',
+    lastModifiedTime: nowIso,
+    lastModifiedMs: Date.now(),
+  });
+  localStore.setCachedTrajectory(sampleCid, {
+    signature: `2:2:${nowIso}`,
+    title: 'Existing Local Session',
+    accountName: 'vsc-local@example.com',
+    appSource: 'standalone',
+    lastModifiedMs: Date.now(),
+    rawStepCount: 2,
+    subagentRefs: [],
+    turnRailTelemetry: true,
+    anomalyTelemetry: 2,
+    contextGroupsTelemetry: 3,
+    contextDetailsTelemetry: 1,
+    contextLimitTelemetry: true,
+    speedClearedTelemetry: true,
+    imageGenTelemetry: true,
+    steps: [
+      {
+        index: 1,
+        modelKey: 'MODEL_PLACEHOLDER_M535',
+        inputTokens: 1200,
+        cacheReadTokens: 800,
+        outputTokens: 150,
+        thinkingTokens: 50,
+        createdAtMs: Date.now(),
+      },
+    ],
+  });
+
+  resetQuotaReservationState();
+  resetExternalChannelBindingsState();
+  t.after(() => {
+    resetQuotaReservationState();
+    resetExternalChannelBindingsState();
+  });
+
+  // Pre-seed local reservation bucket & external channel binding under 'local' for the same account
+  updatePoolQuotaReservationEstimates({
+    endpointId: 'local',
+    accountScope: 'vsc-local@example.com',
+    planTier: 'pro',
+    quotaPoolsMap: new Map([
+      [
+        'Gemini',
+        {
+          poolKey: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          usedPct: 0,
+          remainingFraction: 1,
+          resetTime: future5hIso,
+          weeklyUsedPct: 83.8,
+          weeklyRemainingFraction: 0.162,
+          weeklyResetTime: futureWeeklyIso,
+        },
+      ],
+    ]),
+    poolCycleStats: new Map(),
+    nowMs: Date.now() - 10_000,
+  });
+  resolveExternalChannelBindings({
+    endpointId: 'local',
+    detectedExternalCatalog: new Map([['external_custom', { sources: ['local-proxy'], models: ['proxy-1'] }]]),
+    hasAuthoritativeCatalog: true,
+    accountScope: 'vsc-local@example.com',
+  });
+
+  const payload = await buildTelemetryPayloadInternal('', false, {
+    endpoint: vscodeEp,
+    range: 'today',
+  });
+  assert.equal(payload.endpoint.id, vscodeEp.id);
+  assert.equal(payload.endpoint.isRemote, false);
+  assert.equal(payload.account.email, 'vsc-local@example.com');
+  assert.ok(
+    payload.conversations.some((c) => c.cascadeId === sampleCid),
+    'local VS Code endpoint must surface local summary conversations even when Hub GetAllCascadeTrajectories returns {}'
+  );
+  assert.equal(payload.activeConversation.cascadeId, sampleCid);
+  assert.equal(payload.activeConversation.stepCount, 1);
+
+  // Weekly Gemini quota pool must immediately reflect full local trajectory cost without clicking historical chats
+  const geminiPool = (payload.quotas?.pools || []).find((p) => p.family === 'Gemini');
+  assert.ok(geminiPool, 'Gemini quota pool should be present');
+  assert.ok(
+    Number(geminiPool.cycleWeekly?.tokens || 0) >= 2150,
+    'local VS Code weekly pool total must include shared local ledger steps'
+  );
+  assert.ok(
+    Number(geminiPool.cycleWeekly?.costUsd || 0) > 0,
+    'local VS Code weekly pool cost must be populated from shared local ledger'
+  );
+
+  // Reservation tracker must reuse local::<email> bucket instead of forking an ephemeral remote:vscode-local-* key
+  const resSnap = getQuotaReservationLogSnapshot();
+  const weeklyGeminiBuckets = (resSnap.buckets || []).filter(
+    (b) => b.pool === 'Gemini' && b.win === 'weekly'
+  );
+  assert.equal(
+    weeklyGeminiBuckets.length,
+    1,
+    'local VS Code must share local::<email> reservation bucket rather than creating an ephemeral port bucket'
+  );
+
+  // External channel bindings must also reuse 'local' instead of forking under vscodeEp.id
+  assert.ok(
+    String(
+      getCompletedTelemetrySnapshot(vscodeEp.id)?.aggContext?.modelInputs
+        ?.externalChannelBindingsSig || ''
+    ).includes('external_custom:1'),
+    'local VS Code must read shared local external_channel_bindings'
+  );
+  const afterBindingCheck = resolveExternalChannelBindings({
+    endpointId: vscodeEp.id,
+    detectedExternalCatalog: new Map(),
+    hasAuthoritativeCatalog: false,
+    accountScope: 'vsc-local@example.com',
+  });
+  assert.equal(
+    afterBindingCheck.bindings.external_custom?.active || false,
+    false,
+    'local VS Code telemetry must not create ephemeral external_channel_bindings entries under remote:vscode-local-*'
+  );
+
+  // Local VS Code must expose cacheRebuild progress and obey localRebuildGeneration stale-snapshot guard
+  assert.ok(payload.cacheRebuild && typeof payload.cacheRebuild === 'object');
+  const stalePollPromise = new Promise((resolve) => {
+    holdNextUserStatus = (finish) => {
+      resetLocalCacheRebuildState({ totalHint: 1, armed: true });
+      finish();
+    };
+    buildTelemetryPayloadInternal('', true, { endpoint: vscodeEp, range: 'today' }).then(resolve);
+  });
+  await stalePollPromise;
+  const cachedSnapAfterBump = getCompletedTelemetrySnapshot(vscodeEp.id);
+  assert.equal(
+    cachedSnapAfterBump?.basePayload?.endpoint?.id === vscodeEp.id &&
+      cachedSnapAfterBump?.deferredCascadeIds !== undefined &&
+      Boolean(cachedSnapAfterBump),
+    true
+  );
+  // Confirm a brand-new stale in-flight poll after clearing snapshot does NOT re-populate completed snapshot
+  const staleCheckEp = registerRemoteEndpoint({
+    id: `remote:vscode-local-http-${port}-stale`,
+    origin: `http://127.0.0.1:${port}`,
+    baseUrl: `http://127.0.0.1:${port}`,
+    csrfToken: 'vsc-token',
+    wsUrl: `ws://127.0.0.1:9999/devtools/page/vsc-${port}-stale`,
+    label: 'VS Code',
+    isLocalVsCode: true,
+    tier1Verified: true,
+  });
+  holdNextUserStatus = (finish) => {
+    resetLocalCacheRebuildState({ totalHint: 0, armed: false });
+    finish();
+  };
+  await buildTelemetryPayloadInternal('', true, { endpoint: staleCheckEp, range: 'today' });
+  assert.equal(
+    getCompletedTelemetrySnapshot(staleCheckEp.id),
+    undefined,
+    'stale in-flight local VS Code poll must not cache completed snapshot after localRebuildGeneration bumps'
+  );
+
+  // Local VS Code must NOT be blocked as unsupported_remote on local session search / account APIs
+  const vscSearchRes = executeSessionsSearchAction({ query: 'test' }, { endpointId: vscodeEp.id });
+  assert.notEqual(JSON.parse(vscSearchRes.body).error, 'unsupported_remote');
+  const sshSearchRes = executeSessionsSearchAction({ query: 'test' }, { endpointId: sshEp.id });
+  assert.equal(JSON.parse(sshSearchRes.body).error, 'unsupported_remote');
+
+  const vscAccRes = await executeAccountCredentialAction({ action: 'list' }, { endpointId: vscodeEp.id });
+  assert.notEqual(JSON.parse(vscAccRes.body).error, 'unsupported');
+  const sshAccRes = await executeAccountCredentialAction({ action: 'list' }, { endpointId: sshEp.id });
+  assert.equal(JSON.parse(sshAccRes.body).error, 'unsupported');
+});
+
+test('true remote SSH endpoint probes requestedConvId directly when GetAllCascadeTrajectories is empty and drops missing IDs cleanly', async (t) => {
+  const validCid = '12121212-3434-5656-7878-909090909090';
+  const missingCid = 'abababab-cdcd-efef-0101-232323232323';
+  const nowIso = new Date().toISOString();
+  t.after(() => {
+    clearRemoteEndpointRegistry();
+  });
+
+  const server = http.createServer((req, res) => {
+    const method = req.url.split('/').at(-1);
+    let rawBody = '';
+    req.on('data', (chunk) => { rawBody += chunk; });
+    req.on('end', () => {
+      const body = rawBody ? JSON.parse(rawBody) : {};
+      res.setHeader('Content-Type', 'application/json');
+      if (method === 'GetUserStatus') {
+        res.end(JSON.stringify({ userStatus: { name: 'SSH User', email: 'ssh@example.com' } }));
+        return;
+      }
+      if (method === 'GetAllCascadeTrajectories') {
+        res.end(JSON.stringify({}));
+        return;
+      }
+      if (method === 'GetCascadeTrajectory' && body.cascadeId === validCid) {
+        res.end(JSON.stringify({
+          trajectory: {
+            cascadeId: validCid,
+            steps: [
+              {
+                type: 'CORTEX_STEP_TYPE_USER_INPUT',
+                status: 'CORTEX_STEP_STATUS_DONE',
+                metadata: { createdAt: nowIso },
+                userInput: { items: [{ text: 'Remote live prompt' }] },
+              },
+              {
+                type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                status: 'CORTEX_STEP_STATUS_DONE',
+                metadata: {
+                  createdAt: nowIso,
+                  modelUsage: {
+                    model: 'MODEL_PLACEHOLDER_M532',
+                    inputTokens: 500,
+                    outputTokens: 80,
+                  },
+                },
+              },
+            ],
+            generatorMetadata: [],
+          },
+        }));
+        return;
+      }
+      res.end(JSON.stringify({}));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const port = server.address().port;
+
+  const sshEp = registerRemoteEndpoint({
+    id: `remote:ssh-probe-${port}`,
+    origin: `http://127.0.0.1:${port}`,
+    baseUrl: `http://127.0.0.1:${port}`,
+    csrfToken: 'ssh-probe-tok',
+    wsUrl: `ws://127.0.0.1:9999/devtools/page/ssh-probe-${port}`,
+    label: 'ssh-probe',
+    stableHostKey: `ssh-probe-${port}`,
+    tier1Verified: true,
+    tier1Only: true,
+  });
+
+  const missingPayload = await buildTelemetryPayloadInternal(missingCid, false, {
+    endpoint: sshEp,
+    range: 'today',
+  });
+  assert.equal(missingPayload.conversations.length, 0, 'missing requestedConvId must not leave a phantom conversation');
+
+  const hitPayload = await buildTelemetryPayloadInternal(validCid, false, {
+    endpoint: sshEp,
+    range: 'today',
+  });
+  assert.equal(hitPayload.conversations.length, 1);
+  assert.equal(hitPayload.activeConversation.cascadeId, validCid);
+  assert.equal(hitPayload.activeConversation.stepCount, 1);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(hitPayload, 'cacheRebuild'),
+    false,
+    'true remote SSH endpoint must not expose local cacheRebuild status'
+  );
+});
+
+test('discoverAntigravityLsEndpoint prioritizes alive current/static endpoint over newer hub_*.json and callLsRpc timeout never hijacks default Hub', async (t) => {
+  const tmpDaemon = mkdtempSync(join(tmpdir(), 'um-hub-prio-'));
+  const savedEndpoint = { ...lsRuntimeEndpoint };
+  t.after(() => {
+    Object.assign(lsRuntimeEndpoint, savedEndpoint);
+    rmSync(tmpDaemon, { recursive: true, force: true });
+  });
+
+  const desktopHubPath = join(tmpDaemon, 'hub_13361.json');
+  const vscodeHubPath = join(tmpDaemon, 'hub_25205.json');
+  writeFileSync(
+    desktopHubPath,
+    JSON.stringify({ pid: 19768, httpPort: 13361, httpsPort: 13360, csrfToken: 'desktop-tok' }),
+    'utf8'
+  );
+  writeFileSync(
+    vscodeHubPath,
+    JSON.stringify({ pid: 25792, httpPort: 25205, httpsPort: 25210, csrfToken: 'vscode-tok' }),
+    'utf8'
+  );
+  const olderSec = Math.floor(Date.now() / 1000) - 600;
+  const newerSec = Math.floor(Date.now() / 1000);
+  utimesSync(desktopHubPath, olderSec, olderSec);
+  utimesSync(vscodeHubPath, newerSec, newerSec);
+
+  // Without preferredEndpoints, newer hub_25205 wins
+  const newestHit = await discoverAntigravityLsEndpoint({
+    daemonDirs: [tmpDaemon],
+    isPidAliveFn: () => true,
+    fetchFn: async () => ({ ok: true }),
+  });
+  assert.equal(newestHit?.addr, '127.0.0.1:25205');
+
+  // With preferredEndpoints pinning Desktop 13361, alive Desktop hub wins with its real PID
+  const preferredHit = await discoverAntigravityLsEndpoint({
+    daemonDirs: [tmpDaemon],
+    preferredEndpoints: [{ addr: '127.0.0.1:13361', csrfToken: 'desktop-tok' }],
+    isPidAliveFn: () => true,
+    fetchFn: async () => ({ ok: true }),
+  });
+  assert.equal(preferredHit?.addr, '127.0.0.1:13361');
+  assert.equal(preferredHit?.pid, 19768);
+
+  // If preferred Desktop hub stops responding, cleanly fail over to alive 25205
+  const failoverHit = await discoverAntigravityLsEndpoint({
+    daemonDirs: [tmpDaemon],
+    preferredEndpoints: [{ addr: '127.0.0.1:13361', csrfToken: 'desktop-tok' }],
+    isPidAliveFn: () => true,
+    fetchFn: async (url) => ({ ok: String(url).includes(':25205/') }),
+  });
+  assert.equal(failoverHit?.addr, '127.0.0.1:25205');
+  assert.equal(failoverHit?.pid, 25792);
+
+  // callLsRpc timeout (e.g. slow RetrieveUserQuotaSummary) must NOT hijack lsRuntimeEndpoint
+  const slowServer = http.createServer((_req, res) => {
+    const timer = setTimeout(() => {
+      try {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      } catch {}
+    }, 800);
+    timer.unref?.();
+  });
+  await new Promise((resolve) => slowServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => slowServer.close(resolve)));
+  const slowPort = slowServer.address().port;
+  const pinnedAddr = `127.0.0.1:${slowPort}`;
+  setLsRuntimeEndpoint(`http://${pinnedAddr}`, 'pinned-desktop-tok', { isDynamic: false });
+
+  await assert.rejects(() => callLsRpc('RetrieveUserQuotaSummary', {}, 120));
+  assert.equal(lsRuntimeEndpoint.addr, pinnedAddr, 'timeout must not overwrite active local Hub addr');
+  assert.equal(lsRuntimeEndpoint.csrfToken, 'pinned-desktop-tok');
+});
+
+test('Issue #212: enableVsCodeIntegration independently gates standard VS Code argv.json, port discovery, and injection without affecting Antigravity IDE or Remote-SSH', async (t) => {
+  clearRemoteEndpointRegistry();
+  const tmpHome = mkdtempSync(join(tmpdir(), 'um-vscode-toggle-'));
+  const appData = join(tmpHome, 'AppData', 'Roaming');
+  mkdirSync(join(tmpHome, '.vscode', 'extensions', 'ms-vscode-remote.remote-ssh-0.128.0'), {
+    recursive: true,
+  });
+  mkdirSync(join(tmpHome, '.antigravity-ide'), { recursive: true });
+  mkdirSync(join(appData, 'Code'), { recursive: true });
+  mkdirSync(join(appData, 'Antigravity'), { recursive: true });
+  writeFileSync(join(tmpHome, '.vscode', 'argv.json'), '{\n  "enable-crash-reporter": true\n}\n');
+  writeFileSync(join(tmpHome, '.antigravity-ide', 'argv.json'), '{\n  "locale": "zh-cn"\n}\n');
+  t.after(() => {
+    clearRemoteEndpointRegistry();
+    rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  // 1. Unit checks on vscode-support helpers when enableVsCode=false
+  const vsRoot = join(tmpHome, '.vscode');
+  assert.equal(
+    hasVsCodeAntigravitySupport(vsRoot, { APPDATA: appData }, tmpHome, null, {
+      enableRemoteSsh: true,
+      enableVsCode: true,
+      platform: 'win32',
+    }),
+    true
+  );
+  assert.equal(
+    hasVsCodeAntigravitySupport(vsRoot, { APPDATA: appData }, tmpHome, null, {
+      enableRemoteSsh: true,
+      enableVsCode: false,
+      platform: 'win32',
+    }),
+    false
+  );
+  assert.deepEqual(
+    resolveVsCodeDevToolsPortCandidates({ APPDATA: appData }, 'win32', tmpHome, null, {
+      enableRemoteSsh: true,
+      enableVsCode: false,
+    }),
+    []
+  );
+  const supportCache = createLocalVsCodeSupportCache({ ttlMs: 60_000 });
+  const offSnap = supportCache.getSnapshot({
+    env: { APPDATA: appData },
+    platform: 'win32',
+    homeDir: tmpHome,
+    enableRemoteSsh: true,
+    enableVsCode: false,
+  });
+  assert.equal(offSnap.hasAnySupport, false);
+  assert.deepEqual(offSnap.portCandidates, []);
+  const onSnap = supportCache.getSnapshot({
+    env: { APPDATA: appData },
+    platform: 'win32',
+    homeDir: tmpHome,
+    enableRemoteSsh: true,
+    enableVsCode: true,
+  });
+  assert.equal(onSnap.hasAnySupport, true);
+  assert.ok(onSnap.portCandidates.length > 0);
+
+  // 2. End-to-end bridge controller with both Antigravity IDE Remote-SSH and standard VS Code Remote-SSH
+  const ideTargets = [
+    {
+      id: 'ide-ssh-win',
+      type: 'page',
+      title: 'main.ts — repo [SSH: ide-box]',
+      url: 'vscode-file://vscode-app/c:/Program%20Files/Antigravity/resources/app/out/vs/code/electron-browser/workbench/workbench.html',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9701/devtools/page/ide-ssh-win',
+    },
+    {
+      id: 'ide-ssh-chat',
+      type: 'iframe',
+      parentId: 'ide-ssh-win',
+      url: 'http://127.0.0.1:53401/c/55555555-2222-3333-4444-555555555555?extensionView=true&remoteKind=ssh-remote',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9701/devtools/page/ide-ssh-chat',
+    },
+  ];
+  const vsTargets = [
+    {
+      id: 'vs-ssh-win',
+      type: 'page',
+      title: 'app.py — repo [SSH: vs-box]',
+      url: 'vscode-file://vscode-app/c:/Users/dev/AppData/Local/Programs/Microsoft%20VS%20Code/resources/app/out/vs/code/electron-browser/workbench/workbench.html',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9702/devtools/page/vs-ssh-win',
+    },
+    {
+      id: 'vs-ssh-wv',
+      type: 'iframe',
+      parentId: 'vs-ssh-win',
+      url: 'vscode-webview://1/?extensionId=google.google-antigravity&remoteAuthority=ssh-remote%2Bvs-box&purpose=webviewView',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9702/devtools/page/vs-ssh-wv',
+    },
+    {
+      id: 'vs-ssh-chat',
+      type: 'iframe',
+      parentId: 'vs-ssh-wv',
+      url: 'http://127.0.0.1:53402/c/66666666-2222-3333-4444-555555555555?extensionView=true&extensionVariant=vs-code&remoteKind=ssh-remote',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9702/devtools/page/vs-ssh-chat',
+    },
+  ];
+
+  const startMockCdp = async (targetList, tag) => {
+    let port = 0;
+    const srv = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url === '/json/version') {
+        res.end(
+          JSON.stringify({
+            Browser: 'Electron',
+            webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/${tag}`,
+          })
+        );
+        return;
+      }
+      res.end(JSON.stringify(targetList));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    port = srv.address().port;
+    return { srv, port };
+  };
+
+  const ideCdp = await startMockCdp(ideTargets, 'ide-live');
+  const vsCdp = await startMockCdp(vsTargets, 'vs-live');
+  t.after(() => {
+    ideCdp.srv.close();
+    vsCdp.srv.close();
+  });
+  writeFileSync(join(appData, 'Antigravity', 'DevToolsActivePort'), `${ideCdp.port}\n/devtools/browser/ide-live\n`);
+  writeFileSync(join(appData, 'Code', 'DevToolsActivePort'), `${vsCdp.port}\n/devtools/browser/vs-live\n`);
+
+  const evalLog = [];
+  class FakeWS {
+    constructor(url) {
+      this.url = url;
+      this._listeners = {};
+      queueMicrotask(() => this._emit('open', {}));
+    }
+    addEventListener(ev, fn) {
+      (this._listeners[ev] ||= []).push(fn);
+    }
+    _emit(ev, data) {
+      for (const fn of this._listeners[ev] || []) fn(data);
+    }
+    send(raw) {
+      const msg = JSON.parse(raw);
+      const expr = String(msg?.params?.expression || '');
+      evalLog.push({ wsUrl: this.url, expr });
+      let val = false;
+      if (this.url.includes('ide-ssh-chat') && expr.includes('__APP_CONFIG__')) {
+        val = { origin: 'http://127.0.0.1:53401', csrfToken: 'tok-ide', observedCsrfToken: '' };
+      } else if (this.url.includes('vs-ssh-chat') && expr.includes('__APP_CONFIG__')) {
+        val = { origin: 'http://127.0.0.1:53402', csrfToken: 'tok-vs', observedCsrfToken: '' };
+      } else if (expr.includes('ideRemoteAuthority')) {
+        val = { ideRemoteAuthority: '', ideFolderUri: '', title: '', hostTheme: null };
+      } else if (expr.includes('__MOCK_APP_JS__')) {
+        val = { alive: true, dockKind: this.url.includes('vs-ssh-chat') ? 'composer' : 'ide-titlebar', visible: true };
+      } else if (expr.includes('__AGUsageMonitorHostI18n')) {
+        val = { applied: true, alive: true, needsApply: false };
+      } else if (expr.includes('delete window["__AGUsageMonitorOverlay"]')) {
+        val = true;
+      }
+      queueMicrotask(() =>
+        this._emit('message', {
+          data: JSON.stringify({ id: msg.id, result: { result: { value: val } } }),
+        })
+      );
+    }
+    close() {}
+  }
+
+  let vsCodeIntegrationEnabled = true;
+  const bridge = createWindowBridgeController({
+    env: { APPDATA: appData, LOCALAPPDATA: appData },
+    platform: 'win32',
+    homeDir: tmpHome,
+    getSettingsFn: () => ({
+      windowMountMode: 'dual',
+      enableWindowOverlay: true,
+      vsCodeMountMode: 'composer',
+      autoConfigureLaunch: true,
+      enableVsCodeIntegration: vsCodeIntegrationEnabled,
+      enableRemoteSshTelemetry: true,
+      developerModeEnabled: true,
+      riskyFeaturesEnabled: true,
+      contextWindowRiskAccepted: true,
+      modelContextWindows: { MODEL_PLACEHOLDER_M26: 1000000 },
+      contextWindowMainEnabled: true,
+    }),
+    getHostI18nDescriptorFn: () => ({
+      active: true,
+      revision: 'r1',
+      getPayload: () => ({ locale: 'zh-CN', entries: {} }),
+    }),
+    handleApiRequest: async () => ({ status: 200, body: '{}' }),
+    getBundleVersionFn: () => 'vs-toggle-v1',
+    readAssetFn: async (p) => (String(p).endsWith('app.js') ? '/* __MOCK_APP_JS__ */' : '/* css */'),
+    WebSocketImpl: FakeWS,
+    getLocalHubPortsFn: () => ({ allPorts: new Set(), csrfTokens: new Set() }),
+    autoConfigureIdeArgv: true,
+    allowDesktopLauncherInTest: false,
+    pollIntervalMs: 60000,
+  });
+  t.after(() => bridge.stop());
+
+  // Phase 1: enabled=true -> writes managed port to ~/.vscode/argv.json AND injects both IDE and VS Code
+  await bridge.syncAllWindows();
+  assert.match(readFileSync(join(tmpHome, '.vscode', 'argv.json'), 'utf8'), /remote-debugging-port/);
+  assert.match(readFileSync(join(tmpHome, '.antigravity-ide', 'argv.json'), 'utf8'), /remote-debugging-port/);
+  assert.equal(evalLog.some((e) => e.wsUrl.includes('vs-ssh-chat') && e.expr.includes('__MOCK_APP_JS__')), true);
+  assert.equal(evalLog.some((e) => e.wsUrl.includes('ide-ssh-win') && e.expr.includes('__MOCK_APP_JS__')), true);
+
+  // Phase 2: turn ONLY enableVsCodeIntegration OFF (autoConfigureLaunch & enableRemoteSshTelemetry stay ON)
+  vsCodeIntegrationEnabled = false;
+  evalLog.length = 0;
+  await bridge.notifySettingChanged(true, { bridgeAuxChanged: true });
+
+  const vsArgvAfterOff = readFileSync(join(tmpHome, '.vscode', 'argv.json'), 'utf8');
+  assert.doesNotMatch(vsArgvAfterOff, /remote-debugging-port/, 'managed VS Code port must be stripped');
+  assert.match(vsArgvAfterOff, /"enable-crash-reporter": true/, 'existing VS Code argv settings must stay intact');
+  assert.match(
+    readFileSync(join(tmpHome, '.antigravity-ide', 'argv.json'), 'utf8'),
+    /remote-debugging-port/,
+    'Antigravity IDE argv.json must remain untouched'
+  );
+  assert.equal(
+    evalLog.some((e) => e.wsUrl.includes('vs-ssh-chat') && e.expr.includes('delete window["__AGUsageMonitorOverlay"]')),
+    true,
+    'must dispose previously injected VS Code overlay'
+  );
+  assert.equal(
+    evalLog.some(
+      (e) =>
+        e.wsUrl.includes('vs-ssh-chat') &&
+        e.expr.includes('syncHostContextWindows') &&
+        !e.expr.includes('MODEL_PLACEHOLDER_M26')
+    ),
+    true,
+    'must reset previously injected VS Code context-window hook'
+  );
+  assert.equal(
+    evalLog.some((e) => e.wsUrl.includes('vs-ssh-chat') && e.expr.includes('__AGUsageMonitorHostI18n') && e.expr.includes('dispose')),
+    true,
+    'must dispose previously injected VS Code host-i18n hook'
+  );
+  assert.equal(
+    evalLog.some((e) => e.wsUrl.includes('ide-ssh-win') && e.expr.includes('delete window["__AGUsageMonitorOverlay"]')),
+    false,
+    'Antigravity IDE Remote-SSH overlay must stay active'
+  );
+
+  // Phase 3: subsequent sync never probes VS Code port or re-writes ~/.vscode/argv.json
+  evalLog.length = 0;
+  await bridge.syncAllWindows();
+  assert.equal(evalLog.some((e) => e.wsUrl.includes('vs-ssh')), false, 'subsequent sync must not touch VS Code');
+  assert.doesNotMatch(readFileSync(join(tmpHome, '.vscode', 'argv.json'), 'utf8'), /remote-debugging-port/);
+
+  // Phase 4: fresh boot with enableVsCodeIntegration=false strips managed marker while preserving manual port
+  const tmpFresh = mkdtempSync(join(tmpdir(), 'um-vscode-fresh-off-'));
+  t.after(() => rmSync(tmpFresh, { recursive: true, force: true }));
+  mkdirSync(join(tmpFresh, '.vscode', 'extensions', 'ms-vscode-remote.remote-ssh-0.128.0'), { recursive: true });
+  mkdirSync(join(tmpFresh, '.vscode-insiders', 'extensions', 'ms-vscode-remote.remote-ssh-0.128.0'), {
+    recursive: true,
+  });
+  writeFileSync(
+    join(tmpFresh, '.vscode', 'argv.json'),
+    '{\n  "enable-crash-reporter": true,\n  "remote-debugging-port" /* Added by Antigravity Usage Monitor */: "0"\n}\n'
+  );
+  writeFileSync(
+    join(tmpFresh, '.vscode-insiders', 'argv.json'),
+    '{\n  "remote-debugging-port": "9222"\n}\n'
+  );
+  const freshBridge = createWindowBridgeController({
+    env: { APPDATA: join(tmpFresh, 'AppData'), LOCALAPPDATA: join(tmpFresh, 'AppData') },
+    platform: 'win32',
+    homeDir: tmpFresh,
+    getSettingsFn: () => ({
+      windowMountMode: 'dual',
+      enableWindowOverlay: true,
+      autoConfigureLaunch: true,
+      enableVsCodeIntegration: false,
+      enableRemoteSshTelemetry: true,
+    }),
+    handleApiRequest: async () => ({ status: 200, body: '{}' }),
+    getBundleVersionFn: () => 'fresh-off-v1',
+    readAssetFn: async () => '',
+    autoConfigureIdeArgv: true,
+    allowDesktopLauncherInTest: false,
+    pollIntervalMs: 60000,
+  });
+  t.after(() => freshBridge.stop());
+  await freshBridge.syncAllWindows();
+  assert.doesNotMatch(
+    readFileSync(join(tmpFresh, '.vscode', 'argv.json'), 'utf8'),
+    /remote-debugging-port/,
+    'fresh boot with enableVsCodeIntegration=false must strip previously plugin-managed port'
+  );
+  assert.match(
+    readFileSync(join(tmpFresh, '.vscode-insiders', 'argv.json'), 'utf8'),
+    /"remote-debugging-port": "9222"/,
+    'fresh boot with enableVsCodeIntegration=false must preserve user-configured manual port'
+  );
 });

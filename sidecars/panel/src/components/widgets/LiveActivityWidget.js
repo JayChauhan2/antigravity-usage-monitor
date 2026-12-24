@@ -7,6 +7,7 @@
 
 import { defineComponent } from '../../core/component.js';
 import {
+  applyStageColorVars,
   h,
   patchAttr,
   patchClasses,
@@ -14,14 +15,75 @@ import {
   patchText,
 } from '../../core/domPatch.js';
 import { formatAgentBadgeText, formatLiveActivityDetail, formatLiveActivityLabel, formatLiveTaskStepsProgress, getAgentBadgeClass, getTaskStepsSignature } from '../../domain/agentPresentation.js';
-import { formatElapsedSec } from '../../core/formatters.js';
-import { createSvgIcon } from '../../icons/SvgIcon.js';
+import { formatElapsedSec, resolveMetricStageStyle } from '../../core/formatters.js';
+import { createSvgIcon, SVG_NS } from '../../icons/SvgIcon.js';
 import { getEffectiveLocale, t } from '../../i18n/index.js';
 import { extractHostRouteCascadeId } from '../../core/hostRoute.js';
 import { resolveScopedConversation } from '../../domain/telemetrySelectors.js';
 import { resolveEffectiveModuleConfigs } from '../../../shared/settings-normalization.mjs';
 
 import { CustomScrollbar } from '../ui/CustomScrollbar.js';
+
+const LIVE_CTX_RING_RADIUS = 5.1;
+const LIVE_CTX_RING_CIRCUMFERENCE = +(2 * Math.PI * LIVE_CTX_RING_RADIUS).toFixed(2);
+
+function resolveAgentContextUsedPct(agentObj) {
+  const ctx = agentObj?.context;
+  if (!ctx || typeof ctx !== 'object') return undefined;
+  if (ctx.compactionUsedPct != null && Number.isFinite(Number(ctx.compactionUsedPct))) {
+    return Number(ctx.compactionUsedPct);
+  }
+  const lim = Number(ctx.compactionLimitTokens || ctx.limitTokens || 0);
+  const tot = Number(ctx.totalTokens || 0);
+  return lim > 0 ? Math.min(100, +((tot / lim) * 100).toFixed(1)) : undefined;
+}
+
+function createLiveMiniContextRing() {
+  const ringSvg = document.createElementNS(SVG_NS, 'svg');
+  ringSvg.setAttribute('viewBox', '0 0 14 14');
+  ringSvg.setAttribute('class', 'live-ctx-ring-svg');
+  ringSvg.setAttribute('aria-hidden', 'true');
+
+  const trackEl = document.createElementNS(SVG_NS, 'circle');
+  trackEl.setAttribute('cx', '7');
+  trackEl.setAttribute('cy', '7');
+  trackEl.setAttribute('r', String(LIVE_CTX_RING_RADIUS));
+  trackEl.setAttribute('class', 'live-ctx-ring-track');
+
+  const fillEl = document.createElementNS(SVG_NS, 'circle');
+  fillEl.setAttribute('cx', '7');
+  fillEl.setAttribute('cy', '7');
+  fillEl.setAttribute('r', String(LIVE_CTX_RING_RADIUS));
+  fillEl.setAttribute('class', 'live-ctx-ring-fill is-empty');
+  fillEl.setAttribute('stroke-dasharray', String(LIVE_CTX_RING_CIRCUMFERENCE));
+  fillEl.setAttribute('stroke-dashoffset', String(LIVE_CTX_RING_CIRCUMFERENCE));
+
+  ringSvg.appendChild(trackEl);
+  ringSvg.appendChild(fillEl);
+  const wrapEl = h('span', { className: 'live-ctx-ring-wrap' }, [ringSvg]);
+  return { wrapEl, ringSvg, fillEl };
+}
+
+function patchLiveMiniContextRing(ringRefs, rawPct, settings = null) {
+  if (!ringRefs?.fillEl || !ringRefs?.wrapEl) return;
+  const hasPct = rawPct != null && Number.isFinite(Number(rawPct));
+  const clamped = hasPct ? Math.max(0, Math.min(100, Number(rawPct))) : 0;
+  const dashOffset = +(LIVE_CTX_RING_CIRCUMFERENCE * (1 - clamped / 100)).toFixed(2);
+  const stage = hasPct ? resolveMetricStageStyle('context', clamped, settings) : null;
+  const toneCls = stage?.toneClass || '';
+  patchAttr(ringRefs.fillEl, 'stroke-dashoffset', String(dashOffset));
+  patchAttr(
+    ringRefs.fillEl,
+    'class',
+    `live-ctx-ring-fill${!hasPct || clamped <= 0 ? ' is-empty' : ''}${toneCls ? ` ${toneCls}` : ''}`
+  );
+  applyStageColorVars(ringRefs.fillEl, stage?.customHex || '');
+  patchAttr(
+    ringRefs.wrapEl,
+    'title',
+    `${t('ovMetric.context_usage')} ${Math.round(clamped)}%`
+  );
+}
 
 export function buildFallbackRunningConversations(
   data,
@@ -33,6 +95,11 @@ export function buildFallbackRunningConversations(
   }
   const activeConv = data.activeConversation || {};
   if (!activeConv.isRunning && !aggregated?.isRunning) return [];
+  const mainAgent = (agents || []).find((a) => a.isMain) || null;
+  const resolvedMainCtxPct =
+    resolveAgentContextUsedPct(mainAgent) ??
+    resolveAgentContextUsedPct(activeConv) ??
+    contextUsedPct;
   const childAgents = (agents || []).filter((a) => !a.isMain);
   const swarmChildren = childAgents.filter((a) => a.agentKind === 'swarm_worker');
   return [
@@ -51,10 +118,11 @@ export function buildFallbackRunningConversations(
       runningSubagentCount: childAgents.filter((a) => a.isRunning).length,
       runningSwarmCount: swarmChildren.filter((a) => a.isRunning).length,
       ...(latestTokPerSec !== undefined ? { latestTokPerSec } : {}),
-      ...(contextUsedPct !== undefined ? { contextUsedPct } : {}),
+      ...(resolvedMainCtxPct !== undefined ? { contextUsedPct: resolvedMainCtxPct } : {}),
       subagents: childAgents.map((s, idx) => {
         const isSwarmW = s.agentKind === 'swarm_worker';
         const isKilled = Boolean(s.swarmState === 'killed');
+        const subCtxPct = resolveAgentContextUsedPct(s);
         return {
           cascadeId: s.cascadeId || s.agentId,
           index: s.index || idx + 1,
@@ -73,6 +141,7 @@ export function buildFallbackRunningConversations(
             `${isSwarmW ? t('fmt.swarmAgent') : t('fmt.subAgent')} #${s.agentOrdinal || idx + 1}`,
           isRunning: Boolean(s.isRunning),
           stepCount: Number(s.stepCount || 0),
+          ...(subCtxPct !== undefined ? { contextUsedPct: subCtxPct } : {}),
           lastModifiedMs: s.lastModifiedMs || 0,
           liveActivity: s.liveActivity || {
             phase: s.isRunning ? 'thinking' : isSwarmW && !isKilled ? 'waiting' : 'done',
@@ -315,6 +384,7 @@ export const LiveActivityWidget = defineComponent({
           ])
         : null;
 
+      const mainCtxRing = createLiveMiniContextRing();
       const mainBadge = h('span', {
         className: 'agent-badge badge-main',
         hidden: true,
@@ -337,6 +407,7 @@ export const LiveActivityWidget = defineComponent({
       });
 
       const mainRowEl = h('div', { className: 'live-task-main-row' }, [
+        mainCtxRing.wrapEl,
         mainBadge,
         mainPhase,
         mainProgress,
@@ -405,6 +476,7 @@ export const LiveActivityWidget = defineComponent({
           subToggleLabel,
           subToggleChevron,
           elapsedEl,
+          mainCtxRing,
           mainBadge,
           mainPhase,
           mainProgress,
@@ -435,6 +507,7 @@ export const LiveActivityWidget = defineComponent({
     }
 
     function createLiveSubRow() {
+      const subCtxRing = createLiveMiniContextRing();
       const subBadge = h('span', {
         className: 'agent-badge badge-sub-1',
         text: t('fmt.subBadge', { index: 1 }),
@@ -444,7 +517,7 @@ export const LiveActivityWidget = defineComponent({
       const subElapsed = h('span', { className: 'live-sub-elapsed text-mono', text: '0s' });
 
       const rowEl = h('div', { className: 'live-sub-row' }, [
-        h('div', { className: 'live-sub-left' }, [subBadge, subRole, subSummary]),
+        h('div', { className: 'live-sub-left' }, [subCtxRing.wrapEl, subBadge, subRole, subSummary]),
         subElapsed,
       ]);
 
@@ -452,6 +525,7 @@ export const LiveActivityWidget = defineComponent({
         el: rowEl,
         refs: {
           rowEl,
+          subCtxRing,
           subBadge,
           subRole,
           subSummary,
@@ -460,8 +534,9 @@ export const LiveActivityWidget = defineComponent({
       };
     }
 
-    function update({ data = null, items = null, hostRouteConversationId = '' } = {}) {
-      latestUpdateArgs = { data, items, hostRouteConversationId };
+    function update({ data = null, items = null, hostRouteConversationId = '', settings = null } = {}) {
+      latestUpdateArgs = { data, items, hostRouteConversationId, settings };
+      const effSettings = settings || data?.settings || null;
       if (!data && !Array.isArray(items)) {
         patchAttr(liveActivityBar, 'hidden', true);
         stopLiveTicker();
@@ -518,7 +593,10 @@ export const LiveActivityWidget = defineComponent({
             showTaskSteps: true,
             showSubagents: true,
           }
-        : resolveEffectiveModuleConfigs(widgetMode, data?.settings).live_tasks;
+        : resolveEffectiveModuleConfigs(widgetMode, effSettings).live_tasks;
+      const stageSig = effSettings?.metricStageRules
+        ? JSON.stringify(effSettings.metricStageRules.context || '')
+        : '';
       const liveCfgSig = `${liveCfg.showTitle !== false}:${liveCfg.showTimer !== false}:${liveCfg.showMainAction !== false}:${liveCfg.showTaskSteps !== false}:${liveCfg.showSubagents !== false}`;
 
       const locale = getEffectiveLocale();
@@ -556,10 +634,10 @@ export const LiveActivityWidget = defineComponent({
           const subSig = (item.subagents || [])
             .map(
               (s) =>
-                `${s.cascadeId}:${s.isRunning}:${s.swarmState || ''}:${s.stepCount}:${s.liveActivity?.signature || ''}:${s.liveActivity?.startedAtMs || 0}`
+                `${s.cascadeId}:${s.isRunning}:${s.swarmState || ''}:${s.stepCount}:${s.contextUsedPct ?? ''}:${s.liveActivity?.signature || ''}:${s.liveActivity?.startedAtMs || 0}`
             )
             .join('|');
-          return `${locale}:${liveCfgSig}:${item.cascadeId}:${item.title}:${isHere}:${item.isMainRunning}:${item.subagentCount}:${item.swarmCount || 0}:${item.runningSubagentCount}:${isExp}:${isStepsExp}:${stepsSig}:${item.latestTokPerSec ?? ''}:${item.contextUsedPct ?? ''}:${item.mainActivity?.signature || ''}:${item.mainActivity?.startedAtMs || 0}:${subSig}`;
+          return `${locale}:${liveCfgSig}:${stageSig}:${item.cascadeId}:${item.title}:${isHere}:${item.isMainRunning}:${item.subagentCount}:${item.swarmCount || 0}:${item.runningSubagentCount}:${isExp}:${isStepsExp}:${stepsSig}:${item.latestTokPerSec ?? ''}:${item.contextUsedPct ?? ''}:${item.mainActivity?.signature || ''}:${item.mainActivity?.startedAtMs || 0}:${subSig}`;
         },
         createRow: createLiveTaskCard,
         updateRow: (refs, item) => {
@@ -789,6 +867,7 @@ export const LiveActivityWidget = defineComponent({
             refs.elapsedEl
           );
 
+          patchLiveMiniContextRing(refs.mainCtxRing, item.contextUsedPct, effSettings);
           patchText(refs.mainPhase, mainLabel);
           const progText = act.stepProgress
             ? String(act.stepProgress).replace(/^\[|\]$/g, '').trim()
@@ -921,9 +1000,10 @@ export const LiveActivityWidget = defineComponent({
             patchKeyedList(refs.subListEl, subItems, {
               keyFn: (sub) => sub.cascadeId,
               sigFn: (sub) =>
-                `${locale}:${sub.cascadeId}:${sub.agentKind || ''}:${sub.swarmState || ''}:${sub.role}:${sub.isRunning}:${sub.stepCount}:${sub.liveActivity?.signature || ''}:${sub.isRunning ? activityTimersMap.has(`sub:${sub.cascadeId}`) : true}`,
+                `${locale}:${stageSig}:${sub.cascadeId}:${sub.agentKind || ''}:${sub.swarmState || ''}:${sub.role}:${sub.isRunning}:${sub.stepCount}:${sub.contextUsedPct ?? ''}:${sub.liveActivity?.signature || ''}:${sub.isRunning ? activityTimersMap.has(`sub:${sub.cascadeId}`) : true}`,
               createRow: createLiveSubRow,
               updateRow: (subRefs, sub) => {
+                patchLiveMiniContextRing(subRefs.subCtxRing, sub.contextUsedPct, effSettings);
                 const subAct = sub.liveActivity || {
                   phase: sub.isRunning ? 'thinking' : 'done',
                   actionKey: sub.isRunning ? 'thinking' : 'done',
@@ -980,21 +1060,17 @@ export const LiveActivityWidget = defineComponent({
                     : 'live.done';
                 const subLabel = sub.isRunning
                   ? formatLiveActivityLabel(subAct, 'live.running')
-                  : formatLiveActivityLabel(subAct, idleFallbackKey);
+                  : t(idleFallbackKey);
                 const subDetail = formatLiveActivityDetail(subAct);
                 const subProgClean = subAct.stepProgress
                   ? String(subAct.stepProgress).replace(/^\[|\]$/g, '').trim()
                   : '';
                 const subProg = subProgClean ? ` ${subProgClean}` : '';
-                const summaryStr = showSessionExtras
-                  ? sub.isRunning
+                const summaryStr = sub.isRunning
+                  ? showSessionExtras
                     ? `${subLabel}${subProg}${subDetail ? ` · ${subDetail}` : ''}`
-                    : isKilledSub
-                      ? t('live.killedWithSteps', { steps: sub.stepCount || 0 })
-                      : isWaitingSub
-                        ? t('live.waitingWithSteps', { steps: sub.stepCount || 0 })
-                        : t('live.doneWithSteps', { steps: sub.stepCount || 0 })
-                  : [`${subLabel}${subProg}`.trim(), subDetail].filter(Boolean).join(' ');
+                    : [`${subLabel}${subProg}`.trim(), subDetail].filter(Boolean).join(' ')
+                  : subLabel;
                 patchAttr(subRefs.subSummary, 'hidden', !summaryStr);
                 patchText(subRefs.subSummary, summaryStr);
 

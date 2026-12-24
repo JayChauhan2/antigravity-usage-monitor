@@ -112,18 +112,134 @@ export async function triggerCliStatusLineAction(action) {
   void fetchTelemetry({ force: true });
   return res;
 }
-export async function triggerPluginUpdate() {
-  clearPluginUpdateNotice();
+function compareClientSemver(a, b) {
+  const parse = (raw) => {
+    const cleaned = String(raw || '').trim().replace(/^v/i, '').replace(/\+.*$/, '');
+    if (!cleaned) return null;
+    const dashIdx = cleaned.indexOf('-');
+    const core = (dashIdx >= 0 ? cleaned.slice(0, dashIdx) : cleaned).split('.').map((n) => Number.parseInt(n, 10) || 0);
+    const pre = dashIdx >= 0 ? cleaned.slice(dashIdx + 1) : '';
+    return { core, pre };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length, 3); i += 1) {
+    const diff = (pa.core[i] || 0) - (pb.core[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  if (!pa.pre && !pb.pre) return 0;
+  if (!pa.pre && pb.pre) return 1;
+  if (pa.pre && !pb.pre) return -1;
+  return pa.pre < pb.pre ? -1 : pa.pre > pb.pre ? 1 : 0;
+}
+
+let pendingPluginUpdate = null;
+
+export function triggerPluginUpdate(options = {}) {
+  if (pendingPluginUpdate?.context.isValid()) return pendingPluginUpdate.promise;
   const context = captureEndpointContext();
-  const res = await postPluginUpdate(context);
+  const promise = runPluginUpdate(context, options).finally(() => {
+    if (pendingPluginUpdate?.context === context) pendingPluginUpdate = null;
+  });
+  pendingPluginUpdate = { context, promise };
+  return promise;
+}
+
+async function runPluginUpdate(context, { pollIntervalMs = 750, maxWaitMs = 300_000 }) {
+  clearPluginUpdateNotice();
+  let res = await postPluginUpdate(context);
   assertRequestContext(context);
-  if (res?.cloudStatus) {
-    const cur = telemetryStore.getState().telemetry;
-    if (cur) {
-      telemetryStore.setState({
-        telemetry: { ...cur, cloudStatus: res.cloudStatus },
-      });
+  const cur = telemetryStore.getState().telemetry;
+  if (cur && res?.cloudStatus) telemetryStore.setState({ telemetry: { ...cur, cloudStatus: res.cloudStatus } });
+  if ((res?.accepted || res?.inProgress) && !res?.restarting && res?.ok !== false) {
+    const startingVersion =
+      res?.previousVersion ||
+      res?.cloudStatus?.currentPluginVersion ||
+      telemetryStore.getState().telemetry?.cloudStatus?.currentPluginVersion ||
+      '';
+    const initialLastUpdateError = String(
+      res?.cloudStatus?.lastUpdateError ||
+        telemetryStore.getState().telemetry?.cloudStatus?.lastUpdateError ||
+        ''
+    );
+    const startedAtMs = Number(res?.startedAtMs || Date.now());
+    const deadlineMs = Date.now() + Math.max(1000, Number(maxWaitMs) || 300_000);
+    const stepDelayMs = Math.max(10, Number(pollIntervalMs) || 750);
+    let consecutiveNulls = 0;
+    let consecutiveIdleWithoutResult = 0;
+    let settledRes = null;
+
+    let missedSince = 0;
+    while (Date.now() < deadlineMs) {
+      const delay = stepDelayMs * (1 + Math.min(3, consecutiveNulls));
+      await new Promise((r) => setTimeout(r, Math.min(delay, deadlineMs - Date.now())));
+      assertRequestContext(context);
+      const tel = await fetchTelemetry({ silent: true }).catch(() => null);
+      assertRequestContext(context);
+      if (!tel?.cloudStatus) {
+        if (!consecutiveNulls) missedSince = Date.now();
+        consecutiveNulls += 1;
+        if (consecutiveNulls >= 30 || Date.now() - missedSince >= 29 * stepDelayMs) {
+          settledRes = { ok: false, message: '' };
+          break;
+        }
+        continue;
+      }
+      consecutiveNulls = 0;
+      const cs = tel.cloudStatus;
+      if (
+        cs?.currentPluginVersion &&
+        startingVersion &&
+        compareClientSemver(cs.currentPluginVersion, startingVersion) > 0
+      ) {
+        settledRes = cs.lastUpdateResult?.ok
+          ? { ...cs.lastUpdateResult, cloudStatus: cs }
+          : {
+              ok: true,
+              mode: cs.installMode || 'git',
+              previousVersion: startingVersion,
+              currentVersion: cs.currentPluginVersion,
+              restarting: true,
+              message: cs.lastUpdateResult?.message || '',
+              cloudStatus: cs,
+            };
+        break;
+      }
+      if (cs && !cs.isUpdating) {
+        const resAt = Number(cs.lastUpdateResult?.updatedAtMs || 0);
+        if (cs.lastUpdateResult && resAt >= startedAtMs - 1500) {
+          settledRes = { ...cs.lastUpdateResult, cloudStatus: cs };
+          break;
+        }
+        const errAt = Number(cs.lastUpdateErrorAtMs || 0);
+        const isFreshUpdateError =
+          errAt > 0
+            ? errAt >= startedAtMs - 1500
+            : Boolean(cs.lastUpdateError && cs.lastUpdateError !== initialLastUpdateError);
+        if (cs.lastUpdateError && isFreshUpdateError) {
+          settledRes = { ok: false, message: cs.lastUpdateError, cloudStatus: cs };
+          break;
+        }
+        if (res?.alreadyUpdating) {
+          settledRes = {
+            ok: false,
+            skipped: true,
+            message: cs.lastUpdateResult?.message || '',
+            cloudStatus: cs,
+          };
+          break;
+        }
+        consecutiveIdleWithoutResult += 1;
+        if (consecutiveIdleWithoutResult >= 2) {
+          settledRes = { ok: false, skipped: true, message: '', cloudStatus: cs };
+          break;
+        }
+      } else {
+        consecutiveIdleWithoutResult = 0;
+      }
     }
+    res = settledRes || { ok: false, message: '' };
   }
   if (!res?.ok) {
     const failureMsg =
@@ -141,6 +257,7 @@ export async function triggerPluginUpdate() {
   }
   if (res?.ok && res?.restarting) {
     await new Promise((r) => setTimeout(r, 1100));
+    assertRequestContext(context);
     const reloadAction = triggerSidecarBundleReload(`plugin-update-${Date.now()}`);
     if (reloadAction.mode === 'location') {
       return res;

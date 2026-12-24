@@ -42,6 +42,7 @@ import {
   isContextWindowFeatureActive,
   normalizeAutoConfigureLaunch,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeVsCodeMountMode,
   normalizeWindowMountMode,
 } from '../settings/schema.mjs';
@@ -111,9 +112,20 @@ export function createWindowBridgeController(options) {
         : () => ({ active: false, revision: '', getPayload: null }),
   } = options || {};
 
+  const { isRemoteHost, isWslRemote, remoteKind: remoteHostKind } = detectRemoteHostEnvironment({
+    env, platform, procVersion: options?.procVersion, readProcVersion: options?.readProcVersion, execPath: options?.execPath,
+  });
   const activeCloudCodeProxy =
     cloudCodeProxy || (manageCloudCodeProxy ? getDefaultCloudCodeProxy() : null);
+  const enableDefaultProcessPortFallback =
+    platform === 'win32' &&
+    !isRemoteHost &&
+    options?.env === undefined &&
+    options?.homeDir === undefined &&
+    lsRuntimeEndpoint.addr !== 'test.invalid';
   const portProber = createDevToolsPortProber({
+    platform,
+    enableProcessFallback: enableDefaultProcessPortFallback,
     ...(portProberOptions || {}),
     fsOps: {
       existsSync: portProberOptions?.fsOps?.existsSync || existsSync,
@@ -183,9 +195,6 @@ export function createWindowBridgeController(options) {
   launcherState.lastStalePortDetected = false;
   launcherState.lastLiveProducts = [];
   launcherState.lastStaleProducts = [];
-  const { isRemoteHost, isWslRemote, remoteKind: remoteHostKind } = detectRemoteHostEnvironment({
-    env, platform, procVersion: options?.procVersion, readProcVersion: options?.readProcVersion, execPath: options?.execPath,
-  });
   const remoteHostFields = { isRemoteHost, isWslRemote, remoteKind: remoteHostKind };
   // Windows / macOS / Linux 支持从运行中宿主进程动态反查路径；WSL / Remote SSH 远端无本机桌面 GUI，明确禁用一键重拉
   const hostProductResolver = createCurrentHostProductResolver({
@@ -440,6 +449,7 @@ export function createWindowBridgeController(options) {
     saveLeaseWithPeers,
     scheduleRoutePingSync,
     allowedDynamicOrigins,
+    getLocalHubPortsFn,
     normalizeEndpointId,
     WebSocketImpl,
     cdpTimeoutMs,
@@ -453,9 +463,11 @@ export function createWindowBridgeController(options) {
     rememberedVsCodePortFiles,
     allowedDynamicOrigins,
     loadNodeDeps,
+    getExtraLivePortsFn: (opts) => portProber.getRecoveredLivePorts?.(opts) || [],
+    getLocalHubPortsFn,
   });
 
-  const { resolveFallbackRulesForEndpoint, syncContextWindows, syncHostI18n, collectHostI18nUntranslatedFromTargets } = createWindowContextSync({
+  const { resolveFallbackRulesForEndpoint, syncContextWindows, syncHostI18n, collectHostI18nUntranslatedFromTargets, probeHostDomTopologyFromTargets } = createWindowContextSync({
     contextState,
     hostI18nState,
     appliedContextWindowWsUrls,
@@ -525,6 +537,7 @@ export function createWindowBridgeController(options) {
     updateBridgeStatus,
     resolvePreferredTargetProduct,
     collectAllMainWindowTargets,
+    allowedDynamicOrigins,
     evaluateOnTarget,
     getLocalHubPortsFn,
     ideRemoteSshOptions,
@@ -708,10 +721,11 @@ export function createWindowBridgeController(options) {
     const vsMount = normalizeVsCodeMountMode(cur?.vsCodeMountMode);
     const overlayOn = cur?.enableWindowOverlay !== false && mount !== 'sidebar' ? 1 : 0;
     const autoLaunch = normalizeAutoConfigureLaunch(cur?.autoConfigureLaunch) ? 1 : 0;
+    const vsCodeInt = normalizeEnableVsCodeIntegration(cur?.enableVsCodeIntegration) ? 1 : 0;
     const remoteSsh = normalizeEnableRemoteSshTelemetry(cur?.enableRemoteSshTelemetry) ? 1 : 0;
     const ctxActive = isContextWindowFeatureActive(cur) ? 1 : 0;
     const ctxJson = ctxActive ? JSON.stringify(cur?.modelContextWindows || {}) : '';
-    const auxPart = `${autoLaunch}|${remoteSsh}`;
+    const auxPart = `${autoLaunch}|${vsCodeInt}|${remoteSsh}`;
     const mountPart = `${overlayOn}|${mount}|${vsMount}|${auxPart}`;
     return {
       full: `${mountPart}|${ctxActive}|${cur?.contextWindowMainEnabled !== false ? 1 : 0}|${cur?.contextWindowSwarmEnabled === true ? 1 : 0}|${ctxJson}`,
@@ -1014,6 +1028,11 @@ export function createWindowBridgeController(options) {
       attachmentState.activeIdeSshHostKeys = new Set();
       ideSshCoordinator.disposeAll();
     }
+    if (autoConfigureIdeArgv && !isRemoteHost && !normalizeEnableVsCodeIntegration(cur.enableVsCodeIntegration)) {
+      ensureVsCodeRemoteDebuggingArgv({ env, homeDir, enabled: false, enableRemoteSsh: false, platform });
+      launcherState.vsCodeLauncherProvisioned = false;
+      launcherState.lastVsCodeLauncherProvisionAtMs = 0;
+    }
     if (!enabled) {
       attachmentState.hadInjectedTargets = true;
       const hasCtx =
@@ -1094,6 +1113,7 @@ export function createWindowBridgeController(options) {
     notifyContextWindowsChanged,
     notifyHostI18nChanged,
     collectHostI18nUntranslatedFromTargets,
+    probeHostDomTopologyFromTargets,
     start,
     stop,
     getBridgeInfo: () => ({ port: bridgeHttpState.bridgePort, token: bridgeHttpState.bridgeToken, running: Boolean(bridgeHttpState.server) }),
@@ -1106,49 +1126,30 @@ export function createWindowBridgeController(options) {
 
 let defaultBridgeController = null;
 
-/**
- * 读取进程级默认双栖桥接器的最新同步健康度快照（供 `/api/telemetry` 与偏好设置面板诊断使用）。
- */
 export function getDefaultWindowBridgeStatus() {
   if (!defaultBridgeController) {
     const macSnap = inspectMacOsLaunchWrapperStatus();
     const { isRemoteHost, isWslRemote, remoteKind } = detectRemoteHostEnvironment();
     return {
-      state: 'pending',
-      enabled: true,
-      aliveCount: 0,
-      targets: 0,
-      argvUpdatedThisBoot: false,
-      argvConfigured: false,
-      launcherConfigured: false,
-      hasReadOnlyShortcuts: false,
-      stalePortDetected: false,
+      state: 'pending', enabled: true, aliveCount: 0, targets: 0,
+      argvUpdatedThisBoot: false, argvConfigured: false, launcherConfigured: false,
+      hasReadOnlyShortcuts: false, stalePortDetected: false,
       targetProduct: detectCurrentHostProduct() || 'auto',
       macWrapperExists: Boolean(macSnap.exists),
       macDesktopWrapperExists: Boolean(macSnap.desktopExists),
       macIdeWrapperExists: Boolean(macSnap.ideExists),
       macWrapperPaths: macSnap.paths || [],
-      canRelaunch: false,
-      isRemoteHost, isWslRemote, remoteKind,
-      updatedAtMs: 0,
+      canRelaunch: false, isRemoteHost, isWslRemote, remoteKind, updatedAtMs: 0,
     };
   }
   return defaultBridgeController.getBridgeStatus();
 }
 
-/**
- * 启动进程级默认的双栖窗口桥接控制器（幂等）。
- *
- * @param {Parameters<typeof createWindowBridgeController>[0]} options
- */
 export function startDefaultWindowBridge(options) {
   if (!defaultBridgeController) {
     defaultBridgeController = createWindowBridgeController({
-      leaseFilePath: SHARED_BRIDGE_LEASE_FILE,
-      dataDir: DATA_DIR,
-      bindRemoteRpcInvoker: true,
-      manageCloudCodeProxy: true,
-      ...options,
+      leaseFilePath: SHARED_BRIDGE_LEASE_FILE, dataDir: DATA_DIR,
+      bindRemoteRpcInvoker: true, manageCloudCodeProxy: true, ...options,
     });
     defaultBridgeController.start();
   }
@@ -1156,34 +1157,27 @@ export function startDefaultWindowBridge(options) {
 }
 
 export function notifyOverlaySettingsChanged(updatedSettings = null) {
-  if (!defaultBridgeController) return Promise.resolve({ ok: false, pushed: 0 });
-  return defaultBridgeController.notifySettingsChanged(updatedSettings);
+  return defaultBridgeController ? defaultBridgeController.notifySettingsChanged(updatedSettings) : Promise.resolve({ ok: false, pushed: 0 });
 }
 
-/**
- * 在用户保存设置切换 `enableWindowOverlay` 时立即同步所有打开的主窗口挂载状态。
- *
- * @param {boolean} enabled
- * @param {{ bridgeAuxChanged?: boolean }} [opts]
- */
 export function notifyWindowOverlaySetting(enabled, opts = undefined) {
-  if (!defaultBridgeController) return Promise.resolve({ ok: false });
-  return defaultBridgeController.notifySettingChanged(enabled, opts);
+  return defaultBridgeController ? defaultBridgeController.notifySettingChanged(enabled, opts) : Promise.resolve({ ok: false });
 }
 
 export function notifyModelContextWindowsChanged() {
-  if (!defaultBridgeController) return Promise.resolve({ ok: false });
-  return defaultBridgeController.notifyContextWindowsChanged();
+  return defaultBridgeController ? defaultBridgeController.notifyContextWindowsChanged() : Promise.resolve({ ok: false });
 }
 
 export function notifyHostI18nChanged() {
-  if (!defaultBridgeController) return Promise.resolve({ ok: false });
-  return defaultBridgeController.notifyHostI18nChanged();
+  return defaultBridgeController ? defaultBridgeController.notifyHostI18nChanged() : Promise.resolve({ ok: false });
 }
 
 export function collectHostI18nUntranslatedFromActiveTargets() {
-  if (!defaultBridgeController) {
-    return Promise.resolve({ targets: 0, items: [] });
-  }
-  return defaultBridgeController.collectHostI18nUntranslatedFromTargets();
+  return defaultBridgeController ? defaultBridgeController.collectHostI18nUntranslatedFromTargets() : Promise.resolve({ targets: 0, items: [] });
+}
+
+export function probeHostDomTopologyFromActiveTargets() {
+  return defaultBridgeController
+    ? defaultBridgeController.probeHostDomTopologyFromTargets()
+    : Promise.resolve({ targets: 0, hasTopbar: false, hasComposer: false, hasOverlay: false, dockKinds: [], mountedZones: [], hostVersion: '' });
 }

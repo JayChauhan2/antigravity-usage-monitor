@@ -4,7 +4,13 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { classifyDevToolsPortProduct, createDevToolsPortProber, parseDevToolsActivePortDescriptor, verifyDevToolsBrowserIdentity } from '../backend/host/devtools-port-probe.mjs';
+import {
+  classifyDevToolsPortProduct,
+  createDevToolsPortProber,
+  parseDevToolsActivePortDescriptor,
+  parseWindowsNetstatListeningPorts,
+  verifyDevToolsBrowserIdentity,
+} from '../backend/host/devtools-port-probe.mjs';
 import {
   MACOS_MANAGED_WRAPPER_KEY,
   createMacOsLaunchWrapper,
@@ -31,6 +37,10 @@ import {
 import {
   createWindowBridgeController,
 } from '../backend/bridge/controller.mjs';
+import {
+  buildDomRouteCascadeIdSnippet,
+  buildIdeChatRouteProbeExpression,
+} from '../backend/bridge/page-scripts.mjs';
 import {
   ensureRemoteDebuggingInArgvText,
 } from '../backend/launcher/ide-argv.mjs';
@@ -1240,10 +1250,13 @@ test('Issue #124: bridge locks targetProduct to current host (macOS Desktop vs I
     fs.writeFileSync(customDesktopBin, '', 'utf8');
     fs.writeFileSync(path.join(ideAppD, 'Contents', 'MacOS', 'Antigravity IDE'), '', 'utf8');
 
+    // Keep real /Applications bundles out of the simulated Mac.
+    const existsInHomeD = (p) => p.startsWith(macHomeD + path.sep) && fs.existsSync(p);
     const resolvedCustomStatic = resolveDesktopHostExecutable({
       env: { HOME: macHomeD },
       platform: 'darwin',
       homeDir: macHomeD,
+      existsFn: existsInHomeD,
       preferredProduct: 'desktop',
     });
     assert.equal(resolvedCustomStatic.found, true);
@@ -1273,6 +1286,7 @@ test('Issue #124: bridge locks targetProduct to current host (macOS Desktop vs I
       platform: 'darwin',
       homeDir: macHomeD,
       env: { HOME: macHomeD },
+      existsFn: existsInHomeD,
       preferredProduct: 'desktop',
       spawnFn: async (_cmd, _args, opts) => {
         spawnedEnvD = opts.env;
@@ -1292,7 +1306,7 @@ test('Issue #124: bridge locks targetProduct to current host (macOS Desktop vs I
       },
       platform: 'darwin',
       homeDir: macHomeD,
-      existsHostFn: (p) => fs.existsSync(p),
+      existsHostFn: existsInHomeD,
       autoConfigureIdeArgv: false,
       portProberOptions: refuseProber,
       getSettingsFn: () => ({ enableWindowOverlay: true, windowMountMode: 'dual', autoConfigureLaunch: false }),
@@ -1666,4 +1680,498 @@ test('Issue #124 hardening: ancestor host fallback, dual-running IDE live isolat
   } finally {
     await ctrlIdeFollower.stop();
   }
+});
+
+test('DevToolsActivePort stale/overwritten file recovers live IDE browser CDP port via process fallback and caches it', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-port-recover-'));
+  try {
+    const idePortFile = path.join(tmpDir, 'Antigravity IDE', 'DevToolsActivePort');
+    const desktopPortFile = path.join(tmpDir, 'Antigravity', 'DevToolsActivePort');
+    fs.mkdirSync(path.dirname(idePortFile), { recursive: true });
+    fs.mkdirSync(path.dirname(desktopPortFile), { recursive: true });
+    fs.writeFileSync(idePortFile, '52498\n/devtools/browser/overwritten-stale-ide\n', 'utf8');
+    fs.writeFileSync(desktopPortFile, '62886\n/devtools/browser/live-desktop\n', 'utf8');
+
+    let nowMs = 100_000;
+    let processScanCalls = 0;
+    let idePortAlive = true;
+    const probedPorts = [];
+
+    const prober = createDevToolsPortProber({
+      nowFn: () => nowMs,
+      processScanCooldownMs: 15_000,
+      discoverProcessPortsFn: async (missingProducts) => {
+        processScanCalls += 1;
+        assert.equal(missingProducts.has('ide'), true);
+        assert.equal(missingProducts.has('desktop'), false);
+        return [
+          { product: 'ide', port: 52409 }, // Node utility inspector (must be ignored)
+          { product: 'ide', port: 53262 }, // Real Antigravity IDE browser CDP port
+        ];
+      },
+      fetchVersionFn: async (port) => {
+        probedPorts.push(port);
+        if (port === 62886) {
+          return {
+            Browser: 'Chrome/152.0.0.0',
+            'User-Agent': 'Mozilla/5.0 Antigravity/2.36.0 Chrome/152.0.0.0 Electron/44.9.1',
+            webSocketDebuggerUrl: 'ws://127.0.0.1:62886/devtools/browser/live-desktop',
+          };
+        }
+        if (port === 52409) {
+          return {
+            Browser: 'node.js/v22.21.1',
+            'Protocol-Version': '1.1',
+          };
+        }
+        if (port === 53262 && idePortAlive) {
+          return {
+            Browser: 'Chrome/142.0.7444.175',
+            'User-Agent': 'Mozilla/5.0 AntigravityIDE/1.107.0 Chrome/142.0.7444.175 Electron/39.2.3',
+            webSocketDebuggerUrl: 'ws://127.0.0.1:53262/devtools/browser/live-ide-uuid',
+          };
+        }
+        const err = new Error('connect ECONNREFUSED');
+        err.code = 'ECONNREFUSED';
+        throw err;
+      },
+    });
+
+    // 1. Initial probe hits stale 52498 -> triggers 1 process scan -> recovers 53262 and ignores Node inspector 52409
+    const first = await prober.probeActiveDevToolsPorts({
+      candidateFiles: [desktopPortFile, idePortFile],
+    });
+    assert.equal(processScanCalls, 1);
+    assert.deepEqual(first.livePorts, [62886, 53262]);
+    assert.deepEqual(first.liveProducts.sort(), ['desktop', 'ide']);
+    assert.deepEqual(first.staleProducts, []);
+    assert.deepEqual(first.staleFiles, []);
+    assert.equal(first.stalePortDetected, false);
+    assert.deepEqual(prober.getRecoveredLivePorts(), [53262]);
+
+    // 2. Subsequent probe verifies cached recovered port directly without re-scanning OS processes
+    nowMs += 3_000;
+    const second = await prober.probeActiveDevToolsPorts({
+      candidateFiles: [desktopPortFile, idePortFile],
+    });
+    assert.equal(processScanCalls, 1, 'cached recovered port must not trigger another process scan');
+    assert.deepEqual(second.livePorts, [62886, 53262]);
+    assert.equal(second.stalePortDetected, false);
+
+    // 3. If recovered IDE port later dies within cooldown, stale status resumes and cooldown prevents thrashing
+    idePortAlive = false;
+    nowMs += 3_000;
+    const third = await prober.probeActiveDevToolsPorts({
+      candidateFiles: [desktopPortFile, idePortFile],
+    });
+    assert.equal(processScanCalls, 1, 'cooldown must prevent immediate rescan after recovered port dies');
+    assert.deepEqual(third.livePorts, [62886]);
+    assert.deepEqual(third.staleProducts, ['ide']);
+    assert.equal(third.stalePortDetected, true);
+    assert.deepEqual(prober.getRecoveredLivePorts(), []);
+
+    // 4. After cooldown expires and IDE restarts on 53262, recovery succeeds again
+    idePortAlive = true;
+    nowMs += 15_000;
+    const fourth = await prober.probeActiveDevToolsPorts({
+      candidateFiles: [desktopPortFile, idePortFile],
+    });
+    assert.equal(processScanCalls, 2);
+    assert.deepEqual(fourth.livePorts, [62886, 53262]);
+    assert.equal(fourth.stalePortDetected, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Windows process-port fallback: stale-only trigger, per-product backoff & file-change re-arm, process-image priority, and localized netstat parsing', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-win-fallback-hardening-'));
+  try {
+    // 1. Missing DevToolsActivePort for an uninstalled/inactive product must NOT trigger process scanning
+    const desktopOnlyFile = path.join(tmpDir, 'Antigravity', 'DevToolsActivePort');
+    const missingIdeFile = path.join(tmpDir, 'Antigravity IDE', 'DevToolsActivePort');
+    fs.mkdirSync(path.dirname(desktopOnlyFile), { recursive: true });
+    fs.writeFileSync(desktopOnlyFile, '62886\n/devtools/browser/live-desktop\n', 'utf8');
+
+    let idleScanCalls = 0;
+    const idleProber = createDevToolsPortProber({
+      timeoutMs: 300,
+      processScanCooldownMs: 15_000,
+      discoverProcessPortsFn: async () => {
+        idleScanCalls += 1;
+        return [];
+      },
+      fetchVersionFn: async (port) => {
+        if (port === 62886) {
+          return {
+            Browser: 'Chrome/152.0.0.0',
+            webSocketDebuggerUrl: 'ws://127.0.0.1:62886/devtools/browser/live-desktop',
+          };
+        }
+        const err = new Error('connect ECONNREFUSED');
+        err.code = 'ECONNREFUSED';
+        throw err;
+      },
+    });
+    const idleRes = await idleProber.probeActiveDevToolsPorts({
+      candidateFiles: [desktopOnlyFile, missingIdeFile],
+    });
+    assert.deepEqual(idleRes.livePorts, [62886]);
+    assert.equal(idleScanCalls, 0, 'Non-existent DevToolsActivePort file must not trigger process fallback scan');
+
+    // 2. Stale file for a genuinely closed host backs off (15s -> 60s -> 300s) and re-arms immediately when file changes
+    const staleIdeFile = path.join(tmpDir, 'closed-ide', 'Antigravity IDE', 'DevToolsActivePort');
+    fs.mkdirSync(path.dirname(staleIdeFile), { recursive: true });
+    fs.writeFileSync(staleIdeFile, '52100\n/devtools/browser/closed-ide-1\n', 'utf8');
+
+    let nowMs = 1_000_000;
+    let backoffScanCalls = 0;
+    const backoffProber = createDevToolsPortProber({
+      timeoutMs: 300,
+      processScanCooldownMs: 15_000,
+      nowFn: () => nowMs,
+      discoverProcessPortsFn: async (products) => {
+        backoffScanCalls += 1;
+        assert.deepEqual(Array.from(products), ['ide']);
+        return [];
+      },
+      fetchVersionFn: async () => {
+        const err = new Error('connect ECONNREFUSED');
+        err.code = 'ECONNREFUSED';
+        throw err;
+      },
+    });
+
+    // Scan #1 (initial stale miss -> next wait 15s)
+    await backoffProber.probeActiveDevToolsPorts({ candidateFiles: [staleIdeFile] });
+    assert.equal(backoffScanCalls, 1);
+
+    // Still inside 15s window -> skipped
+    nowMs += 14_000;
+    await backoffProber.probeActiveDevToolsPorts({ candidateFiles: [staleIdeFile] });
+    assert.equal(backoffScanCalls, 1);
+
+    // At 15s -> Scan #2 (second consecutive miss -> next wait 60s)
+    nowMs += 1_000;
+    await backoffProber.probeActiveDevToolsPorts({ candidateFiles: [staleIdeFile] });
+    assert.equal(backoffScanCalls, 2);
+
+    // At +45s (inside 60s backoff) -> skipped
+    nowMs += 45_000;
+    await backoffProber.probeActiveDevToolsPorts({ candidateFiles: [staleIdeFile] });
+    assert.equal(backoffScanCalls, 2);
+
+    // At +60s -> Scan #3 (third consecutive miss -> next wait 300s)
+    nowMs += 15_000;
+    await backoffProber.probeActiveDevToolsPorts({ candidateFiles: [staleIdeFile] });
+    assert.equal(backoffScanCalls, 3);
+
+    // At +200s (inside 300s backoff) -> skipped
+    nowMs += 200_000;
+    await backoffProber.probeActiveDevToolsPorts({ candidateFiles: [staleIdeFile] });
+    assert.equal(backoffScanCalls, 3);
+
+    // Updating stale DevToolsActivePort file content re-arms scan immediately without waiting for 300s cap
+    fs.writeFileSync(staleIdeFile, '52101\n/devtools/browser/closed-ide-2\n', 'utf8');
+    nowMs += 1_000;
+    await backoffProber.probeActiveDevToolsPorts({ candidateFiles: [staleIdeFile] });
+    assert.equal(backoffScanCalls, 4, 'Modified stale DevToolsActivePort file must immediately re-arm process scan');
+
+    // 3. Authoritative OS process image product takes precedence over generic User-Agent heuristics
+    const genericUaIdeFile = path.join(tmpDir, 'ua-prio', 'Antigravity IDE', 'DevToolsActivePort');
+    const genericUaDeskFile = path.join(tmpDir, 'ua-prio', 'Antigravity', 'DevToolsActivePort');
+    fs.mkdirSync(path.dirname(genericUaIdeFile), { recursive: true });
+    fs.mkdirSync(path.dirname(genericUaDeskFile), { recursive: true });
+    fs.writeFileSync(genericUaIdeFile, '52200\n/devtools/browser/stale-ide\n', 'utf8');
+    fs.writeFileSync(genericUaDeskFile, '52201\n/devtools/browser/live-desk\n', 'utf8');
+
+    const prioProber = createDevToolsPortProber({
+      timeoutMs: 300,
+      discoverProcessPortsFn: async (products) => {
+        assert.deepEqual(Array.from(products), ['ide']);
+        return [{ product: 'ide', port: 53300 }];
+      },
+      fetchVersionFn: async (port) => {
+        if (port === 52201) {
+          return {
+            Browser: 'Chrome/152.0.0.0',
+            'User-Agent': 'Mozilla/5.0 Antigravity/2.40.0 Chrome/152.0.0.0',
+            webSocketDebuggerUrl: 'ws://127.0.0.1:52201/devtools/browser/live-desk',
+          };
+        }
+        if (port === 53300) {
+          return {
+            Browser: 'Chrome/142.0.7444.175',
+            // Generic UA mentions "Antigravity" without "IDE", yet OS process image identified it as 'ide'
+            'User-Agent': 'Mozilla/5.0 Antigravity/2.40.0 Chrome/142.0.7444.175 Electron/39.2.3',
+            webSocketDebuggerUrl: 'ws://127.0.0.1:53300/devtools/browser/recovered-ide',
+          };
+        }
+        const err = new Error('connect ECONNREFUSED');
+        err.code = 'ECONNREFUSED';
+        throw err;
+      },
+    });
+    const prioRes = await prioProber.probeActiveDevToolsPorts({
+      candidateFiles: [genericUaDeskFile, genericUaIdeFile],
+    });
+    assert.deepEqual(prioRes.livePorts, [52201, 53300]);
+    assert.deepEqual(prioRes.liveProducts.sort(), ['desktop', 'ide']);
+    assert.deepEqual(prioRes.staleProducts, []);
+
+    // 4. Localized Windows netstat parsing handles non-English states (German ABHÖREN, French ÉCOUTE) via 0.0.0.0:0 / [::]:0
+    const pidMap = new Map([
+      ['1001', 'ide'],
+      ['1002', 'desktop'],
+    ]);
+    const localizedNetstat = [
+      'Aktive Verbindungen',
+      '  Proto  Lokale Adresse         Remoteadresse          Status           PID',
+      '  TCP    127.0.0.1:53262        0.0.0.0:0              ABHÖREN          1001',
+      '  TCP    [::1]:53263            [::]:0                 ÉCOUTE           1002',
+      '  TCP    127.0.0.1:53264        127.0.0.1:61000        HERGESTELLT      1001',
+      '  TCP    0.0.0.0:53265          0.0.0.0:0              ABHÖREN          1001',
+      '  TCP    127.0.0.1:53266        0.0.0.0:0              LISTENING        9999',
+      '  UDP    127.0.0.1:53267        *:*                                     1001',
+    ].join('\r\n');
+    assert.deepEqual(parseWindowsNetstatListeningPorts(localizedNetstat, pidMap), [
+      { product: 'ide', port: 53262 },
+      { product: 'desktop', port: 53263 },
+    ]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('IDE extension chat DOM route snippet avoids stale initial pathname UUID on blank conversation and binds focus watcher', () => {
+  const snippet = buildDomRouteCascadeIdSnippet();
+  const staleUuid = 'c507c5f3-b5c3-4d9a-98fe-e0f1b93cbd22';
+  const evalSnippet = (winObj, docObj) =>
+    new Function('window', 'document', `return ${snippet};`)(winObj, docObj);
+
+  // Modern IDE extension chat shell with no conversation-view / selected row (e.g. blank new chat) returns ''
+  const blankExtResult = evalSnippet(
+    { location: { pathname: `/c/${staleUuid}`, search: '?extensionView=true&hostVariant=antigravity-ide' } },
+    {
+      activeElement: null,
+      querySelector(sel) {
+        if (sel.includes('conversation-list-sidebar')) return {};
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    }
+  );
+  assert.equal(blankExtResult, '');
+
+  // Legacy extension view without modern chat shell testids preserves pathname fallback
+  const legacyExtResult = evalSnippet(
+    { location: { pathname: `/c/${staleUuid}`, search: '?extensionView=true' } },
+    {
+      activeElement: null,
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    }
+  );
+  assert.equal(legacyExtResult, staleUuid);
+
+  // Route probe expression registers and disposes window focus listener for multi-pane IDE chat switching
+  const probeExpr = buildIdeChatRouteProbeExpression(51896, 'tok-test', snippet);
+  const added = [];
+  const removed = [];
+  const fakeWin = {
+    innerWidth: 800,
+    innerHeight: 600,
+    location: { pathname: `/c/${staleUuid}`, search: '?extensionView=true' },
+    addEventListener(ev, fn) {
+      added.push([ev, fn]);
+    },
+    removeEventListener(ev, fn) {
+      removed.push([ev, fn]);
+    },
+  };
+  const fakeDoc = {
+    hidden: false,
+    hasFocus: () => true,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  new Function('window', 'document', 'fetch', `return ${probeExpr};`)(
+    fakeWin,
+    fakeDoc,
+    async () => ({ ok: true })
+  );
+  assert.equal(added.some(([ev]) => ev === 'focus'), true);
+  fakeWin.__agUsageMonitorRouteWatcher.dispose();
+  assert.equal(removed.some(([ev]) => ev === 'focus'), true);
+});
+
+test('Standby socket resets (ECONNRESET/ETIMEDOUT/INVALID_JSON) never permanently poison DevToolsActivePort probe and Connection: close disables keep-alive pooling', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-standby-probe-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const portFile = path.join(tmpDir, 'Antigravity', 'DevToolsActivePort');
+  fs.mkdirSync(path.dirname(portFile), { recursive: true });
+  fs.writeFileSync(portFile, '54888\n/devtools/browser/standby-live\n', 'utf8');
+
+  // 1. Previously verified live port encountering ECONNRESET / ETIMEDOUT / INVALID_JSON stays out of negativeCache
+  let mode = 'live';
+  let probeCalls = 0;
+  const liveProber = createDevToolsPortProber({
+    timeoutNegativeTtlMs: 15_000,
+    fetchVersionFn: async (port) => {
+      probeCalls += 1;
+      if (mode === 'econnreset') {
+        const err = new Error('socket hang up');
+        err.code = 'ECONNRESET';
+        throw err;
+      }
+      if (mode === 'etimedout') {
+        const err = new Error('connect ETIMEDOUT');
+        err.code = 'ETIMEDOUT';
+        throw err;
+      }
+      if (mode === 'invalid_json') {
+        throw new Error('INVALID_JSON');
+      }
+      return {
+        Browser: 'Chrome/152.0.7977.167',
+        webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/standby-live`,
+      };
+    },
+  });
+
+  const ok1 = await liveProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(ok1.livePorts, [54888]);
+  assert.equal(probeCalls, 1);
+
+  for (const transientMode of ['econnreset', 'etimedout', 'invalid_json']) {
+    mode = transientMode;
+    const miss = await liveProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+    assert.deepEqual(miss.livePorts, []);
+    assert.equal(miss.hasTransientTimeout, true, `${transientMode} must report transient miss`);
+    assert.equal(miss.stalePortDetected, false, `${transientMode} on verified live port must not trigger stalePortDetected`);
+    assert.equal(liveProber.getNegativeCacheSize(), 0, `${transientMode} on verified live port must not poison negativeCache`);
+  }
+
+  mode = 'live';
+  const recovered = await liveProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(recovered.livePorts, [54888]);
+  assert.equal(recovered.stalePortDetected, false);
+  assert.equal(probeCalls, 5);
+
+  // 2. Unverified port hitting ECONNRESET expires after timeoutNegativeTtlMs, and ECONNREFUSED expires after refusedNegativeTtlMs
+  let fakeNow = 100_000;
+  let coldMode = 'econnreset';
+  let coldCalls = 0;
+  const ttlProber = createDevToolsPortProber({
+    timeoutNegativeTtlMs: 15_000,
+    refusedNegativeTtlMs: 60_000,
+    nowFn: () => fakeNow,
+    fetchVersionFn: async (port) => {
+      coldCalls += 1;
+      if (coldMode === 'econnreset') {
+        const err = new Error('read ECONNRESET');
+        err.code = 'ECONNRESET';
+        throw err;
+      }
+      if (coldMode === 'refused') {
+        const err = new Error('connect ECONNREFUSED');
+        err.code = 'ECONNREFUSED';
+        throw err;
+      }
+      if (coldMode === 'mismatch') {
+        return {
+          Browser: 'Chrome/152.0',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/other-instance`,
+        };
+      }
+      return {
+        Browser: 'Chrome/152.0',
+        webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/standby-live`,
+      };
+    },
+  });
+
+  const c1 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(c1.livePorts, []);
+  assert.equal(c1.stalePortDetected, true);
+  assert.equal(coldCalls, 1);
+
+  fakeNow += 5_000;
+  const c2 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(c2.livePorts, []);
+  assert.equal(coldCalls, 1, 'ECONNRESET cached within 15s TTL');
+
+  coldMode = 'live';
+  fakeNow += 11_000;
+  const c3 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(c3.livePorts, [54888], 'ECONNRESET negative cache must expire after TTL and self-heal');
+  assert.equal(c3.stalePortDetected, false);
+  assert.equal(coldCalls, 2);
+
+  // Hard ECONNREFUSED caches immediately, skips short-term polls, then self-heals after refusedNegativeTtlMs
+  coldMode = 'refused';
+  const r1 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(r1.livePorts, []);
+  assert.equal(r1.stalePortDetected, true);
+  assert.equal(coldCalls, 3);
+
+  fakeNow += 30_000;
+  const r2 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(r2.livePorts, []);
+  assert.equal(coldCalls, 3, 'ECONNREFUSED skipped within refusedNegativeTtlMs');
+
+  coldMode = 'live';
+  fakeNow += 31_000;
+  const r3 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(r3.livePorts, [54888], 'ECONNREFUSED safety-net TTL allows recovery if port returns');
+  assert.equal(coldCalls, 4);
+
+  // Permanent browserWsPath identity mismatch stays negative-cached until DevToolsActivePort changes
+  coldMode = 'mismatch';
+  const m1 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(m1.livePorts, []);
+  assert.equal(m1.staleFiles[0]?.reason, 'browser_ws_path_mismatch');
+  assert.equal(coldCalls, 5);
+
+  coldMode = 'live';
+  fakeNow += 600_000;
+  const m2 = await ttlProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(m2.livePorts, []);
+  assert.equal(coldCalls, 5, 'Identity mismatch remains cached until file metadata changes');
+
+  // 3. Real HTTP probe sends Connection: close so pooled keep-alive sockets cannot trigger stale ECONNRESET
+  const seenConnectionHeaders = [];
+  let srvPort = 0;
+  const srv = http.createServer((req, res) => {
+    seenConnectionHeaders.push(String(req.headers.connection || '').toLowerCase());
+    if (req.url === '/json/version') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          Browser: 'Chrome/152.0.7977.167',
+          webSocketDebuggerUrl: `ws://127.0.0.1:${srvPort}/devtools/browser/no-keepalive`,
+        })
+      );
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(() => resolve())));
+  srvPort = srv.address().port;
+  fs.writeFileSync(portFile, `${srvPort}\n/devtools/browser/no-keepalive\n`, 'utf8');
+
+  const realProber = createDevToolsPortProber({ timeoutMs: 500 });
+  const realRes = await realProber.probeActiveDevToolsPorts({ candidateFiles: [portFile] });
+  assert.deepEqual(realRes.livePorts, [srvPort]);
+  assert.deepEqual(seenConnectionHeaders, ['close']);
 });

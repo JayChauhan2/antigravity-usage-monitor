@@ -328,7 +328,8 @@ function resolveImageGenResolutionTier(gi = {}, args = {}) {
     if (maxDim <= 640 && (pixels === 0 || pixels <= 360_000)) return '0.5K';
     if (maxDim <= 1536 && (pixels === 0 || pixels <= 1_650_000)) return '1K';
     if (maxDim <= 2816 && (pixels === 0 || pixels <= 6_000_000)) return '2K';
-    return '4K';
+    if (maxDim <= 5632 && (pixels === 0 || pixels <= 24_000_000)) return '4K';
+    return '8K';
   }
   const rawSize = String(gi?.imageSize || args?.ImageSize || args?.imageSize || '')
     .trim()
@@ -336,20 +337,27 @@ function resolveImageGenResolutionTier(gi = {}, args = {}) {
   if (rawSize === '0.5K' || rawSize === '512' || rawSize === '512PX') return '0.5K';
   if (rawSize === '2K' || rawSize === '2048' || rawSize === '2048PX') return '2K';
   if (rawSize === '4K' || rawSize === '4096' || rawSize === '4096PX') return '4K';
+  if (rawSize === '8K' || rawSize === '8192' || rawSize === '8192PX') return '8K';
   return '1K';
 }
 
 function resolveImageGenOutputTokens(modelId, resTier) {
   const m = String(modelId || '').toLowerCase();
+  if (/nano[-_]?banana[-_]?3\b/.test(m)) {
+    if (resTier === '8K') return 11340;
+    if (resTier === '4K') return 3780;
+    if (resTier === '2K') return 1680;
+    return 1120;
+  }
   if (/2[._-]5[-_]flash[-_]image/.test(m)) {
     return 1290;
   }
   if (/3(?:[._-]\d+)?[-_]pro[-_]image/.test(m)) {
-    return resTier === '4K' ? 2000 : 1120;
+    return resTier === '4K' || resTier === '8K' ? 2000 : 1120;
   }
   if (resTier === '0.5K') return 747;
   if (resTier === '2K') return 1680;
-  if (resTier === '4K') return 2520;
+  if (resTier === '4K' || resTier === '8K') return 2520;
   return 1120;
 }
 

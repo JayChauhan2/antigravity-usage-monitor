@@ -44,6 +44,7 @@ import {
 } from './readers.mjs';
 import { findProtectedMigrationArchives } from './storage/artifacts.mjs';
 import { getLocalTrajectoryCacheStore } from '../storage/cache/local-store.mjs';
+import { tslStreamSessionAccountingSummaries } from '../storage/ledger/read.mjs';
 import { getPricingPhaseEpoch, pricingCatalogRevision } from '../pricing/catalog.mjs';
 import {
   hasBuiltinNodeSqlite,
@@ -184,10 +185,49 @@ export async function prepareSessionScanOverlay(options = {}) {
   return { replace: overlay.replace, totals };
 }
 
+function sameLedgerTelemetrySummary(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.recorded === b.recorded &&
+    a.stepCount === b.stepCount &&
+    a.totalTokens === b.totalTokens &&
+    a.costUsd === b.costUsd &&
+    a.archived === b.archived &&
+    a.hasUsage === b.hasUsage
+  );
+}
+
 function buildLedgerTelemetryLookup(cacheStore, warnings = null) {
   const empty = { get: () => null };
   if (!cacheStore || typeof cacheStore.listCachedTrajectoryEntries !== 'function') {
     return empty;
+  }
+  const sqlitePath =
+    cacheStore.isSqliteBacked && !cacheStore.isLoaded?.()
+      ? cacheStore.getSqliteFilePath?.() || ''
+      : '';
+  if (sqlitePath) {
+    try {
+      let resolver = null;
+      try {
+        resolver = createStepModelResolver();
+      } catch {
+        resolver = null;
+      }
+      const streamed = tslStreamSessionAccountingSummaries(sqlitePath, {
+        resolveStepModel: resolver,
+        computeStepCost,
+        normalizeSessionUuid,
+      });
+      if (streamed) {
+        return { get: (cid) => streamed.get(cid) || null };
+      }
+    } catch (err) {
+      if (Array.isArray(warnings)) {
+        warnings.push(`ledger_telemetry_stream_fallback: ${err?.message || 'stream_failed'}`);
+      }
+    }
   }
   let entries = [];
   try {
@@ -514,7 +554,7 @@ function scanSingleClientSessions(
     const cached = item.projection;
     if (
       cached &&
-      cached.ledgerTelemetry === ledgerTelemetry &&
+      sameLedgerTelemetrySummary(cached.ledgerTelemetry, ledgerTelemetry) &&
       cached.tableParent === tableParent &&
       cached.questionParent === questionParent &&
       cached.runningChecked === runningClients.checked &&
@@ -763,6 +803,7 @@ function scanSingleClientSessions(
     const rec = rawRecords.get(migItem.cascadeId);
     if (rec) {
       migItem.sizeBytes = Number(rec.sizeBytes || 0);
+      if (rec.sizePending) migItem.sizePending = true;
       if (rec.sizeTruncated) migItem.sizeTruncated = true;
     }
   }
@@ -1002,20 +1043,25 @@ const SESSION_PAGE_SIZE = 96;
  */
 export async function* streamSessionPages(options = {}) {
   const ctx = await prepareAsyncSessionScan(options);
+  const sqliteSupported = hasBuiltinNodeSqlite();
   const clients = [];
   const migration = [];
   const pending = [];
 
   function* clientPages(def, out, preview) {
     const rows = out.sessions;
-    const moves = preview ? [] : out.migrationInfo.sessions;
-    const projects = preview ? [] : out.migrationInfo.desktopProjects || [];
+    const moves = out.migrationInfo.sessions;
+    const projects = out.migrationInfo.desktopProjects || [];
+    const migClient = out.migrationInfo.clientInfo;
     const count = Math.max(1, rows.length, moves.length, projects.length);
     for (let offset = 0; offset < count; offset += SESSION_PAGE_SIZE) {
       const end = offset + SESSION_PAGE_SIZE;
       yield {
         clientId: def.id,
         preview,
+        ...(offset === 0 && migClient
+          ? { migClient, migSqliteSupported: sqliteSupported }
+          : {}),
         sessions: rows.slice(offset, end),
         moves: moves.slice(offset, end),
         projects: projects.slice(offset, end),

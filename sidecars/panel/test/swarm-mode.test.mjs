@@ -1166,8 +1166,10 @@ test('Frontend Swarm formatters, bilingual i18n, LiveActivityWidget priority sor
     ['蜂3', '蜂2', '蜂4', '蜂1'],
     'Rows must sort as running -> waiting -> killed while keeping original ordinals'
   );
-  assert.equal(renderedRows[1].querySelector('.live-sub-summary')?.textContent, '待命中 (6 步)');
-  assert.equal(renderedRows[3].querySelector('.live-sub-summary')?.textContent, '已终止 (2 步)');
+  assert.equal(renderedRows[1].querySelector('.live-sub-summary')?.textContent, '待命中');
+  assert.equal(renderedRows[1].querySelector('.live-sub-elapsed')?.textContent, '6步');
+  assert.equal(renderedRows[3].querySelector('.live-sub-summary')?.textContent, '已终止');
+  assert.equal(renderedRows[3].querySelector('.live-sub-elapsed')?.textContent, '2步');
 
   // 4. TopSessionHeader: child route resolution, header title, and one-shot auto-focus
   const mockTelemetry = {

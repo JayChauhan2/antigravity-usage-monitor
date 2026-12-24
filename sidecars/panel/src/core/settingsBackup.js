@@ -11,12 +11,19 @@ import {
   normalizeAutoConfigureLaunch,
   normalizeCapsuleClickAction,
   normalizeCapsuleHoverMode,
+  normalizeCapsuleItemZones,
   normalizeCapsuleSlotConfigs,
   normalizeCliSlotConfigs,
   normalizeCliStatusLineSlots,
+  normalizeConsumptionDefaultRange,
+  normalizeConsumptionModuleConfigs,
+  normalizeConsumptionModules,
+  normalizeConsumptionOverviewMetrics,
+  normalizeConsumptionTimeRanges,
   normalizeContextAgentMode,
   normalizeContextChannelColors,
   normalizeEnableRemoteSshTelemetry,
+  normalizeEnableVsCodeIntegration,
   normalizeExperimentalQuotaReservation,
   normalizeFontScale,
   normalizeHoverInteractive,
@@ -29,8 +36,12 @@ import {
   normalizeHoverModuleConfigs,
   normalizeHoverSyncOverviewMetrics,
   normalizeLanguageSetting,
+  normalizeTokenUnitMode,
   normalizeMetricStageRules,
   normalizeModelDisplayMode,
+  normalizeModelHideEffortSuffix,
+  normalizeModelHideVendorPrefix,
+  normalizeModelPlaceholderCodeMode,
   normalizeModuleConfigs,
   normalizeMultiSessionCapsuleStyle,
   normalizeOverviewMetricRows,
@@ -42,6 +53,14 @@ import {
   normalizePluginUpdateMode,
   normalizePopoverWidth,
   normalizePopoverWidthMode,
+  normalizePromptCacheAlertEnabled,
+  normalizePromptCacheDesktopNotify,
+  normalizePromptCacheFamilyTtlSec,
+  normalizePromptCacheMinContextPct,
+  normalizePromptCacheModelTtlSec,
+  normalizePromptCacheOverlayAlert,
+  normalizePromptCacheOverlayGlow,
+  normalizePromptCacheWarnBeforeSec,
   normalizeQuotaDisplayMode,
   normalizeQuotaPaceMarker,
   normalizeQuotaResetTimeFormat,
@@ -108,6 +127,7 @@ const positiveBudgetField = (key, fallbackVal) => ({
 const PORTABLE_SETTING_DESCRIPTORS = Object.freeze([
   normField('language', normalizeLanguageSetting),
   normField('displayCurrency', normalizeDisplayCurrency),
+  normField('tokenUnitMode', normalizeTokenUnitMode),
   normField('themeAccent', normalizeThemeAccent),
   normField('fontScale', normalizeFontScale),
   normField('weeklyLimitMode', normalizeWeeklyLimitMode),
@@ -117,13 +137,29 @@ const PORTABLE_SETTING_DESCRIPTORS = Object.freeze([
     exportTo: (src, out) => {
       const mode = normalizeModelDisplayMode(src.modelDisplayMode, src.showUpstreamModel);
       out.modelDisplayMode = mode;
-      out.showUpstreamModel = mode !== 'short';
+      out.showUpstreamModel = mode === 'upstream' || mode === 'upstream_compact';
+      out.modelHideVendorPrefix = normalizeModelHideVendorPrefix(src.modelHideVendorPrefix, mode);
+      out.modelPlaceholderCodeMode = normalizeModelPlaceholderCodeMode(src.modelPlaceholderCodeMode);
+      out.modelHideEffortSuffix = normalizeModelHideEffortSuffix(src.modelHideEffortSuffix);
     },
     importTo: (src, hasKey, patch) => {
       if (hasKey('modelDisplayMode') || hasKey('showUpstreamModel')) {
         const mode = normalizeModelDisplayMode(src.modelDisplayMode, src.showUpstreamModel);
         patch.modelDisplayMode = mode;
-        patch.showUpstreamModel = mode !== 'short';
+        patch.showUpstreamModel = mode === 'upstream' || mode === 'upstream_compact';
+        if (hasKey('modelHideVendorPrefix')) {
+          patch.modelHideVendorPrefix = normalizeModelHideVendorPrefix(src.modelHideVendorPrefix, mode);
+        } else if (mode === 'upstream_compact') {
+          patch.modelHideVendorPrefix = true;
+        }
+      } else if (hasKey('modelHideVendorPrefix')) {
+        patch.modelHideVendorPrefix = normalizeModelHideVendorPrefix(src.modelHideVendorPrefix);
+      }
+      if (hasKey('modelPlaceholderCodeMode')) {
+        patch.modelPlaceholderCodeMode = normalizeModelPlaceholderCodeMode(src.modelPlaceholderCodeMode);
+      }
+      if (hasKey('modelHideEffortSuffix')) {
+        patch.modelHideEffortSuffix = normalizeModelHideEffortSuffix(src.modelHideEffortSuffix);
       }
     },
   },
@@ -160,8 +196,39 @@ const PORTABLE_SETTING_DESCRIPTORS = Object.freeze([
   normField('cliSlotConfigs', normalizeCliSlotConfigs),
   normField('standalonePort', normalizeStandalonePort),
   normField('autoConfigureLaunch', normalizeAutoConfigureLaunch),
+  normField('enableVsCodeIntegration', normalizeEnableVsCodeIntegration),
   normField('enableRemoteSshTelemetry', normalizeEnableRemoteSshTelemetry),
   boolField('detectExternalQuotaUsage', false),
+  normField('promptCacheAlertEnabled', normalizePromptCacheAlertEnabled),
+  normField('promptCacheMinContextPct', normalizePromptCacheMinContextPct),
+  normField('promptCacheWarnBeforeSec', normalizePromptCacheWarnBeforeSec),
+  {
+    exportTo: (src, out) => {
+      const alertEnabled = normalizePromptCacheOverlayAlert(src.promptCacheOverlayAlert);
+      out.promptCacheOverlayAlert = alertEnabled;
+      out.promptCacheOverlayGlow = normalizePromptCacheOverlayGlow(
+        src.promptCacheOverlayGlow,
+        alertEnabled
+      );
+    },
+    importTo: (src, hasKey, patch) => {
+      const hasAlert = hasKey('promptCacheOverlayAlert');
+      const hasGlow = hasKey('promptCacheOverlayGlow');
+      if (hasAlert) {
+        patch.promptCacheOverlayAlert = normalizePromptCacheOverlayAlert(
+          src.promptCacheOverlayAlert
+        );
+      }
+      if (hasGlow) {
+        patch.promptCacheOverlayGlow = normalizePromptCacheOverlayGlow(src.promptCacheOverlayGlow);
+      } else if (hasAlert && src.promptCacheOverlayAlert === false) {
+        patch.promptCacheOverlayGlow = false;
+      }
+    },
+  },
+  normField('promptCacheDesktopNotify', normalizePromptCacheDesktopNotify),
+  normField('promptCacheFamilyTtlSec', normalizePromptCacheFamilyTtlSec),
+  normField('promptCacheModelTtlSec', normalizePromptCacheModelTtlSec),
   {
     exportTo: (src, out) => {
       const mode = normalizeTopbarMultiSessionMode(
@@ -186,6 +253,7 @@ const PORTABLE_SETTING_DESCRIPTORS = Object.freeze([
   normField('contextAgentMode', normalizeContextAgentMode),
   arrayField('topbarCapsuleSlots', normalizeTopbarCapsuleSlots),
   normField('capsuleSlotConfigs', normalizeCapsuleSlotConfigs),
+  normField('capsuleItemZones', normalizeCapsuleItemZones),
   normField('capsuleHoverMode', normalizeCapsuleHoverMode),
   normField('hoverInteractive', normalizeHoverInteractive),
   normField('capsuleClickAction', normalizeCapsuleClickAction),
@@ -317,6 +385,11 @@ const PORTABLE_SETTING_DESCRIPTORS = Object.freeze([
   normField('quotaDisplayMode', normalizeQuotaDisplayMode),
   normField('quotaResetTimeFormat', normalizeQuotaResetTimeFormat),
   normField('quotaPaceMarker', normalizeQuotaPaceMarker),
+  arrayField('consumptionModules', normalizeConsumptionModules),
+  arrayField('consumptionOverviewMetrics', normalizeConsumptionOverviewMetrics),
+  arrayField('consumptionTimeRanges', normalizeConsumptionTimeRanges),
+  normField('consumptionDefaultRange', normalizeConsumptionDefaultRange),
+  normField('consumptionModuleConfigs', normalizeConsumptionModuleConfigs),
   boolField('showStepTurnRail', false),
   boolField('showStepAgentBadge', true),
   boolField('showStepSpeedColor', false),

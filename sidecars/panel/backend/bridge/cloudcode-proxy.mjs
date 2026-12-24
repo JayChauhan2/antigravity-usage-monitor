@@ -16,6 +16,10 @@ import {
   openCcProxyTunnelSocket,
 } from '../upstream/proxy-transport.mjs';
 import { resolveEffectivePluginProxyUrl } from '../proxy/system-proxy.mjs';
+import {
+  countDeveloperExperimentOverrides,
+  normalizeDeveloperExperimentOverrides,
+} from '../settings/schema.mjs';
 import { loadSettings } from '../settings/store.mjs';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { getAntigravityDesktopLogDirs } from '../core/paths.mjs';
@@ -24,12 +28,30 @@ import { join } from 'node:path';
 import { callLsRpc } from '../upstream/rpc.mjs';
 import { DATA_DIR, lsRuntimeEndpoint } from '../core/environment.mjs';
 import { loadJson, saveJson } from '../storage/cache/json-files.mjs';
+import {
+  buildObservedCloudCodeTrafficSnapshot,
+  canonicalizeCcProxyRules,
+  cloneBoundedUpstreamModelsCatalog,
+  decompressCcProxyBody,
+  extractPassivePolicySnapshotPatch,
+  extractSanitizedGenerateRequestSummary,
+  extractUpstreamCheckpointDefaults,
+  rewriteFetchAvailableModelsPayload,
+  rewriteListExperimentsPayload,
+  sanitizeCcProxyRules,
+} from './cloudcode-rewrites.mjs';
+
+export {
+  cloneBoundedUpstreamModelsCatalog,
+  extractSanitizedGenerateRequestSummary,
+  extractUpstreamCheckpointDefaults,
+  rewriteFetchAvailableModelsPayload,
+  rewriteListExperimentsPayload,
+};
 
 export const DEFAULT_UPSTREAM_CLOUDCODE_URL = 'https://daily-cloudcode-pa.googleapis.com';
 
 const CC_PROXY_UPSTREAM_URL_RE = /https:\/\/[a-z0-9.-]*cloudcode-pa\.googleapis\.com/gi;
-const CC_PROXY_CHECKPOINTER_KEY = 'CASCADE_USE_EXPERIMENT_CHECKPOINTER';
-const CC_PROXY_CHECKPOINTER_PREFIX = `${CC_PROXY_CHECKPOINTER_KEY}/`;
 const CC_PROXY_MAX_LOG_READ_BYTES = 512 * 1024;
 const CC_PROXY_RETRY_COOLDOWN_MS = 15_000;
 const CC_PROXY_AGENT_FREE_SOCKET_TIMEOUT_MS = 25_000;
@@ -42,6 +64,19 @@ const CC_PROXY_HOP_BY_HOP_HEADERS = [
   'trailer',
   'upgrade',
 ];
+
+const CC_PROXY_MAX_ENDPOINT_STATS = 32;
+const CC_PROXY_MAX_OBSERVED_PROMPTS = 8;
+const CC_PROXY_MAX_REQ_TAP_BYTES = 2 * 1024 * 1024;
+const CC_PROXY_MAX_RES_TAP_BYTES = 256 * 1024;
+
+const CC_PROXY_TELEMETRY_ENDPOINT_RE =
+  /^\/v1internal:(recordClientEvent|recordCodeAssistMetrics|recordTrajectoryAnalytics|uploadPerformanceProfile)(?:\?|$)/;
+const CC_PROXY_GENERATE_ENDPOINT_RE =
+  /^\/v1internal:(streamGenerateContent|generateContent)(?:\?|$)/;
+const CC_PROXY_PASSIVE_CONFIG_RE =
+  /^\/v1internal:(loadCodeAssist|listModelConfigs|fetchCodeCustomizationState|battleModeOverrides)(?:\?|$)/;
+const CC_PROXY_V1_METHOD_RE = /^\/v1internal:([A-Za-z0-9_]+)(?:\?|$)/;
 
 export function isValidUpstreamCloudCodeUrl(rawUrl, { allowHttp = false } = {}) {
   try {
@@ -133,166 +168,6 @@ export function detectUpstreamCloudCodeUrl({
   return DEFAULT_UPSTREAM_CLOUDCODE_URL;
 }
 
-function parseCcProxyPositiveLimit(rawValue) {
-  const num = Number(rawValue);
-  return Number.isSafeInteger(num) && num > 0 ? num : null;
-}
-
-/**
- * 从模型目录（`GetAvailableModels` 或 `/v1internal:fetchAvailableModels` 的 `models` 映射）中
- * 提取各模型上游原始的 `CASCADE_USE_EXPERIMENT_CHECKPOINTER.max_token_limit`。
- *
- * @param {Record<string, any>|null|undefined} modelsMap
- * @returns {Record<string, number>}
- */
-export function extractUpstreamCheckpointDefaults(modelsMap) {
-  const defaultsByModelId = {};
-  if (!modelsMap || typeof modelsMap !== 'object' || Array.isArray(modelsMap)) {
-    return defaultsByModelId;
-  }
-  for (const entry of Object.values(modelsMap)) {
-    const modelId = typeof entry?.model === 'string' ? entry.model.trim() : '';
-    if (!modelId) continue;
-    const rawStr = entry?.modelExperiments?.experiments?.[CC_PROXY_CHECKPOINTER_KEY]?.stringValue;
-    if (typeof rawStr !== 'string' || !rawStr.trim()) continue;
-    try {
-      const parsed = JSON.parse(rawStr);
-      const lim = parseCcProxyPositiveLimit(parsed?.max_token_limit ?? parsed?.maxTokenLimit);
-      if (lim !== null) {
-        defaultsByModelId[modelId] = lim;
-      }
-    } catch {
-      // 忽略非法 JSON
-    }
-  }
-  return defaultsByModelId;
-}
-
-/**
- * 按解析后的 `rulesByModelId`（键为 `MODEL_*` 枚举 ID，值为数值 token 上限或命名档位）
- * 原地改写 `/v1internal:fetchAvailableModels` 响应体中的 `CASCADE_USE_EXPERIMENT_CHECKPOINTER`。
- *
- * @param {any} fetchResp
- * @param {Record<string, number|string>} rulesByModelId
- * @returns {{ modified: boolean, applied: Array<{ modelKey: string, modelId: string, prevLimit: number|null, nextRule: number|string }>, defaultsByModelId: Record<string, number> }}
- */
-export function rewriteFetchAvailableModelsPayload(fetchResp, rulesByModelId) {
-  const models = fetchResp?.models;
-  const defaultsByModelId = extractUpstreamCheckpointDefaults(models);
-  if (
-    !models ||
-    typeof models !== 'object' ||
-    Array.isArray(models) ||
-    !rulesByModelId ||
-    typeof rulesByModelId !== 'object'
-  ) {
-    return { modified: false, applied: [], defaultsByModelId };
-  }
-
-  const applied = [];
-  for (const [modelKey, entry] of Object.entries(models)) {
-    if (!entry || typeof entry !== 'object') continue;
-    const modelId = typeof entry.model === 'string' ? entry.model.trim() : '';
-    if (!modelId || !Object.prototype.hasOwnProperty.call(rulesByModelId, modelId)) continue;
-    const rule = rulesByModelId[modelId];
-    const isNumericRule = typeof rule === 'number' && Number.isSafeInteger(rule) && rule > 0;
-    const isNamedRule = typeof rule === 'string' && rule.trim().length > 0;
-    if (!isNumericRule && !isNamedRule) continue;
-
-    if (!entry.modelExperiments || typeof entry.modelExperiments !== 'object') {
-      entry.modelExperiments = {};
-    }
-    if (!entry.modelExperiments.experiments || typeof entry.modelExperiments.experiments !== 'object') {
-      entry.modelExperiments.experiments = {};
-    }
-    const expMap = entry.modelExperiments.experiments;
-    const ckKeys = Object.keys(expMap).filter(
-      (k) => k === CC_PROXY_CHECKPOINTER_KEY || k.startsWith(CC_PROXY_CHECKPOINTER_PREFIX)
-    );
-    if (!ckKeys.includes(CC_PROXY_CHECKPOINTER_KEY)) {
-      ckKeys.unshift(CC_PROXY_CHECKPOINTER_KEY);
-    }
-
-    const prevLimit = defaultsByModelId[modelId] ?? null;
-    if (isNumericRule) {
-      for (const ckKey of ckKeys) {
-        const prevRaw = expMap[ckKey]?.stringValue;
-        let ckObj = {};
-        if (typeof prevRaw === 'string' && prevRaw.trim()) {
-          try {
-            const parsed = JSON.parse(prevRaw);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              ckObj = parsed;
-            }
-          } catch {
-            ckObj = {};
-          }
-        }
-        ckObj.max_token_limit = String(rule);
-        delete ckObj.maxTokenLimit;
-        expMap[ckKey] = {
-          ...(expMap[ckKey] && typeof expMap[ckKey] === 'object' ? expMap[ckKey] : {}),
-          stringValue: JSON.stringify(ckObj),
-        };
-      }
-    } else {
-      const variantKey = `${CC_PROXY_CHECKPOINTER_PREFIX}context-window_${rule.trim()}`;
-      const variantRaw = expMap[variantKey]?.stringValue;
-      if (typeof variantRaw !== 'string' || !variantRaw.trim()) {
-        continue;
-      }
-      for (const ckKey of ckKeys) {
-        expMap[ckKey] = {
-          ...(expMap[ckKey] && typeof expMap[ckKey] === 'object' ? expMap[ckKey] : {}),
-          stringValue: variantRaw,
-        };
-      }
-    }
-
-    if (Array.isArray(entry.ignoreExperiments)) {
-      entry.ignoreExperiments = entry.ignoreExperiments.filter(
-        (x) =>
-          x !== CC_PROXY_CHECKPOINTER_KEY &&
-          !String(x || '').startsWith(CC_PROXY_CHECKPOINTER_PREFIX) &&
-          x !== 'checkpoint-variant'
-      );
-    }
-
-    applied.push({ modelKey, modelId, prevLimit, nextRule: rule });
-  }
-
-  return { modified: applied.length > 0, applied, defaultsByModelId };
-}
-
-function sanitizeCcProxyRules(rulesByModelId) {
-  const out = {};
-  if (!rulesByModelId || typeof rulesByModelId !== 'object' || Array.isArray(rulesByModelId)) {
-    return out;
-  }
-  for (const [modelId, value] of Object.entries(rulesByModelId)) {
-    if (!modelId) continue;
-    if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
-      out[modelId] = value;
-    } else if (typeof value === 'string' && value.trim().length > 0) {
-      out[modelId] = value.trim();
-    }
-  }
-  return out;
-}
-
-function canonicalizeCcProxyRules(rules) {
-  const keys = Object.keys(rules).sort();
-  return JSON.stringify(keys.map((k) => [k, rules[k]]));
-}
-
-function decompressCcProxyBody(zlib, buf, encoding) {
-  const enc = String(encoding || '').toLowerCase();
-  if (enc.includes('gzip')) return zlib.gunzipSync(buf);
-  if (enc.includes('deflate')) return zlib.inflateSync(buf);
-  if (enc.includes('br')) return zlib.brotliDecompressSync(buf);
-  return buf;
-}
-
 /**
  * 创建本地 CloudCode 反代生命周期控制器。
  *
@@ -319,7 +194,18 @@ export function createCloudCodeProxyController({
   let lsSwitched = false;
   let stateHydratedOnce = false;
   let activeRules = {};
+  let activeDevOverrides = {};
+  let activeObserveEnabled = false;
+  let activeBlockTelemetry = false;
   let upstreamDefaults = {};
+  let upstreamRawCatalog = null;
+  let upstreamRawCapturedAtMs = 0;
+  let upstreamListExperiments = null;
+  let blockedTelemetryCount = 0;
+  let rewrittenRequestsCount = 0;
+  const endpointStatsMap = new Map();
+  const observedPromptsMap = new Map();
+  let observedPolicies = {};
   let appliedSig = '';
   let lastFailedSig = '';
   let lastErrorAtMs = 0;
@@ -331,12 +217,83 @@ export function createCloudCodeProxyController({
     state: 'disabled', // 'disabled' | 'active' | 'error'
     active: false,
     ruleCount: 0,
+    overrideCount: 0,
+    observeEnabled: false,
+    blockTelemetry: false,
+    blockedTelemetryCount: 0,
+    observedPromptsCount: 0,
     appliedModels: [],
     upstreamUrl: '',
     localUrl: '',
     syncedAtMs: 0,
     error: '',
   };
+
+  function recordCcEndpointHit(reqUrl, { rewritten = false, blocked = false } = {}) {
+    const m = CC_PROXY_V1_METHOD_RE.exec(String(reqUrl || ''));
+    const name = m ? m[1] : 'other';
+    let entry = endpointStatsMap.get(name);
+    if (!entry) {
+      if (endpointStatsMap.size >= CC_PROXY_MAX_ENDPOINT_STATS) {
+        const oldestKey = endpointStatsMap.keys().next().value;
+        if (oldestKey !== undefined) endpointStatsMap.delete(oldestKey);
+      }
+      entry = { name, count: 0, rewrittenCount: 0, blockedCount: 0, lastAtMs: 0 };
+    } else {
+      endpointStatsMap.delete(name);
+    }
+    entry.count += 1;
+    if (rewritten) entry.rewrittenCount += 1;
+    if (blocked) entry.blockedCount += 1;
+    entry.lastAtMs = Date.now();
+    endpointStatsMap.set(name, entry);
+  }
+
+  function storeObservedPromptSummary(summary) {
+    if (!summary || !summary.model) return;
+    if (observedPromptsMap.has(summary.model)) {
+      observedPromptsMap.delete(summary.model);
+    }
+    while (observedPromptsMap.size >= CC_PROXY_MAX_OBSERVED_PROMPTS) {
+      const oldest = observedPromptsMap.keys().next().value;
+      if (oldest === undefined) break;
+      observedPromptsMap.delete(oldest);
+    }
+    observedPromptsMap.set(summary.model, summary);
+    status = { ...status, observedPromptsCount: observedPromptsMap.size };
+  }
+
+  function recordPassivePolicySnapshot(methodName, parsed) {
+    const patch = extractPassivePolicySnapshotPatch(methodName, parsed);
+    if (patch) {
+      observedPolicies = { ...observedPolicies, ...patch };
+    }
+  }
+
+  function getObservedTraffic() {
+    return buildObservedCloudCodeTrafficSnapshot({
+      blockedTelemetryCount,
+      rewrittenRequestsCount,
+      endpointStatsMap,
+      observedPromptsMap,
+      upstreamListExperiments,
+      observedPolicies,
+    });
+  }
+
+  function clearObservedTraffic() {
+    blockedTelemetryCount = 0;
+    rewrittenRequestsCount = 0;
+    endpointStatsMap.clear();
+    observedPromptsMap.clear();
+    observedPolicies = {};
+    upstreamListExperiments = null;
+    status = {
+      ...status,
+      blockedTelemetryCount: 0,
+      observedPromptsCount: 0,
+    };
+  }
 
   function hydratePersistedStateOnce() {
     if (stateHydratedOnce) return;
@@ -434,6 +391,8 @@ export function createCloudCodeProxyController({
   function getStatus() {
     return {
       ...status,
+      blockedTelemetryCount,
+      observedPromptsCount: observedPromptsMap.size,
       appliedModels: [...status.appliedModels],
     };
   }
@@ -442,8 +401,24 @@ export function createCloudCodeProxyController({
     return { ...upstreamDefaults };
   }
 
+  function getUpstreamRawCatalog() {
+    return upstreamRawCatalog
+      ? {
+          capturedAtMs: upstreamRawCapturedAtMs,
+          models: cloneBoundedUpstreamModelsCatalog(upstreamRawCatalog),
+        }
+      : null;
+  }
+
   function seedUpstreamDefaultsFromCatalog(catalogModels) {
     if (lsSwitched) return;
+    if (catalogModels && typeof catalogModels === 'object' && !Array.isArray(catalogModels)) {
+      const cloned = cloneBoundedUpstreamModelsCatalog(catalogModels);
+      if (cloned && Object.keys(cloned).length > 0) {
+        upstreamRawCatalog = cloned;
+        upstreamRawCapturedAtMs = Date.now();
+      }
+    }
     const extracted = extractUpstreamCheckpointDefaults(catalogModels);
     if (Object.keys(extracted).length > 0) {
       upstreamDefaults = { ...upstreamDefaults, ...extracted };
@@ -527,6 +502,24 @@ export function createCloudCodeProxyController({
     const srv = http.createServer(async (req, res) => {
       const reqUrl = req.url || '/';
       const isFetchModels = /^\/v1internal:fetchAvailableModels(?:\?|$)/.test(reqUrl);
+      const isListExperiments = /^\/v1internal:listExperiments(?:\?|$)/.test(reqUrl);
+      const telemetryMatch = CC_PROXY_TELEMETRY_ENDPOINT_RE.exec(reqUrl);
+      const generateMatch = CC_PROXY_GENERATE_ENDPOINT_RE.exec(reqUrl);
+      const passiveConfigMatch = CC_PROXY_PASSIVE_CONFIG_RE.exec(reqUrl);
+
+      if (activeBlockTelemetry && telemetryMatch) {
+        blockedTelemetryCount += 1;
+        recordCcEndpointHit(reqUrl, { blocked: true });
+        status = { ...status, blockedTelemetryCount };
+        req.resume();
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': '2',
+        });
+        res.end('{}');
+        return;
+      }
+
       let clientAborted = false;
       let activeUpReq = null;
       let activeUpRes = null;
@@ -551,7 +544,7 @@ export function createCloudCodeProxyController({
         for (const hopKey of CC_PROXY_HOP_BY_HOP_HEADERS) {
           delete fwdHeaders[hopKey];
         }
-        if (isFetchModels) {
+        if (isFetchModels || isListExperiments) {
           delete fwdHeaders['accept-encoding'];
         }
         const proxyUrl = isUpstreamHttps
@@ -594,7 +587,39 @@ export function createCloudCodeProxyController({
             upRes.destroy();
             return;
           }
-          if (!isFetchModels || Number(upRes.statusCode || 0) !== 200) {
+          const shouldRewriteJson =
+            (isFetchModels || isListExperiments) && Number(upRes.statusCode || 0) === 200;
+          if (!shouldRewriteJson) {
+            recordCcEndpointHit(reqUrl);
+            if (activeObserveEnabled && passiveConfigMatch && Number(upRes.statusCode || 0) === 200) {
+              const tapChunks = [];
+              let tapBytes = 0;
+              let tapOverflow = false;
+              upRes.on('data', (chunk) => {
+                if (tapOverflow) return;
+                tapBytes += chunk.length;
+                if (tapBytes <= CC_PROXY_MAX_RES_TAP_BYTES) {
+                  tapChunks.push(chunk);
+                } else {
+                  tapOverflow = true;
+                  tapChunks.length = 0;
+                }
+              });
+              upRes.on('end', () => {
+                if (tapOverflow || tapChunks.length === 0) return;
+                try {
+                  const plain = decompressCcProxyBody(
+                    zlib,
+                    Buffer.concat(tapChunks),
+                    upRes.headers['content-encoding']
+                  );
+                  const parsed = JSON.parse(plain.toString('utf8'));
+                  recordPassivePolicySnapshot(passiveConfigMatch[1], parsed);
+                } catch {
+                  // 忽略只读旁路嗅探解析异常
+                }
+              });
+            }
             const passthroughHeaders = { ...upRes.headers };
             for (const hopKey of CC_PROXY_HOP_BY_HOP_HEADERS) {
               delete passthroughHeaders[hopKey];
@@ -610,6 +635,7 @@ export function createCloudCodeProxyController({
             if (clientAborted || res.destroyed || res.writableEnded) return;
             const rawBuf = Buffer.concat(chunks);
             let outBuf = rawBuf;
+            let wasRewritten = false;
             const outHeaders = { ...upRes.headers };
             for (const hopKey of CC_PROXY_HOP_BY_HOP_HEADERS) {
               delete outHeaders[hopKey];
@@ -617,24 +643,61 @@ export function createCloudCodeProxyController({
             try {
               const plain = decompressCcProxyBody(zlib, rawBuf, upRes.headers['content-encoding']);
               const parsed = JSON.parse(plain.toString('utf8'));
-              const rewriteRes = rewriteFetchAvailableModelsPayload(parsed, activeRules);
-              if (Object.keys(rewriteRes.defaultsByModelId).length > 0) {
-                upstreamDefaults = { ...upstreamDefaults, ...rewriteRes.defaultsByModelId };
-              }
-              if (rewriteRes.modified) {
-                const rewritten = Buffer.from(JSON.stringify(parsed), 'utf8');
-                delete outHeaders['content-encoding'];
-                delete outHeaders['transfer-encoding'];
-                outHeaders['content-length'] = String(rewritten.length);
-                outBuf = rewritten;
-                status = {
-                  ...status,
-                  syncedAtMs: Date.now(),
+              if (isListExperiments) {
+                const rwExp = rewriteListExperimentsPayload(parsed, activeDevOverrides);
+                upstreamListExperiments = {
+                  capturedAtMs: Date.now(),
+                  experimentIds: Array.isArray(parsed?.experimentIds)
+                    ? parsed.experimentIds.slice(0, 64)
+                    : [],
+                  filteredFlagsCount: Array.isArray(parsed?.filteredFlags)
+                    ? parsed.filteredFlags.length
+                    : 0,
+                  flags: rwExp.rawFlags,
                 };
+                if (rwExp.modified) {
+                  const rewritten = Buffer.from(JSON.stringify(parsed), 'utf8');
+                  delete outHeaders['content-encoding'];
+                  delete outHeaders['transfer-encoding'];
+                  outHeaders['content-length'] = String(rewritten.length);
+                  outBuf = rewritten;
+                  wasRewritten = true;
+                  rewrittenRequestsCount += 1;
+                }
+              } else {
+                if (parsed?.models && typeof parsed.models === 'object' && !Array.isArray(parsed.models)) {
+                  const rawClone = cloneBoundedUpstreamModelsCatalog(parsed.models);
+                  if (rawClone && Object.keys(rawClone).length > 0) {
+                    upstreamRawCatalog = rawClone;
+                    upstreamRawCapturedAtMs = Date.now();
+                  }
+                }
+                const rewriteRes = rewriteFetchAvailableModelsPayload(
+                  parsed,
+                  activeRules,
+                  activeDevOverrides
+                );
+                if (Object.keys(rewriteRes.defaultsByModelId).length > 0) {
+                  upstreamDefaults = { ...upstreamDefaults, ...rewriteRes.defaultsByModelId };
+                }
+                if (rewriteRes.modified) {
+                  const rewritten = Buffer.from(JSON.stringify(parsed), 'utf8');
+                  delete outHeaders['content-encoding'];
+                  delete outHeaders['transfer-encoding'];
+                  outHeaders['content-length'] = String(rewritten.length);
+                  outBuf = rewritten;
+                  wasRewritten = true;
+                  rewrittenRequestsCount += 1;
+                  status = {
+                    ...status,
+                    syncedAtMs: Date.now(),
+                  };
+                }
               }
             } catch {
               // 解析失败时原样回传上游响应
             }
+            recordCcEndpointHit(reqUrl, { rewritten: wasRewritten });
             res.writeHead(upRes.statusCode || 200, outHeaders);
             res.end(outBuf);
           });
@@ -651,6 +714,40 @@ export function createCloudCodeProxyController({
             res.destroy();
           }
         });
+        if (activeObserveEnabled && generateMatch) {
+          const reqTapChunks = [];
+          let reqTapBytes = 0;
+          let reqTapOverflow = false;
+          const reqEncoding = req.headers['content-encoding'];
+          req.on('data', (chunk) => {
+            if (reqTapOverflow) return;
+            reqTapBytes += chunk.length;
+            if (reqTapBytes <= CC_PROXY_MAX_REQ_TAP_BYTES) {
+              reqTapChunks.push(chunk);
+            } else {
+              reqTapOverflow = true;
+              reqTapChunks.length = 0;
+            }
+          });
+          req.on('end', () => {
+            if (reqTapOverflow || reqTapChunks.length === 0) return;
+            try {
+              const plainReq = decompressCcProxyBody(
+                zlib,
+                Buffer.concat(reqTapChunks),
+                reqEncoding
+              );
+              reqTapChunks.length = 0;
+              const parsedReq = JSON.parse(plainReq.toString('utf8'));
+              const summary = extractSanitizedGenerateRequestSummary(parsedReq, generateMatch[1]);
+              if (summary) {
+                storeObservedPromptSummary(summary);
+              }
+            } catch {
+              // 忽略流式请求旁路解析异常，绝不影响主转发链路
+            }
+          });
+        }
         req.pipe(upReq);
       } catch (err) {
         if (clientAborted || res.destroyed || res.writableEnded) return;
@@ -716,20 +813,37 @@ export function createCloudCodeProxyController({
     }
   }
 
-  async function reconcileInternal({ enabled = false, rulesByModelId = {}, initialCatalogModels = null } = {}) {
+  async function reconcileInternal({
+    enabled = false,
+    rulesByModelId = {},
+    developerOverrides = {},
+    observeEnabled = false,
+    blockTelemetry = false,
+    initialCatalogModels = null,
+  } = {}) {
     hydratePersistedStateOnce();
     if (initialCatalogModels) {
       seedUpstreamDefaultsFromCatalog(initialCatalogModels);
     }
     const cleanRules = sanitizeCcProxyRules(rulesByModelId);
+    const cleanDevOverrides = normalizeDeveloperExperimentOverrides(developerOverrides);
+    const nextObserve = Boolean(observeEnabled);
+    const nextBlockTel = Boolean(blockTelemetry);
     const ruleKeys = Object.keys(cleanRules);
-    const shouldEnable = Boolean(enabled && ruleKeys.length > 0);
+    const devOverrideCount = countDeveloperExperimentOverrides(cleanDevOverrides);
+    const devModelKeys = Object.keys(cleanDevOverrides);
+    const combinedModels = Array.from(new Set([...ruleKeys, ...devModelKeys]));
+    const totalRuleCount = ruleKeys.length + devOverrideCount;
+    const shouldEnable = Boolean(enabled && (totalRuleCount > 0 || nextObserve || nextBlockTel));
     const ep = getEndpointFn() || {};
     const hasUsableLs =
       Boolean(ep.baseUrl) && (allowTestEndpoint || String(ep.addr || '') !== 'test.invalid');
 
     if (!shouldEnable) {
       activeRules = {};
+      activeDevOverrides = {};
+      activeObserveEnabled = false;
+      activeBlockTelemetry = false;
       lastFailedSig = '';
       lastErrorAtMs = 0;
       appliedSig = '';
@@ -741,6 +855,11 @@ export function createCloudCodeProxyController({
         state: 'disabled',
         active: false,
         ruleCount: 0,
+        overrideCount: 0,
+        observeEnabled: false,
+        blockTelemetry: false,
+        blockedTelemetryCount,
+        observedPromptsCount: observedPromptsMap.size,
         appliedModels: [],
         upstreamUrl: upstreamUrl || '',
         localUrl: '',
@@ -752,11 +871,19 @@ export function createCloudCodeProxyController({
 
     if (!hasUsableLs) {
       activeRules = cleanRules;
+      activeDevOverrides = cleanDevOverrides;
+      activeObserveEnabled = nextObserve;
+      activeBlockTelemetry = nextBlockTel;
       status = {
         state: 'disabled',
         active: false,
         ruleCount: ruleKeys.length,
-        appliedModels: ruleKeys,
+        overrideCount: devOverrideCount,
+        observeEnabled: nextObserve,
+        blockTelemetry: nextBlockTel,
+        blockedTelemetryCount,
+        observedPromptsCount: observedPromptsMap.size,
+        appliedModels: combinedModels,
         upstreamUrl: upstreamUrl || '',
         localUrl: '',
         syncedAtMs: 0,
@@ -766,9 +893,13 @@ export function createCloudCodeProxyController({
     }
 
     activeRules = cleanRules;
+    activeDevOverrides = cleanDevOverrides;
+    activeObserveEnabled = nextObserve;
+    activeBlockTelemetry = nextBlockTel;
     const epKey = `${String(ep.addr || ep.baseUrl)}|${String(ep.csrfToken || '')}`;
     const rulesCanon = canonicalizeCcProxyRules(cleanRules);
-    const desiredSig = `${epKey}|${rulesCanon}`;
+    const devCanon = JSON.stringify(cleanDevOverrides);
+    const desiredSig = `${epKey}|${rulesCanon}|${devCanon}|obs:${nextObserve ? 1 : 0}|blk:${nextBlockTel ? 1 : 0}`;
 
     if (lsSwitched && server && localUrl && appliedSig === desiredSig && status.state === 'active') {
       return getStatus();
@@ -796,7 +927,12 @@ export function createCloudCodeProxyController({
         state: 'active',
         active: true,
         ruleCount: ruleKeys.length,
-        appliedModels: ruleKeys,
+        overrideCount: devOverrideCount,
+        observeEnabled: nextObserve,
+        blockTelemetry: nextBlockTel,
+        blockedTelemetryCount,
+        observedPromptsCount: observedPromptsMap.size,
+        appliedModels: combinedModels,
         upstreamUrl: targetUpstream,
         localUrl: listenUrl,
         syncedAtMs: Date.now(),
@@ -813,7 +949,12 @@ export function createCloudCodeProxyController({
         state: 'error',
         active: false,
         ruleCount: ruleKeys.length,
-        appliedModels: ruleKeys,
+        overrideCount: devOverrideCount,
+        observeEnabled: nextObserve,
+        blockTelemetry: nextBlockTel,
+        blockedTelemetryCount,
+        observedPromptsCount: observedPromptsMap.size,
+        appliedModels: combinedModels,
         upstreamUrl: upstreamUrl || '',
         localUrl: lsSwitched ? localUrl : '',
         syncedAtMs: status.syncedAtMs || 0,
@@ -833,6 +974,9 @@ export function createCloudCodeProxyController({
       .then(async () => {
         hydratePersistedStateOnce();
         activeRules = {};
+        activeDevOverrides = {};
+        activeObserveEnabled = false;
+        activeBlockTelemetry = false;
         lastFailedSig = '';
         lastErrorAtMs = 0;
         appliedSig = '';
@@ -849,6 +993,11 @@ export function createCloudCodeProxyController({
           state: 'disabled',
           active: false,
           ruleCount: 0,
+          overrideCount: 0,
+          observeEnabled: false,
+          blockTelemetry: false,
+          blockedTelemetryCount,
+          observedPromptsCount: observedPromptsMap.size,
           appliedModels: [],
           upstreamUrl: upstreamUrl || '',
           localUrl: '',
@@ -865,7 +1014,10 @@ export function createCloudCodeProxyController({
     reconcile,
     stop,
     getStatus,
+    getObservedTraffic,
+    clearObservedTraffic,
     getUpstreamDefaults,
+    getUpstreamRawCatalog,
     seedUpstreamDefaultsFromCatalog,
     invalidateUpstreamProxyCache,
   };
@@ -896,6 +1048,7 @@ export function getDefaultCloudCodeProxyStatus() {
       state: 'disabled',
       active: false,
       ruleCount: 0,
+      overrideCount: 0,
       appliedModels: [],
       upstreamUrl: '',
       localUrl: '',
@@ -909,6 +1062,30 @@ export function getDefaultCloudCodeProxyStatus() {
 export function getDefaultCloudCodeUpstreamDefaults() {
   if (!defaultCloudCodeProxyController) return {};
   return defaultCloudCodeProxyController.getUpstreamDefaults();
+}
+
+export function getDefaultCloudCodeUpstreamRawCatalog() {
+  if (!defaultCloudCodeProxyController) return null;
+  return defaultCloudCodeProxyController.getUpstreamRawCatalog?.() || null;
+}
+
+export function getDefaultCloudCodeObservedTraffic() {
+  if (!defaultCloudCodeProxyController) {
+    return {
+      blockedTelemetryCount: 0,
+      rewrittenRequestsCount: 0,
+      observedPromptsCount: 0,
+      endpoints: [],
+      prompts: [],
+      cloudExperiments: null,
+      policySnapshots: {},
+    };
+  }
+  return defaultCloudCodeProxyController.getObservedTraffic();
+}
+
+export function clearDefaultCloudCodeObservedTraffic() {
+  defaultCloudCodeProxyController?.clearObservedTraffic?.();
 }
 
 export function reconcileDefaultCloudCodeProxy(opts) {

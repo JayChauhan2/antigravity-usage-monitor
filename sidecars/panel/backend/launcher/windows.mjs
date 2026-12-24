@@ -14,10 +14,6 @@ import { readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join, win32 as pathWin32 } from 'node:path';
 import { WINDOWS_SHORTCUT_SCRIPT_FILE } from '../core/paths.mjs';
 import { DATA_DIR } from '../core/environment.mjs';
-import {
-  MANAGED_PROXY_ENV_KEYS,
-  NETWORK_PROXY_MANAGED_ENV_KEY,
-} from '../proxy/system-proxy.mjs';
 
 function matchesWindowsExeLeafForProduct(exeLeaf, product = 'desktop') {
   const lower = String(exeLeaf || '').trim().toLowerCase();
@@ -445,11 +441,6 @@ export function buildWindowsRelaunchInnerScript(
 ) {
   const procName = kind === 'ide' ? 'Antigravity IDE' : 'Antigravity';
   const psExe = String(extra?.psExePath || 'powershell.exe').trim() || 'powershell.exe';
-  const proxyProfile = extra?.proxyProfile && typeof extra.proxyProfile === 'object' ? extra.proxyProfile : null;
-  const hasActiveProxy = Boolean(proxyProfile?.active && proxyProfile?.url);
-  const clearManagedProxy = Boolean(
-    extra?.clearManagedProxy || (proxyProfile && !hasActiveProxy && proxyProfile.clearManaged)
-  );
   const includeDebugPort = extra?.includeDebugPort !== false;
   const { fnLines, quotedLines } = buildReadonlyShortcutPatchPsBlock(kind);
   const portLiterals = (Array.isArray(stalePortFiles) ? stalePortFiles : [])
@@ -463,53 +454,8 @@ export function buildWindowsRelaunchInnerScript(
     .map(psSingleQuote)
     .join(', ');
 
-  const launchArgParts = [];
-  if (includeDebugPort) launchArgParts.push(REMOTE_DEBUG_LAUNCH_FLAG);
-  if (hasActiveProxy && proxyProfile.chromiumServer) {
-    launchArgParts.push(`"--proxy-server=${proxyProfile.chromiumServer}"`);
-    if (proxyProfile.chromiumBypass) {
-      launchArgParts.push(`"--proxy-bypass-list=${proxyProfile.chromiumBypass}"`);
-    }
-  }
-  const launchArgLine = launchArgParts.join(' ');
+  const launchArgLine = includeDebugPort ? REMOTE_DEBUG_LAUNCH_FLAG : '';
   const launchArgPsLiteral = psSingleQuote(launchArgLine);
-
-  const psGodebugMerge = (enable) => [
-    "$gdTokens = @(([string]$env:GODEBUG) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'http2client=0' })",
-    ...(enable ? ["$gdTokens += 'http2client=0'"] : []),
-    "if ($gdTokens.Count -gt 0) { $env:GODEBUG = ($gdTokens -join ',') } else { Remove-Item Env:GODEBUG -ErrorAction SilentlyContinue }",
-  ];
-  const psClearKeysList = [
-    ...MANAGED_PROXY_ENV_KEYS,
-    NETWORK_PROXY_MANAGED_ENV_KEY,
-    'AGY_CLEAR_MANAGED_PROXY',
-  ]
-    .map((k) => `Env:${k}`)
-    .join(',');
-
-  const proxyEnvLines = hasActiveProxy
-    ? [
-        `$env:HTTP_PROXY = ${psSingleQuote(proxyProfile.url)}`,
-        `$env:HTTPS_PROXY = ${psSingleQuote(proxyProfile.url)}`,
-        `$env:ALL_PROXY = ${psSingleQuote(proxyProfile.url)}`,
-        `$env:http_proxy = ${psSingleQuote(proxyProfile.url)}`,
-        `$env:https_proxy = ${psSingleQuote(proxyProfile.url)}`,
-        `$env:all_proxy = ${psSingleQuote(proxyProfile.url)}`,
-        `$env:NO_PROXY = ${psSingleQuote(proxyProfile.bypass)}`,
-        `$env:no_proxy = ${psSingleQuote(proxyProfile.bypass)}`,
-        `$env:${NETWORK_PROXY_MANAGED_ENV_KEY} = ${psSingleQuote(proxyProfile.specKey)}`,
-        ...psGodebugMerge(Boolean(proxyProfile.forceHttp1)),
-      ]
-    : clearManagedProxy
-      ? [
-          `if ($env:${NETWORK_PROXY_MANAGED_ENV_KEY} -or $env:AGY_CLEAR_MANAGED_PROXY -eq '1') {`,
-          `  Remove-Item ${psClearKeysList} -ErrorAction SilentlyContinue`,
-          ...psGodebugMerge(false).map((line) => `  ${line}`),
-          '}',
-        ]
-      : [];
-  const proxyEnvBlock = proxyEnvLines.join('\n');
-  const elevProxyLines = proxyEnvLines.map((line) => `    ${psSingleQuote(line)},`).join('\n');
 
   return `
 param([string]$HostElevated = '0')
@@ -521,7 +467,6 @@ $exe = ${psSingleQuote(executablePath)}
 $procName = ${psSingleQuote(procName)}
 $psExe = ${psSingleQuote(psExe)}
 $launchArgLine = ${launchArgPsLiteral}
-$hasProxyEnv = ${hasActiveProxy ? '$true' : '$false'}
 $staleList = @(${portLiterals})
 $readOnlyShortcuts = @(${roLiterals})
 $wasHostElevated = ($HostElevated -eq '1') -or ($env:AGY_HOST_WAS_ELEVATED -eq '1')
@@ -596,7 +541,6 @@ if ((& $findTargets).Count -gt 0 -and -not $isSelfElevated -and $exe -and (Test-
     'for ($i = 0; $i -lt 25; $i++) { if ((& $findTargets).Count -eq 0) { break }; Start-Sleep -Milliseconds 200 }',
     'foreach ($fp in $staleList) { if ($fp -and (Test-Path -LiteralPath $fp)) { Remove-Item -LiteralPath $fp -Force -ErrorAction SilentlyContinue } }',
     'foreach ($ev in @(''ELECTRON_RUN_AS_NODE'', ''ELECTRON_NO_ATTACH_CONSOLE'', ''VSCODE_IPC_HOOK'', ''CHROME_CRASHPAD_PIPE_NAME'')) { Remove-Item -Path (''Env:\\'' + $ev) -ErrorAction SilentlyContinue }',
-${elevProxyLines}
     '$wd = Split-Path -Parent $exe',
     'if ($launchArgLine) { Start-Process -FilePath $exe -ArgumentList $launchArgLine -WorkingDirectory $wd } else { Start-Process -FilePath $exe -WorkingDirectory $wd }',
     'Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue'
@@ -621,14 +565,12 @@ foreach ($fp in $staleList) {
   }
 }
 
-${proxyEnvBlock}
-
 if ($exe -and (Test-Path -LiteralPath $exe)) {
   foreach ($ev in @('ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ATTACH_CONSOLE', 'VSCODE_IPC_HOOK', 'CHROME_CRASHPAD_PIPE_NAME')) {
     Remove-Item -Path ('Env:\\' + $ev) -ErrorAction SilentlyContinue
   }
   $workDir = Split-Path -Parent $exe
-  if ($isSelfElevated -and -not $wasHostElevated -and -not $hasProxyEnv) {
+  if ($isSelfElevated -and -not $wasHostElevated) {
     try {
       $shellApp = New-Object -ComObject Shell.Application
       $shellApp.ShellExecute($exe, $launchArgLine, $workDir, 'open', 1)
@@ -876,8 +818,6 @@ export async function relaunchWindowsHost({
   writeFileFn,
   cleanEnv,
   platform,
-  resolvedProxyProfile = null,
-  hadManagedProxyInEnv = false,
   includeDebugPort = true,
 }) {
     const psExe = execFileFn ? 'powershell.exe' : resolveWindowsPowerShellExecutable(env, existsFn);
@@ -888,8 +828,6 @@ export async function relaunchWindowsHost({
       {
         readOnlyShortcutPaths: cleanReadOnlyPaths,
         psExePath: psExe,
-        proxyProfile: resolvedProxyProfile,
-        clearManagedProxy: hadManagedProxyInEnv && !resolvedProxyProfile?.active,
         includeDebugPort,
       }
     );
@@ -917,9 +855,6 @@ export async function relaunchWindowsHost({
           timeoutMs: 9000,
           env: {
             ...cleanEnv,
-            ...(hadManagedProxyInEnv && !resolvedProxyProfile?.active
-              ? { AGY_CLEAR_MANAGED_PROXY: '1' }
-              : {}),
             AGY_PS_EXE: psExe,
             AGY_RELAUNCH_PS1: relaunchPs1Path,
           },
@@ -962,7 +897,6 @@ export async function relaunchWindowsHost({
     return {
       ok: true,
       relaunching: true,
-      proxyActive: Boolean(resolvedProxyProfile?.active),
       product: targetKind,
       platform,
       executablePath: hostInfo.executablePath,

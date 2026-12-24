@@ -331,7 +331,7 @@
     "Loading subagent...": "Subagentを読み込み中...",
     "Loading worktrees...": "Worktreeを読み込み中...",
     "Log in to use the agent": "Agentを使用するにはログインしてください",
-    "Logs each telemetry event to the browser's DevTools console as it fires, with the click or key that caused it. Stays on across reloads until you turn it off.": "Telemetryイベントが発生するたびに、きっかけとなったクリックやキー操作とともにBrowserのDevToolsコンソールへ出力します。オフにするまで再読み込み後も有効です。",
+    "Logs each telemetry event to the browser's DevTools console as it fires, with the click or key that caused it. Stays on across reloads until you turn it off.": "テレメトリイベントが発生するたびに、きっかけとなったクリックやキー操作とともにBrowserのDevToolsコンソールへ出力します。オフにするまで再読み込み後も有効です。",
     "Lost connection to the language server. Agent features may not work.": "言語サーバーへの接続が切断されました。Agent機能が正常に動作しない場合があります。",
     "Main Agent": "メインAgent",
     "Markdown Artifact Width": "Markdown Artifactの幅",

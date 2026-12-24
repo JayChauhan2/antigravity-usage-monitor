@@ -1,7 +1,16 @@
 /** @fileoverview 步骤模型事实、模型映射、丰富步骤和活跃上下文五阶段计算。 */
 
+import { isDeepStrictEqual } from 'node:util';
+import { activeTailBoundary, assignActiveTurns, cloneMissAccumulator, selectActiveCheckpoint } from './prefix.mjs';
 import { computeStepCost, formatUpstreamModelId } from '../pricing/model-pricing.mjs';
 import { getEndpointCacheStore } from '../upstream/endpoints.mjs';
+import {
+  accumulateCacheDiagnosis,
+  createCacheAttributionTracker,
+  createCacheMissAccumulator,
+  finalizeCacheMissSummary,
+  formatCacheDiagnosisSig,
+} from '../metrics/cache-attribution.mjs';
 import {
   roundMetric,
   speedMetric,
@@ -9,7 +18,11 @@ import {
   summarizeSpeed,
   summarizeTtft,
 } from '../metrics/measurement.mjs';
-import { scaleBucketsExact } from '../../shared/telemetry-display-rules.mjs';
+import {
+  alignContextChannelsToPrompt,
+  isReliableApiContextPrompt,
+  scaleBucketsExact,
+} from '../../shared/telemetry-display-rules.mjs';
 
 const trajectoryModelFacts = new WeakMap();
 export function findTrajectoryCacheEntry(cascadeId, cacheStore = null, { hydrate = false } = {}) {
@@ -41,9 +54,9 @@ function rememberModelContextLimit(limits, step) {
   }
 }
 
-export function readTrajectoryModelFacts(steps) {
+export function readTrajectoryModelFacts(steps, rev = 0) {
   const cached = trajectoryModelFacts.get(steps);
-  if (cached) return cached;
+  if (cached?.length === steps.length && cached.rev === rev) return cached.result;
   const upstream = new Map();
   const limits = new Map();
   const fallbackModelKeys = new Set();
@@ -67,7 +80,7 @@ export function readTrajectoryModelFacts(steps) {
     }
   }
   const result = { upstream, limits: sortableLimits ? limits : null, fallbackModelKeys };
-  trajectoryModelFacts.set(steps, result);
+  trajectoryModelFacts.set(steps, { length: steps.length, rev, result });
   return result;
 }
 
@@ -77,7 +90,7 @@ export function buildKnownUpstreamModelMap(contextLimits, cacheStore = null) {
   const knownUpstreamByModelKey = new Map();
   for (const [, entry] of store.listCachedTrajectoryEntries({ shared: true })) {
     if (!entry?.steps?.length) continue;
-    const facts = readTrajectoryModelFacts(entry.steps);
+    const facts = readTrajectoryModelFacts(entry.steps, entry._accountingRev);
     for (const [key, model] of facts.upstream) knownUpstreamByModelKey.set(key, model);
     if (entry.subagentSpec) continue;
     if (Array.isArray(entry._stepFlags?.modelLimits) && entry._stepFlags.modelLimits.length > 0) {
@@ -119,20 +132,40 @@ export function enrichActiveConversationSteps(
   activeSteps,
   resolveStepModel,
   sharedUpstreamMap,
-  agentFields
+  agentFields,
+  cacheTtlSettings = null,
+  reuse = null
 ) {
   const sessionSpeed = summarizeSpeed(activeSteps);
   const sessionTtft = summarizeTtft(activeSteps);
-  let sessionCostUsd = 0;
-  let sessionUnpricedCalls = 0;
-  let sessionInputTokens = 0;
-  let sessionCacheReadTokens = 0;
-  let sessionOutputTokens = 0;
+  const boundary = activeTailBoundary(activeSteps.length);
+  const start = selectActiveCheckpoint(reuse?.previous, reuse?.common, boundary);
+  const reused = start?.count || 0;
+  const cacheTracker = createCacheAttributionTracker(cacheTtlSettings, start?.tracker);
+  const cacheMissAcc = start ? cloneMissAccumulator(start.miss) : createCacheMissAccumulator();
+  let sessionCostUsd = start?.sessionCostUsd ?? 0;
+  let sessionUnpricedCalls = start?.sessionUnpricedCalls ?? 0;
+  let sessionInputTokens = start?.sessionInputTokens ?? 0;
+  let sessionCacheReadTokens = start?.sessionCacheReadTokens ?? 0;
+  let sessionOutputTokens = start?.sessionOutputTokens ?? 0;
+  const checkpoint = count => ({
+    count, tracker: cacheTracker.checkpoint(), miss: cloneMissAccumulator(cacheMissAcc),
+    sessionCostUsd, sessionUnpricedCalls, sessionInputTokens, sessionCacheReadTokens, sessionOutputTokens,
+  });
+  let block = start && reuse.previous.block?.count === boundary ? reuse.previous.block : null;
 
   const knownUpstreamByModelKey = sharedUpstreamMap;
-  const enrichedActiveSteps = activeSteps.map((st) => {
+  const enrichedActiveSteps = reused ? reuse.previous.steps.slice(0, reused) : [];
+  for (let i = reused; i < activeSteps.length; i++) {
+    if (reuse && i === boundary && i > 0) block = checkpoint(i);
+    const st = activeSteps[i];
     const isFailedAttempt = Boolean(st?.isFailedAttemptStep);
     const mInfo = resolveStepModel(st);
+    const cacheDiagnosis = isFailedAttempt ? null : cacheTracker.observeStep(st, mInfo);
+    if (cacheDiagnosis) {
+      accumulateCacheDiagnosis(cacheMissAcc, cacheDiagnosis);
+    }
+    const cacheDiagnosisSig = cacheDiagnosis ? formatCacheDiagnosisSig(cacheDiagnosis) : '';
     const costUsd = isFailedAttempt ? null : computeStepCost(st, mInfo.pricing);
     const metric = speedMetric(st);
     const streamMetric = streamSpeedMetric(st);
@@ -191,7 +224,7 @@ export function enrichActiveConversationSteps(
       ...serializedStep
     } = st;
 
-    return {
+    enrichedActiveSteps.push({
       ...serializedStep,
       responseModel: st.responseModel || '',
       hasKnownModel: Boolean(mInfo.modelId && mInfo.modelId !== 'unknown'),
@@ -202,6 +235,8 @@ export function enrichActiveConversationSteps(
       modelLabel: st.isCompactionStep ? `${mInfo.label} [自动压缩]` : mInfo.label,
       modelShort: st.isCompactionStep ? `${mInfo.shortName}·压缩` : mInfo.shortName,
       family: mInfo.family,
+      billingChannel: st.billingChannel || mInfo.billingChannel || 'official',
+      ...(mInfo.externalSource ? { externalSource: mInfo.externalSource } : {}),
       tokPerSec: roundMetric(tokPerSec),
       streamTokPerSec: roundMetric(streamTokPerSec),
       selectedSpeedReason: metric.reason,
@@ -209,64 +244,17 @@ export function enrichActiveConversationSteps(
       ...(streamMetric.bufferedHint ? { streamBufferedHint: true } : {}),
       ttftSec: isFailedAttempt ? null : st.nativeTtftSec,
       cacheHitPct: isFailedAttempt ? null : +cacheHitPct.toFixed(1),
+      ...(cacheDiagnosis ? { cacheDiagnosis, cacheDiagnosisSig } : {}),
       costUsd: costUsd === null ? null : +costUsd.toFixed(4),
       inCostUsd: inCostUsd === null ? null : +inCostUsd.toFixed(4),
       cacheCostUsd: cacheCostUsd === null ? null : +cacheCostUsd.toFixed(4),
       outCostUsd: outCostUsd === null ? null : +outCostUsd.toFixed(4),
       contextTokens: isFailedAttempt ? 0 : totalPrompt + outputTokens,
       ...agentFields,
-    };
-  });
-
-  // 关联每轮用户提问摘要与最新轮次标识，供步骤表极简导轨与气泡展示（已回退步骤保持自身历史摘要，不与新分支混并）
-  let maxTurnIndex = 0;
-  const promptByTurn = new Map();
-  const mediaByTurn = new Map();
-  for (const st of enrichedActiveSteps) {
-    if (st.isReverted) continue;
-    const tIdx = st.turnIndex;
-    if (!Number.isInteger(tIdx) || tIdx <= 0) continue;
-    if (tIdx > maxTurnIndex) maxTurnIndex = tIdx;
-    if (st.turnPrompt && (st.isTurnStart || !promptByTurn.has(tIdx))) {
-      promptByTurn.set(tIdx, st.turnPrompt);
-    }
-    if (st.isTurnStart || !mediaByTurn.has(tIdx)) {
-      mediaByTurn.set(tIdx, {
-        cleanPrompt: st.turnPromptClean ?? '',
-        hasMedia: Boolean(st.turnHasMedia),
-        mediaOnly: Boolean(st.turnMediaOnly),
-      });
-    }
+    });
   }
-  for (const st of enrichedActiveSteps) {
-    const tIdx = st.turnIndex;
-    if (!Number.isInteger(tIdx) || tIdx <= 0) {
-      st.turnIndex = null;
-      st.isTurnStart = false;
-      st.isLatestTurn = false;
-      st.turnPrompt = '';
-      st.turnPromptClean = '';
-      st.turnHasMedia = false;
-      st.turnMediaOnly = false;
-      continue;
-    }
-    if (st.isReverted) {
-      st.isTurnStart = Boolean(st.isTurnStart);
-      st.isLatestTurn = false;
-      st.turnPrompt = st.turnPrompt || '';
-      st.turnPromptClean = st.turnPromptClean ?? '';
-      st.turnHasMedia = Boolean(st.turnHasMedia);
-      st.turnMediaOnly = Boolean(st.turnMediaOnly);
-      continue;
-    }
-    const turnMedia = mediaByTurn.get(tIdx);
-    st.isTurnStart = Boolean(st.isTurnStart);
-    st.isLatestTurn = tIdx === maxTurnIndex;
-    st.turnPrompt = promptByTurn.get(tIdx) || '';
-    st.turnPromptClean = turnMedia?.cleanPrompt || '';
-    st.turnHasMedia = Boolean(turnMedia?.hasMedia);
-    st.turnMediaOnly = Boolean(turnMedia?.mediaOnly);
-  }
+  assignActiveTurns(activeSteps, enrichedActiveSteps, reused);
+  if (reuse) reuse.next = { steps: enrichedActiveSteps, block, end: checkpoint(activeSteps.length) };
 
   const latestEnriched =
     enrichedActiveSteps.length > 0 ? enrichedActiveSteps[enrichedActiveSteps.length - 1] : null;
@@ -298,6 +286,7 @@ export function enrichActiveConversationSteps(
     sessionInputTokens,
     sessionCacheReadTokens,
     sessionOutputTokens,
+    cacheMissSummary: finalizeCacheMissSummary(cacheMissAcc),
   };
 }
 
@@ -515,6 +504,54 @@ export function extractActiveContextTelemetry(
     return { lastCompactionIdx, latestBreakdown, breakdownIdx };
   }
 
+  function findPrevSegmentPromptTokens(beforeIdx, boundaryIdx) {
+    for (let i = beforeIdx - 1; i > boundaryIdx; i--) {
+      const st = enrichedActiveSteps[i];
+      if (!st || st.isCompactionStep) break;
+      if (st.isImageGenStep || st.isFailedAttemptStep || st.isReverted) continue;
+      const prompt = Number(st.inputTokens || 0) + Number(st.cacheReadTokens || 0);
+      if (prompt > 0) return prompt;
+    }
+    return 0;
+  }
+
+  function resolveObservedStaticScale(targetChannels, startIdx, endIdx) {
+    for (let i = Math.max(0, startIdx); i < endIdx; i++) {
+      const st = enrichedActiveSteps[i];
+      if (!st || st.isCompactionStep || st.isImageGenStep || st.isFailedAttemptStep || st.isReverted) {
+        continue;
+      }
+      if (!st.contextBreakdown) continue;
+      const stChannels = extractRawBreakdownChannels(st.contextBreakdown);
+      const stRawTotal = CONTEXT_CHANNEL_KEYS.reduce((sum, k) => sum + stChannels[k], 0);
+      const stPrompt = Number(st.inputTokens || 0) + Number(st.cacheReadTokens || 0);
+      if (stRawTotal <= 0 || stPrompt <= 0) continue;
+      const ratio = stPrompt / stRawTotal;
+      if (ratio >= 0.65 && ratio <= 1.05) {
+        return ratio;
+      }
+    }
+    if (fallbackStaticContext && typeof fallbackStaticContext === 'object') {
+      const fbSum =
+        Math.max(0, Number(fallbackStaticContext.systemToolsTokens || 0)) +
+        Math.max(0, Number(fallbackStaticContext.mcpToolsTokens || 0)) +
+        Math.max(0, Number(fallbackStaticContext.skillsTokens || 0)) +
+        Math.max(0, Number(fallbackStaticContext.systemPromptTokens || 0)) +
+        Math.max(0, Number(fallbackStaticContext.userRulesTokens || 0));
+      const rawStaticSum = STATIC_CONTEXT_CHANNEL_KEYS.reduce(
+        (sum, k) => sum + Math.max(0, Number(targetChannels?.[k] || 0)),
+        0
+      );
+      if (fbSum > 0 && rawStaticSum > 0) {
+        const fbRatio = fbSum / rawStaticSum;
+        if (fbRatio >= 0.65 && fbRatio <= 1.05) {
+          return fbRatio;
+        }
+      }
+    }
+    return 0;
+  }
+
   function alignReportedContextChannels() {
     const rawBreakdownTotal = CONTEXT_CHANNEL_KEYS.reduce((sum, k) => sum + channels[k], 0);
     if (rawBreakdownTotal > 0) {
@@ -522,9 +559,28 @@ export function extractActiveContextTelemetry(
       const bdPromptTokens =
         Number(bdStep?.inputTokens || 0) + Number(bdStep?.cacheReadTokens || 0);
       const bdOutTokens = resolveStepOutputTokens(bdStep);
-      // 仅当模型 API 返回了完整的请求级输入（排除省略 cacheReadTokens 的残缺网关或极小合成桩数据）时对齐至真实分词口径
-      if (bdPromptTokens >= rawBreakdownTotal * 0.5) {
-        channels = scaleBucketsExact(channels, CONTEXT_CHANNEL_KEYS, bdPromptTokens);
+      const nonEvictableRawTotal =
+        STATIC_CONTEXT_CHANNEL_KEYS.reduce((sum, k) => sum + channels[k], 0) +
+        channels.checkpoint;
+      const prevPromptTokens = findPrevSegmentPromptTokens(breakdownIdx, lastCompactionIdx);
+      // 校验云端回执具备完整请求级输入（放行多图高估和历史思考剥离导致的 < 0.5 真实回执，拦截漏传缓存的残缺网关或微型合成假桩）
+      if (
+        isReliableApiContextPrompt({
+          promptTokens: bdPromptTokens,
+          cacheReadTokens: bdStep?.cacheReadTokens,
+          rawBreakdownTotal,
+          nonEvictableRawTotal,
+          prevPromptTokens,
+        })
+      ) {
+        const preferredStaticScale = resolveObservedStaticScale(
+          channels,
+          lastCompactionIdx + 1,
+          breakdownIdx
+        );
+        channels = alignContextChannelsToPrompt(channels, bdPromptTokens, {
+          preferredStaticScale,
+        });
         channels.assistant += bdOutTokens;
         let runningTotal = bdPromptTokens + bdOutTokens;
 
@@ -534,8 +590,12 @@ export function extractActiveContextTelemetry(
           if (stepM.isImageGenStep || stepM.isFailedAttemptStep) continue;
           const mPrompt =
             Number(stepM.inputTokens || 0) + Number(stepM.cacheReadTokens || 0);
+          const mCache = Number(stepM.cacheReadTokens || 0);
           const mOut = resolveStepOutputTokens(stepM);
-          if (mPrompt >= runningTotal * 0.5) {
+          if (
+            mPrompt >= runningTotal * 0.5 ||
+            (mCache > 0 && mPrompt >= 1500 && mPrompt >= runningTotal * 0.15)
+          ) {
             if (mPrompt > runningTotal) {
               const delta = mPrompt - runningTotal;
               if (enrichedActiveSteps[m - 1]?.hasToolCalls) {
@@ -544,7 +604,9 @@ export function extractActiveContextTelemetry(
                 channels.userInput += delta;
               }
             } else if (mPrompt < runningTotal) {
-              channels = scaleBucketsExact(channels, CONTEXT_CHANNEL_KEYS, mPrompt);
+              channels = alignContextChannelsToPrompt(channels, mPrompt, {
+                preferredStaticScale,
+              });
             }
             channels.assistant += mOut;
             runningTotal = mPrompt + mOut;
@@ -558,9 +620,11 @@ export function extractActiveContextTelemetry(
   function rebuildCompactedContextChannels() {
     const compactionStep = enrichedActiveSteps[lastCompactionIdx];
     let preStep = null;
+    let preIdx = -1;
     for (let i = lastCompactionIdx - 1; i >= 0; i--) {
       if (enrichedActiveSteps[i]?.contextBreakdown) {
         preStep = enrichedActiveSteps[i];
+        preIdx = i;
         break;
       }
     }
@@ -582,8 +646,34 @@ export function extractActiveContextTelemetry(
       const preRawTotal = CONTEXT_CHANNEL_KEYS.reduce((sum, k) => sum + preChannels[k], 0);
       const prePromptTokens =
         Number(preStep.inputTokens || 0) + Number(preStep.cacheReadTokens || 0);
-      if (preRawTotal > 0 && prePromptTokens >= preRawTotal * 0.5) {
-        preChannels = scaleBucketsExact(preChannels, CONTEXT_CHANNEL_KEYS, prePromptTokens);
+      const preNonEvictRaw =
+        STATIC_CONTEXT_CHANNEL_KEYS.reduce((sum, k) => sum + preChannels[k], 0) +
+        preChannels.checkpoint;
+      let prevCompactIdx = -1;
+      for (let i = preIdx - 1; i >= 0; i--) {
+        if (enrichedActiveSteps[i]?.isCompactionStep) {
+          prevCompactIdx = i;
+          break;
+        }
+      }
+      const prePrevPrompt = findPrevSegmentPromptTokens(preIdx, prevCompactIdx);
+      if (
+        isReliableApiContextPrompt({
+          promptTokens: prePromptTokens,
+          cacheReadTokens: preStep?.cacheReadTokens,
+          rawBreakdownTotal: preRawTotal,
+          nonEvictableRawTotal: preNonEvictRaw,
+          prevPromptTokens: prePrevPrompt,
+        })
+      ) {
+        const preferredStaticScale = resolveObservedStaticScale(
+          preChannels,
+          prevCompactIdx + 1,
+          preIdx
+        );
+        preChannels = alignContextChannelsToPrompt(preChannels, prePromptTokens, {
+          preferredStaticScale,
+        });
       }
       channels.systemTools = preChannels.systemTools;
       channels.mcpTools = preChannels.mcpTools;
@@ -803,4 +893,225 @@ export function extractActiveContextTelemetry(
     };
 
   }
+}
+
+export function projectDisplayStep(st) {
+  const {
+    stepIndex, createdAtMs, isCompactionStep, isImageGenStep, isFailedAttemptStep, isReverted, modelKey, modelShort, modelLabel,
+    modelUpstream, responseModel, modelSource, tokPerSec, streamTokPerSec, ttftSec, totalDurationSec,
+    nativeStreamSec, thinkingDurationSec, hasToolCalls, selectedSpeedReason, streamSpeedReason,
+    streamBufferedHint, anomaly, anomalySig,
+    safetyReview, safetyReviewSig,
+    cacheDiagnosis, cacheDiagnosisSig,
+    contextTokens, inputTokens, cacheReadTokens,
+    outputTokens, thinkingTokens, responseTokens, cacheHitPct, costUsd, inCostUsd,
+    cacheCostUsd, outCostUsd, agentId, agentCascadeId, agentKind, agentOrdinal,
+    agentCustomRole, agentLabel, agentBadge, agentRole, agentIndex, isSubagent,
+    isSideQuestion, sideIndex, turnIndex, isTurnStart, isLatestTurn, turnPrompt,
+    turnPromptClean, turnHasMedia, turnMediaOnly, rootTurnIndex, isRootTurnStart,
+    isRootLatestTurn, rootTurnPrompt, rootTurnPromptClean, rootTurnHasMedia,
+    rootTurnMediaOnly,
+  } = st;
+  return {
+    stepIndex, createdAtMs, isCompactionStep, isImageGenStep,
+    ...(isFailedAttemptStep ? { isFailedAttemptStep: true } : {}),
+    ...(isReverted ? { isReverted: true } : {}),
+    modelKey, modelShort, modelLabel,
+    modelUpstream, responseModel, modelSource, tokPerSec, streamTokPerSec, ttftSec, totalDurationSec,
+    nativeStreamSec, thinkingDurationSec, hasToolCalls, selectedSpeedReason, streamSpeedReason,
+    ...(streamBufferedHint ? { streamBufferedHint: true } : {}),
+    ...(anomaly ? { anomaly, anomalySig } : {}),
+    ...(safetyReview ? { safetyReview, safetyReviewSig } : {}),
+    ...(cacheDiagnosis ? { cacheDiagnosis, cacheDiagnosisSig } : {}),
+    contextTokens, inputTokens, cacheReadTokens,
+    outputTokens, thinkingTokens, responseTokens, cacheHitPct, costUsd, inCostUsd,
+    cacheCostUsd, outCostUsd, agentId, agentCascadeId, agentKind, agentOrdinal,
+    agentCustomRole, agentLabel, agentBadge, agentRole, agentIndex, isSubagent,
+    isSideQuestion, sideIndex, turnIndex, isTurnStart, isLatestTurn, turnPrompt,
+    turnPromptClean, turnHasMedia, turnMediaOnly, rootTurnIndex, isRootTurnStart,
+    isRootLatestTurn, rootTurnPrompt, rootTurnPromptClean, rootTurnHasMedia,
+    rootTurnMediaOnly,
+  };
+}
+
+function sameOptionalDisplayPayload(prevVal, prevSig, nextVal, nextSig) {
+  const hasPrev = Boolean(prevVal);
+  const hasNext = Boolean(nextVal);
+  if (hasPrev !== hasNext) return false;
+  if (!hasPrev) return true;
+  if (prevSig !== nextSig) return false;
+  return prevVal === nextVal || isDeepStrictEqual(prevVal, nextVal);
+}
+
+/**
+ * Exact display-projection equality between a previously projected step (`before`)
+ * and a raw or projected source step (`after`) without allocating a projected copy.
+ */
+export function areExactDisplayStepsEqual(before, after) {
+  if (before === after) return true;
+  if (!before || !after) return false;
+  return (
+    before.stepIndex === after.stepIndex && before.createdAtMs === after.createdAtMs &&
+    before.isCompactionStep === after.isCompactionStep && before.isImageGenStep === after.isImageGenStep &&
+    Boolean(before.isFailedAttemptStep) === Boolean(after.isFailedAttemptStep) &&
+    Boolean(before.isReverted) === Boolean(after.isReverted) &&
+    before.modelKey === after.modelKey && before.modelShort === after.modelShort &&
+    before.modelLabel === after.modelLabel && before.modelUpstream === after.modelUpstream &&
+    before.responseModel === after.responseModel && before.modelSource === after.modelSource &&
+    before.tokPerSec === after.tokPerSec && before.streamTokPerSec === after.streamTokPerSec &&
+    before.ttftSec === after.ttftSec && before.totalDurationSec === after.totalDurationSec &&
+    before.nativeStreamSec === after.nativeStreamSec && before.thinkingDurationSec === after.thinkingDurationSec &&
+    before.hasToolCalls === after.hasToolCalls && before.selectedSpeedReason === after.selectedSpeedReason &&
+    before.streamSpeedReason === after.streamSpeedReason &&
+    Boolean(before.streamBufferedHint) === Boolean(after.streamBufferedHint) &&
+    before.contextTokens === after.contextTokens && before.inputTokens === after.inputTokens &&
+    before.cacheReadTokens === after.cacheReadTokens && before.outputTokens === after.outputTokens &&
+    before.thinkingTokens === after.thinkingTokens && before.responseTokens === after.responseTokens &&
+    before.cacheHitPct === after.cacheHitPct && before.costUsd === after.costUsd &&
+    before.inCostUsd === after.inCostUsd && before.cacheCostUsd === after.cacheCostUsd &&
+    before.outCostUsd === after.outCostUsd && before.agentId === after.agentId &&
+    before.agentCascadeId === after.agentCascadeId && before.agentKind === after.agentKind &&
+    before.agentOrdinal === after.agentOrdinal && before.agentCustomRole === after.agentCustomRole &&
+    before.agentLabel === after.agentLabel && before.agentBadge === after.agentBadge &&
+    before.agentRole === after.agentRole && before.agentIndex === after.agentIndex &&
+    before.isSubagent === after.isSubagent && before.isSideQuestion === after.isSideQuestion &&
+    before.sideIndex === after.sideIndex && before.turnIndex === after.turnIndex &&
+    before.isTurnStart === after.isTurnStart && before.isLatestTurn === after.isLatestTurn &&
+    before.turnPrompt === after.turnPrompt && before.turnPromptClean === after.turnPromptClean &&
+    before.turnHasMedia === after.turnHasMedia && before.turnMediaOnly === after.turnMediaOnly &&
+    before.rootTurnIndex === after.rootTurnIndex && before.isRootTurnStart === after.isRootTurnStart &&
+    before.isRootLatestTurn === after.isRootLatestTurn && before.rootTurnPrompt === after.rootTurnPrompt &&
+    before.rootTurnPromptClean === after.rootTurnPromptClean &&
+    before.rootTurnHasMedia === after.rootTurnHasMedia && before.rootTurnMediaOnly === after.rootTurnMediaOnly &&
+    sameOptionalDisplayPayload(before.anomaly, before.anomalySig, after.anomaly, after.anomalySig) &&
+    sameOptionalDisplayPayload(before.safetyReview, before.safetyReviewSig, after.safetyReview, after.safetyReviewSig) &&
+    sameOptionalDisplayPayload(before.cacheDiagnosis, before.cacheDiagnosisSig, after.cacheDiagnosis, after.cacheDiagnosisSig)
+  );
+}
+
+export function haveSameDisplaySteps(previous, current) {
+  if (!previous || !current) return previous === current;
+  if (previous.length !== current.length) return false;
+  for (let i = 0; i < current.length; i += 1) {
+    if (!areExactDisplayStepsEqual(previous[i], current[i])) return false;
+  }
+  return true;
+}
+
+const STEP_PATCH_MAX_CHANGED_RATIO = 0.6;
+
+export function computeDisplayStepListDiff(previousProjected, currentRaw, previousRaw = null) {
+  const prevLen = previousProjected.length;
+  const curLen = currentRaw.length;
+  if (previousProjected === currentRaw) {
+    return { unchanged: true, projected: previousProjected, oldLength: prevLen, newLength: curLen, prefix: curLen, suffix: 0, items: [] };
+  }
+  const minLen = Math.min(prevLen, curLen);
+  let suffix = 0;
+  while (suffix < minLen && ((previousRaw && previousRaw[prevLen - 1 - suffix] === currentRaw[curLen - 1 - suffix]) ||
+      areExactDisplayStepsEqual(previousProjected[prevLen - 1 - suffix], currentRaw[curLen - 1 - suffix]))) {
+    suffix += 1;
+  }
+  let prefix = 0;
+  const maxPrefix = minLen - suffix;
+  while (prefix < maxPrefix && ((previousRaw && previousRaw[prefix] === currentRaw[prefix]) ||
+      areExactDisplayStepsEqual(previousProjected[prefix], currentRaw[prefix]))) {
+    prefix += 1;
+  }
+  if (prevLen === curLen && prefix + suffix === curLen) {
+    return { unchanged: true, projected: previousProjected, oldLength: prevLen, newLength: curLen, prefix: curLen, suffix: 0, items: [] };
+  }
+  const changedCount = curLen - suffix - prefix;
+  const items = new Array(changedCount);
+  for (let i = 0; i < changedCount; i += 1) {
+    items[i] = projectDisplayStep(currentRaw[prefix + i]);
+  }
+  const projected = new Array(curLen);
+  for (let i = 0; i < prefix; i += 1) projected[i] = previousProjected[i];
+  for (let i = 0; i < changedCount; i += 1) projected[prefix + i] = items[i];
+  for (let i = 0; i < suffix; i += 1) projected[prefix + changedCount + i] = previousProjected[prevLen - suffix + i];
+  return { unchanged: false, projected, oldLength: prevLen, newLength: curLen, prefix, suffix, items };
+}
+
+function materializeDisplayStepPatch(projectedSteps, transition, totalStepCount) {
+  if (!transition || !Array.isArray(transition.lists) || totalStepCount <= 0) return null;
+  let changedItems = 0;
+  const wireLists = [];
+  for (const meta of transition.lists) {
+    const list = projectedSteps[meta.listIndex];
+    if (!Array.isArray(list) || list.length !== meta.newLength) return null;
+    const endIdx = meta.newLength - meta.suffix;
+    if (meta.prefix < 0 || meta.suffix < 0 || endIdx < meta.prefix) return null;
+    const items = endIdx > meta.prefix ? list.slice(meta.prefix, endIdx) : [];
+    changedItems += items.length;
+    wireLists.push({
+      listIndex: meta.listIndex,
+      agentId: meta.agentId,
+      agentCascadeId: meta.agentCascadeId,
+      oldLength: meta.oldLength,
+      newLength: meta.newLength,
+      prefix: meta.prefix,
+      suffix: meta.suffix,
+      items,
+    });
+  }
+  if (changedItems >= totalStepCount * STEP_PATCH_MAX_CHANGED_RATIO) return null;
+  return { baseRevision: transition.baseRevision, lists: wireLists };
+}
+
+export function resolveDisplayStepTransition(previous, sourceSteps, active, agents, { requestedRevision = '', displayDelta = false } = {}) {
+  const diffs = new Array(sourceSteps.length);
+  let allUnchanged = true;
+  let canPatch = Boolean(previous && Array.isArray(previous.steps) && previous.steps.length === sourceSteps.length);
+  for (let i = 0; i < sourceSteps.length; i += 1) {
+    const raw = sourceSteps[i];
+    const prevSteps = canPatch ? previous.steps[i] : undefined;
+    if (canPatch && raw && previous.sources?.[i]?.deref() === raw && Array.isArray(prevSteps)) {
+      const len = prevSteps.length;
+      diffs[i] = { unchanged: true, projected: prevSteps, oldLength: len, newLength: len, prefix: len, suffix: 0, items: [] };
+    } else if (canPatch && Array.isArray(prevSteps) && Array.isArray(raw)) {
+      const d = computeDisplayStepListDiff(prevSteps, raw, previous.sources?.[i]?.deref());
+      if (!d.unchanged) allUnchanged = false;
+      diffs[i] = d;
+    } else if (canPatch && !prevSteps && !raw) {
+      diffs[i] = { unchanged: true, projected: undefined };
+    } else {
+      allUnchanged = false;
+      canPatch = false;
+      diffs[i] = { unchanged: false, projected: raw?.map(projectDisplayStep) };
+    }
+  }
+  if (previous && allUnchanged) {
+    const stepPatch =
+      displayDelta && requestedRevision && requestedRevision !== previous.revision && previous.transition?.baseRevision === requestedRevision
+        ? materializeDisplayStepPatch(previous.steps, previous.transition, previous.stepCount)
+        : null;
+    return { reused: true, projected: previous.steps, transition: previous.transition || null, stepPatch };
+  }
+  const projected = diffs.map((d) => d.projected);
+  let totalSteps = 0;
+  let changedItems = 0;
+  for (const d of diffs) {
+    if (Array.isArray(d.projected)) totalSteps += d.projected.length;
+    if (Array.isArray(d.items)) changedItems += d.items.length;
+  }
+  let transition = null;
+  let stepPatch = null;
+  if (canPatch && previous?.revision) {
+    const metaLists = [];
+    const wireLists = [];
+    for (let i = 0; i < diffs.length; i += 1) {
+      const d = diffs[i];
+      if (!Array.isArray(d.projected)) continue;
+      const agentId = i === 0 ? 'main' : String(agents[i - 1]?.agentId || '');
+      const agentCascadeId = i === 0 ? String(active?.cascadeId || '') : String(agents[i - 1]?.cascadeId || '');
+      metaLists.push({ listIndex: i, agentId, agentCascadeId, oldLength: d.oldLength, newLength: d.newLength, prefix: d.prefix, suffix: d.suffix });
+      wireLists.push({ listIndex: i, agentId, agentCascadeId, oldLength: d.oldLength, newLength: d.newLength, prefix: d.prefix, suffix: d.suffix, items: d.items });
+    }
+    transition = { baseRevision: previous.revision, lists: metaLists };
+    if (displayDelta && requestedRevision === previous.revision && totalSteps > 0 && changedItems < totalSteps * STEP_PATCH_MAX_CHANGED_RATIO) {
+      stepPatch = { baseRevision: previous.revision, lists: wireLists };
+    }
+  }
+  return { reused: false, projected, totalSteps, transition, stepPatch };
 }

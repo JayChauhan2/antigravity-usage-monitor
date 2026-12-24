@@ -3,6 +3,7 @@
  */
 
 import { LOCAL_ENDPOINT_ID } from '../../shared/window-bridge-protocol.mjs';
+import { resolveConsumptionComputeFlags } from '../../shared/settings-normalization.mjs';
 
 
 const MAX_CONSUMPTION_RANGE_CACHE = 24;
@@ -53,7 +54,7 @@ function buildConsumptionScopeSig(payload) {
   const acct = payload.account || {};
   const set = payload.settings || {};
   const cloud = payload.cloudStatus || {};
-  return `${String(ep.id || LOCAL_ENDPOINT_ID)}|${String(acct.status || '')}|${String(acct.email || acct.name || '').toLowerCase()}|${String(set.weeklyLimitMode || '')}|${String(cloud.catalogVersion || '')}`;
+  return `${String(ep.id || LOCAL_ENDPOINT_ID)}|${String(acct.status || '')}|${String(acct.email || acct.name || '').toLowerCase()}|${String(set.weeklyLimitMode || '')}|${String(cloud.catalogVersion || '')}|${JSON.stringify(set.promptCacheFamilyTtlSec || null)}|${JSON.stringify(set.promptCacheModelTtlSec || null)}|${resolveConsumptionComputeFlags(set).sig}`;
 }
 export function recordConversationViewToCache(payload) {
   const active = payload?.activeConversation;
@@ -152,12 +153,15 @@ export function recordConsumptionSliceToCache(
     sourcesBreakdown: Array.isArray(cons.sourcesBreakdown) ? cons.sourcesBreakdown : [],
     topConversations: Array.isArray(cons.topConversations) ? cons.topConversations : [],
     topWorkspaces: Array.isArray(cons.topWorkspaces) ? cons.topWorkspaces : [],
+    modelCongestion: Array.isArray(cons.modelCongestion) ? cons.modelCongestion : [],
     safetyRange: cons.safetyRange ?? null,
     modelBreakdown: Array.isArray(modelBreakdown) ? modelBreakdown : [],
   });
 }
-export function hasAllPresetRangesCached(expectedRevision) {
-  for (const key of CONSUMPTION_PRESET_KEYS) {
+export function hasAllPresetRangesCached(expectedRevision, expectedKeys = CONSUMPTION_PRESET_KEYS) {
+  const keys = Array.isArray(expectedKeys) ? expectedKeys : CONSUMPTION_PRESET_KEYS;
+  if (keys.length === 0) return true;
+  for (const key of keys) {
     const entry = consumptionRangeCache.get(key);
     if (!entry) return false;
     if (expectedRevision > 0 && entry.revision !== expectedRevision) return false;

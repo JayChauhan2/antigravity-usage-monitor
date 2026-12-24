@@ -16,6 +16,14 @@ const raw={trajectory:{steps:[{status:'CORTEX_STEP_STATUS_DONE',metadata:{
 },plannerResponse:{response:'answer',thinkingDuration:'5s'}}],generatorMetadata:[{stepIndices:[0],chatModel:{timeToFirstToken:'3s',streamingDuration:'7s'}}]}};
 const old={signature:'v5:old',title:'test',steps:[{stepIndex:0,modelKey:'MODEL_PLACEHOLDER_M418',inputTokens:100,cacheReadTokens:200,outputTokens:600,thinkingTokens:100,responseTokens:500,createdAtMs:1767225600000,ttftSec:0.4,streamTokPerSec:200,streamTokens:500,streamDurationSec:2.5,totalDurationSec:10,totalTokPerSec:60}]};
 
+test('update-status telemetry returns just the live cloud status without opening conversations', async () => {
+  const h = backendHarness({ cache: { test: old }, trajectories: { test: raw } });
+  const result = await h.executeTelemetryAction({ scope: 'update-status' });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers['Cache-Control'], 'no-store');
+  assert.deepEqual(JSON.parse(result.body), { scope: 'update-status', cloudStatus: JSON.parse(JSON.stringify(h.getCloudStatus())) });
+});
+
 test('trajectory checkpoints preserve updated metadata and ignore bytes replaced by another writer', () => {
   const directory = mkdtempSync(fileURLToPath(new URL('./.checkpoint-', import.meta.url)));
   const file = join(directory, 'trajectory_usage_cache.json');
@@ -823,6 +831,290 @@ test('the panel restores unchanged conversations and recovers from a list revisi
   assert.equal(requestedRevisions[3], '');
 });
 
+test('Wave 2D full telemetry route opts in explicitly and falls back on a foreign revision', async () => {
+  const summaries = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [
+    'live' + i, { summary: 'Session ' + i, stepCount: 1, lastModifiedTime: '2026-01-01T00:00:10Z' },
+  ]));
+  const h = backendHarness({ trajectories: { live0: raw }, summaries });
+  const poll = async (revision, patches) => JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live0', stepDetails: 'display', displayDelta: '1', listPatches: patches,
+    stepRevision: '', conversationsRevision: revision,
+  })).body);
+  const first = await poll('', '1');
+  h.state.summaries.live0.summary = 'Renamed session';
+  const changed = await poll(first.conversationsRevision, '1');
+  assert.equal(changed.conversationsPatch.baseRevision, first.conversationsRevision);
+  assert.equal(changed.conversations, undefined);
+  const legacy = await poll(first.conversationsRevision, undefined);
+  assert.ok(legacy.conversations.some(c => c.title === 'Renamed session'));
+  assert.equal(legacy.conversationsPatch, undefined);
+  const unknown = await poll('foreign', '1');
+  assert.deepStrictEqual(unknown.conversations, legacy.conversations);
+  assert.equal(unknown.conversationsPatch, undefined);
+});
+
+test('Wave 2D list transitions are scoped, bounded, dual-window safe and restore a sub-512 KiB mutation', async (t) => {
+  const { restoreDisplayListPatches, readDisplayAgentSummaries } = await import('../src/store/telemetryReconcile.js');
+  const h = backendHarness();
+  const rows = Array.from({ length: 802 }, (_, i) => ({ cascadeId: 'c' + i, title: 'x'.repeat(430) }));
+  const agents = Array.from({ length: 160 }, (_, i) => ({
+    agentId: 'a' + i, cascadeId: 'c' + i, label: 'a'.repeat(1400),
+  }));
+  const trendSeries = Array.from({ length: 120 }, (_, i) => ({ startMs: i, models: ['x'.repeat(2000)] }));
+  const base = {
+    account: { email: 'first@example.com' }, stepsOmitted: true, conversations: rows,
+    activeConversation: { cascadeId: 'c0', agents },
+    consumption: { trendSeries, monthlySeries: [], sourcesBreakdown: [], other: 'x'.repeat(240000) },
+  };
+  const serialize = (payload, prev = {}, opts = {}) => h.serializeDisplayTelemetry(
+    payload, prev.conversationsRevision || '', prev.usageDisplayRevision || '', {
+      displayDelta: true, listPatches: true, endpointGen: 1,
+      requestedAgentRevision: prev.agentRevision || '', rawAgentsRef: payload.activeConversation.agents, ...opts,
+    });
+  const first = JSON.parse(serialize(base));
+  const next = {
+    ...base,
+    conversations: [rows[9], { ...rows[1], title: 'changed' }, rows[0],
+      ...rows.slice(2, 9), ...rows.slice(10, -1), { cascadeId: 'new', title: 'inserted' }],
+    activeConversation: { cascadeId: 'c0', agents: agents.with(99, { ...agents[99], label: 'new' }) },
+    consumption: { ...base.consumption, trendSeries: trendSeries.with(119, { startMs: 119, models: ['new'] }) },
+  };
+  const wire = serialize(next, first);
+  const patch = JSON.parse(wire);
+  t.diagnostic('synthetic full/patch bytes ' + Buffer.byteLength(serialize(next)) + '/' + Buffer.byteLength(wire));
+  assert.ok(Buffer.byteLength(wire) < 512 * 1024);
+  assert.ok(patch.conversationsPatch && patch.agentSummariesPatch && patch.trendSeriesPatch);
+  assert.equal(patch.activeConversation.agents, undefined);
+  assert.equal(patch.conversations, undefined);
+  assert.equal(patch.consumption.trendSeries, undefined);
+  assert.deepStrictEqual(JSON.parse(serialize(next, first)), patch);
+  const listBase = { revision: first.conversationsRevision, conversations: first.conversations };
+  const usageBase = { revision: first.usageDisplayRevision, trendSeries: first.consumption.trendSeries };
+  assert.equal(restoreDisplayListPatches(patch, listBase, readDisplayAgentSummaries(first), usageBase), true);
+  assert.deepStrictEqual(patch, JSON.parse(serialize(next)));
+  assert.equal(patch.conversations[0], first.conversations[9]);
+  assert.equal(first.activeConversation.agents[99].label, agents[99].label);
+  const same = JSON.parse(serialize(next, patch));
+  assert.ok(same.agentsUnchanged && same.conversationsUnchanged && same.usageDisplayUnchanged);
+  for (const opts of [{ listPatches: false }, { displayDelta: false }, { allowCacheWrite: false }]) {
+    const legacy = JSON.parse(serialize(next, first, opts));
+    assert.deepStrictEqual(legacy.conversations, next.conversations);
+    assert.deepStrictEqual(legacy.activeConversation.agents, next.activeConversation.agents);
+    assert.deepStrictEqual(legacy.consumption.trendSeries, next.consumption.trendSeries);
+  }
+  const expanded = JSON.parse(serialize({ ...next, stepsOmitted: false }, first));
+  assert.ok(expanded.activeConversation.agents);
+  assert.equal(expanded.agentSummariesPatch, undefined);
+  for (const [data, opts] of [[next, { endpointGen: 2 }], [{ ...next, account: { email: 'other' } }, { endpointGen: 2 }]]) {
+    const rebound = JSON.parse(serialize(data, patch, opts));
+    assert.ok(rebound.conversations && rebound.activeConversation.agents && rebound.consumption.trendSeries);
+    assert.equal(rebound.conversationsPatch, undefined);
+  }
+  const prev = JSON.parse(serialize(next));
+  const broad = JSON.parse(serialize({ ...next, conversations: rows.map(r => ({ ...r, title: 'updated' })) }, prev));
+  assert.equal(broad.conversationsPatch, undefined);
+  assert.equal(broad.conversations.length, rows.length);
+});
+
+test('displayDelta=1 omits unchanged agent summaries and rankings while keeping legacy callers unchanged', async () => {
+  const h = backendHarness({
+    trajectories: { live: raw },
+    summaries: { live: { summary: 'Delta session', stepCount: 1, lastModifiedTime: '2026-01-01T00:00:10Z' } },
+  });
+  const first = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live',
+    stepDetails: 'display',
+    displayDelta: '1',
+    stepRevision: '',
+    conversationsRevision: '',
+    usageDisplayRevision: '',
+    agentRevision: '',
+    rankRevision: '',
+  })).body);
+  assert.equal(first.displayDelta, 1);
+  assert.ok(first.agentRevision);
+  assert.ok(first.rankRevision);
+  assert.equal(first.agentsUnchanged, false);
+  assert.equal(first.rankingsUnchanged, false);
+  assert.ok(Array.isArray(first.activeConversation.agents));
+  assert.ok(Array.isArray(first.modelBreakdown));
+
+  const unchanged = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live',
+    stepDetails: 'display',
+    displayDelta: '1',
+    stepRevision: first.stepRevision,
+    conversationsRevision: first.conversationsRevision,
+    usageDisplayRevision: first.usageDisplayRevision,
+    agentRevision: first.agentRevision,
+    rankRevision: first.rankRevision,
+  })).body);
+  assert.equal(unchanged.displayDelta, 1);
+  assert.equal(unchanged.stepsUnchanged, true);
+  assert.equal(unchanged.agentsUnchanged, true);
+  assert.equal(unchanged.rankingsUnchanged, true);
+  assert.equal(Object.hasOwn(unchanged.activeConversation, 'agents'), false);
+  assert.equal(Object.hasOwn(unchanged.consumption, 'topConversations'), false);
+  assert.equal(Object.hasOwn(unchanged.consumption, 'topWorkspaces'), false);
+  assert.equal(Object.hasOwn(unchanged.consumption, 'modelCongestion'), false);
+  assert.equal(Object.hasOwn(unchanged, 'modelBreakdown'), false);
+
+  const collapsed = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live',
+    stepDetails: 'display',
+    displayDelta: '1',
+    includeSteps: '0',
+    conversationsRevision: first.conversationsRevision,
+    usageDisplayRevision: first.usageDisplayRevision,
+    agentRevision: first.agentRevision,
+    rankRevision: first.rankRevision,
+  })).body);
+  assert.equal(collapsed.stepsOmitted, true);
+  assert.equal(collapsed.agentsUnchanged, true);
+  assert.equal(Object.hasOwn(collapsed.activeConversation, 'agents'), false);
+
+  const legacy = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live',
+    stepDetails: 'display',
+    stepRevision: first.stepRevision,
+    conversationsRevision: first.conversationsRevision,
+    usageDisplayRevision: first.usageDisplayRevision,
+  })).body);
+  assert.equal(legacy.displayDelta, undefined);
+  assert.equal(legacy.agentRevision, undefined);
+  assert.equal(legacy.rankRevision, undefined);
+  assert.ok(Array.isArray(legacy.activeConversation.agents));
+  assert.ok(Array.isArray(legacy.modelBreakdown));
+
+  // Alternating multi-window polls with different ranges must NOT evict each other's displayUsageHistories cache
+  const rangeA1 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: 'today', usageDisplayRevision: '', rankRevision: '',
+  })).body);
+  const rangeB1 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: '7d', usageDisplayRevision: '', rankRevision: '',
+  })).body);
+  const rangeA2 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: 'today', usageDisplayRevision: rangeA1.usageDisplayRevision, rankRevision: rangeA1.rankRevision,
+  })).body);
+  const rangeB2 = JSON.parse((await h.executeTelemetryAction({
+    conversationId: 'live', stepDetails: 'display', displayDelta: '1', listPatches: '1',
+    range: '7d', usageDisplayRevision: rangeB1.usageDisplayRevision, rankRevision: rangeB1.rankRevision,
+  })).body);
+  assert.equal(rangeA2.usageDisplayUnchanged, true, 'today range cache must survive interleaved 7d poll');
+  assert.equal(rangeB2.usageDisplayUnchanged, true, '7d range cache must survive interleaved today poll');
+  assert.equal(rangeA2.rankingsUnchanged, true);
+  assert.equal(rangeB2.rankingsUnchanged, true);
+});
+
+test('displayDelta=1 emits exact single-interval stepPatch on +1 step, truthy optional field flips, and dual-window polls', async () => {
+  const mkRawStep = (idx, sec, outTok) => ({
+    status: 'CORTEX_STEP_STATUS_DONE',
+    metadata: {
+      createdAt: `2026-01-01T00:00:${String(sec).padStart(2, '0')}Z`,
+      finishedGeneratingAt: `2026-01-01T00:00:${String(sec + 2).padStart(2, '0')}Z`,
+      modelUsage: {
+        model: 'MODEL_PLACEHOLDER_M26',
+        inputTokens: '100',
+        cacheReadTokens: '200',
+        outputTokens: String(outTok),
+        thinkingOutputTokens: '10',
+        responseOutputTokens: String(outTok - 10),
+      },
+    },
+    plannerResponse: { response: `reply-${idx}` },
+  });
+  const mkGen = (stepIndex) => ({
+    stepIndices: [stepIndex],
+    chatModel: {
+      model: 'MODEL_PLACEHOLDER_M26',
+      timeToFirstToken: '0.5s',
+      streamingDuration: '1.5s',
+    },
+  });
+  const steps = [mkRawStep(0, 10, 40), mkRawStep(1, 15, 50), mkRawStep(2, 20, 60), mkRawStep(3, 25, 70)];
+  const gen = [mkGen(0), mkGen(1), mkGen(2), mkGen(3)];
+  const h = backendHarness({
+    trajectories: { live: { trajectory: { steps: [...steps], generatorMetadata: [...gen] } } },
+    summaries: { live: { summary: 'Patch session', stepCount: 4, lastModifiedTime: '2026-01-01T00:00:27Z' } },
+  });
+  const poll = async (extra = {}) =>
+    JSON.parse((await h.executeTelemetryAction({
+      conversationId: 'live',
+      stepDetails: 'display',
+      displayDelta: '1',
+      stepRevision: '',
+      conversationsRevision: '',
+      usageDisplayRevision: '',
+      agentRevision: '',
+      rankRevision: '',
+      ...extra,
+    })).body);
+
+  const r0 = await poll();
+  assert.equal(r0.activeConversation.recentSteps.length, 4);
+  assert.equal(r0.stepPatch, undefined);
+
+  // Append 1 new step -> newest-first prepend at index 0
+  steps.push(mkRawStep(4, 30, 80));
+  gen.push(mkGen(4));
+  h.state.trajectories.live = { trajectory: { steps: [...steps], generatorMetadata: [...gen] } };
+  h.state.summaries.live = { summary: 'Patch session', stepCount: 5, lastModifiedTime: '2026-01-01T00:00:32Z' };
+
+  const r1 = await poll({ stepRevision: r0.stepRevision, agentRevision: r0.agentRevision, rankRevision: r0.rankRevision });
+  assert.equal(r1.displayDelta, 1);
+  assert.equal(r1.stepsUnchanged, false);
+  assert.equal(Object.hasOwn(r1.activeConversation, 'recentSteps'), false);
+  assert.ok(r1.stepPatch);
+  assert.equal(r1.stepPatch.baseRevision, r0.stepRevision);
+  assert.equal(r1.stepPatch.lists[0].listIndex, 0);
+  assert.equal(r1.stepPatch.lists[0].oldLength, 4);
+  assert.equal(r1.stepPatch.lists[0].newLength, 5);
+  assert.equal(r1.stepPatch.lists[0].prefix, 0);
+  assert.equal(r1.stepPatch.lists[0].suffix, 4);
+  assert.equal(r1.stepPatch.lists[0].items.length, 1);
+
+  // Dual-window: Window B still has r0.stepRevision while server is already at r1.stepRevision
+  const r1WindowB = await poll({ stepRevision: r0.stepRevision });
+  assert.ok(r1WindowB.stepPatch);
+  assert.equal(r1WindowB.stepRevision, r1.stepRevision);
+  assert.equal(r1WindowB.stepPatch.baseRevision, r0.stepRevision);
+  assert.deepEqual(r1WindowB.stepPatch.lists[0].items, r1.stepPatch.lists[0].items);
+
+  // Unknown revision falls back to full steps without stepPatch
+  const rUnknown = await poll({ stepRevision: 'expired-rev' });
+  assert.equal(rUnknown.stepPatch, undefined);
+  assert.equal(rUnknown.activeConversation.recentSteps.length, 5);
+  assert.deepEqual(rUnknown.activeConversation.recentSteps[0], r1.stepPatch.lists[0].items[0]);
+
+  // Same-length modification of step 2 -> patches only that single middle row
+  steps[2] = mkRawStep(2, 20, 999);
+  h.state.trajectories.live = { trajectory: { steps: [...steps], generatorMetadata: [...gen] } };
+  h.state.summaries.live = { summary: 'Patch session', stepCount: 5, lastModifiedTime: '2026-01-01T00:00:35Z' };
+  const r2 = await poll({ stepRevision: r1.stepRevision });
+  assert.ok(r2.stepPatch);
+  assert.equal(r2.stepPatch.lists[0].oldLength, 5);
+  assert.equal(r2.stepPatch.lists[0].newLength, 5);
+  assert.equal(r2.stepPatch.lists[0].items.length, 1);
+  assert.equal(r2.stepPatch.lists[0].items[0].outputTokens, 999);
+
+  // Direct exact step comparator coverage: truthy-only booleans & nested payload with identical sig
+  const { areExactDisplayStepsEqual, projectDisplayStep } = await import('../backend/telemetry/steps.mjs');
+  const baseStep = { stepIndex: 1, outputTokens: 10, anomaly: { kind: 'a', detail: 'v1' }, anomalySig: 'same-sig' };
+  const projBase = projectDisplayStep(baseStep);
+  assert.equal(areExactDisplayStepsEqual(projBase, { ...baseStep }), true);
+  assert.equal(areExactDisplayStepsEqual(projBase, { ...baseStep, isFailedAttemptStep: true }), false);
+  assert.equal(areExactDisplayStepsEqual(projBase, { ...baseStep, isReverted: true }), false);
+  assert.equal(areExactDisplayStepsEqual(projBase, { ...baseStep, streamBufferedHint: true }), false);
+  assert.equal(areExactDisplayStepsEqual(projBase, { ...baseStep, anomaly: { kind: 'a', detail: 'v2' }, anomalySig: 'same-sig' }), false);
+  const projFlagged = projectDisplayStep({ ...baseStep, isFailedAttemptStep: true, isReverted: true, streamBufferedHint: true });
+  assert.equal(areExactDisplayStepsEqual(projFlagged, { ...baseStep, isFailedAttemptStep: false, isReverted: true, streamBufferedHint: true }), false);
+  assert.equal(areExactDisplayStepsEqual(projFlagged, { ...baseStep, isFailedAttemptStep: true, isReverted: false, streamBufferedHint: true }), false);
+  assert.equal(areExactDisplayStepsEqual(projFlagged, { ...baseStep, isFailedAttemptStep: true, isReverted: true, streamBufferedHint: false }), false);
+});
+
 test('simultaneous ranges share the trajectory scan while keeping their own totals', async () => {
   const h = backendHarness({
     trajectories: { live: raw },
@@ -1138,7 +1430,7 @@ test('preferences schema defaults match pre-refactor UI, migrate legacy none slo
   assert.deepEqual(JSON.parse(JSON.stringify(def.hoverModuleConfigs)), {
     context: { legendMode: 'detailed_list', showFreeChannel: true },
   });
-  assert.deepEqual([...def.stepTableColumns], ['step', 'model', 'tps', 'ttft', 'tokens_combo', 'cache', 'cost', 'time']);
+  assert.deepEqual([...def.stepTableColumns], ['step', 'model', 'tps', 'ttft', 'tokens_combo', 'cache', 'cost']);
   assert.deepEqual({ ...def.modelContextWindows }, {});
 
   // 2. Legacy 3-slot ['context', 'none', 'quota_auto'] migrates cleanly to 2-item ['context', 'quota_auto']
@@ -1694,6 +1986,31 @@ function encodeProtoFieldBytes(fieldNo, payload) {
   ]);
 }
 
+test('CLI newer complete IDLE replica beats stale native RUNNING in either scan order', t => {
+  const DatabaseSync = getNodeSqliteDatabaseSync();
+  if (!DatabaseSync) return t.skip('SQLite unavailable');
+  const root = mkdtempSync(fileURLToPath(new URL('./.cli-sqlite-', import.meta.url)));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cid = '278a0174-296c-45a9-bc6c-62ce7bdd82c4';
+  const roots = ['antigravity', 'antigravity-cli'].map((name, i) => {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    const db = new DatabaseSync(join(dir, 'conversation_summaries.db'));
+    db.exec(`CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, status TEXT,
+      parent_conversation_id TEXT, agent_name TEXT, not_fully_idle INTEGER, killed INTEGER,
+      step_count INTEGER, last_modified_time TEXT, app_data_dir TEXT)`);
+    db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?)').run(
+      cid, 'CLI', i ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE', '', '', i, 0,
+      i ? 6 : 8, i ? '2026-12-09 09:00:45+00:00' : '2026-12-09 09:00:51+00:00', 'antigravity-cli');
+    db.close();
+    return dir;
+  });
+  assert.equal(readLocalSummaryIndex([roots[1]]).get(cid)?.status, 'CASCADE_RUN_STATUS_RUNNING');
+  for (const order of [roots, [...roots].reverse()]) {
+    assert.equal(readLocalSummaryIndex(order).get(cid)?.status, 'CASCADE_RUN_STATUS_IDLE');
+  }
+});
+
 test('Antigravity CLI annotations.pbtxt + SQLite trajectory reader recovers title, TPS, TTFT, thinking split, and 10-channel context', () => {
   assert.equal(
     parseAnnotationPbtxtTitle('last_user_view_time:{seconds:1794759792}\ntitle:"Greeting and Hello"\n'),
@@ -2208,6 +2525,7 @@ test('provisions Antigravity CLI statusLine safely and renders live capsule from
     const statusLineScript = fileURLToPath(new URL('../cli-statusline.mjs', import.meta.url));
     const installEnv = {
       ...process.env,
+      NO_COLOR: '',
       ANTIGRAVITY_GEMINI_DIR: tempRoot,
       ANTIGRAVITY_APP_DATA_DIR: '',
       USAGE_MONITOR_APP_DATA_DIR: '',
@@ -3227,10 +3545,11 @@ test('v1.5 feedback settings schema: custom token combo DSL, 3-way model display
   assert.equal(h.normalizeStepTokenComboFormat('上下文:输入:正文:思考:总计'), 'context:in:reply:think');
   assert.equal(h.normalizeStepTokenComboFormat('invalid:foo'), 'context:in:cache');
 
-  // 2. 3-way model display mode & legacy showUpstreamModel round-trip
+  // 2. Model display mode & legacy showUpstreamModel round-trip
   assert.equal(h.normalizeModelDisplayMode('upstream_compact', false), 'upstream_compact');
+  assert.equal(h.normalizeModelDisplayMode('short', false), 'label');
   assert.equal(h.normalizeModelDisplayMode(undefined, true), 'upstream');
-  assert.equal(h.normalizeModelDisplayMode(undefined, false), 'short');
+  assert.equal(h.normalizeModelDisplayMode(undefined, false), 'label');
 
   assert.equal(h.loadSettings().developerModeEnabled, false);
   assert.equal(h.loadSettings().riskyFeaturesEnabled, false);
@@ -3283,9 +3602,9 @@ test('v1.5 feedback settings schema: custom token combo DSL, 3-way model display
   assert.equal(relockRes.updated.accountSwitchRiskAccepted, false);
   assert.equal(relockRes.updated.contextWindowSwarmEnabled, false);
 
-  // Legacy caller passing { showUpstreamModel: false } cleanly resets modelDisplayMode -> 'short'
+  // Legacy caller passing { showUpstreamModel: false } cleanly resets modelDisplayMode -> 'label'
   const legacyReset = h.executeSettingsAction({ showUpstreamModel: false, popoverWidth: 320 });
-  assert.equal(legacyReset.updated.modelDisplayMode, 'short');
+  assert.equal(legacyReset.updated.modelDisplayMode, 'label');
   assert.equal(legacyReset.updated.showUpstreamModel, false);
   assert.equal(legacyReset.updated.popoverWidth, 440, 'Clamped to MIN_POPOVER_WIDTH 440');
 
@@ -3491,6 +3810,18 @@ test('scope=consumption and scope=consumption-presets bypass matchesConv, >30s i
     h.state.calls.length > rpcCallsAfterWeeklyChange,
     'Cache rebuild must invalidate cached fast consumption snapshot'
   );
+
+  // Another window pinned an older session. Automatic selection still follows the most recent root.
+  const older = JSON.parse((await h.executeTelemetryAction({ conversationId: 'conv-old', range: 'all' })).body);
+  assert.equal(older.consumption.session.totalTokens, 1250);
+  const beforeFast = h.state.calls.length;
+  const automatic = JSON.parse((await h.executeTelemetryAction({ scope: 'consumption', range: 'all' })).body);
+  const missing = JSON.parse((await h.executeTelemetryAction({
+    scope: 'consumption-presets', conversationId: 'conv-missing',
+  })).body);
+  assert.equal(automatic.consumption.session.totalTokens, 3500);
+  assert.deepEqual(missing.ranges.all.session, automatic.consumption.session);
+  assert.equal(h.state.calls.length, beforeFast);
 
   // Verify frontend selectConsumptionTimeRange sends scope=consumption without force=1
   const { clearConsumptionRangeCache, selectConsumptionTimeRange, stopAsyncTelemetryLoop } = await import('../src/store/telemetryActions.js');
@@ -4513,4 +4844,317 @@ test('CLI statusLine preserves multi-session LRU memo entries and uses short SQL
     else process.env.USAGE_MONITOR_DATA_DIR = origDataDir;
     rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('persistCliStatusSnapshot dual-track throttling, compact JSON output, and desktop quota-only persistence', (t) => {
+  const dataDir = mkdtempSync(fileURLToPath(new URL('./.cli-snapshot-policy-', import.meta.url)));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const builderUrl = new URL('../backend/telemetry/service.mjs', import.meta.url).href;
+  const jsonFilesUrl = new URL('../backend/storage/cache/json-files.mjs', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import { readFileSync, writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { persistCliStatusSnapshot } from ${JSON.stringify(builderUrl)};
+    import { saveJson } from ${JSON.stringify(jsonFilesUrl)};
+
+    const dataDir = process.env.USAGE_MONITOR_DATA_DIR;
+    const snapFile = join(dataDir, 'cli-status-snapshot.json');
+    const settingsFile = join(dataDir, 'settings.json');
+    const readSnap = () => JSON.parse(readFileSync(snapFile, 'utf8'));
+
+    // Default saveJson keeps human-readable pretty formatting for settings.json
+    saveJson(settingsFile, { language: 'zh-CN', nested: { a: 1 } });
+    assert.ok(readFileSync(settingsFile, 'utf8').includes('\\n  '), 'settings.json remains pretty-printed');
+
+    const payload = {
+      runningConversations: [{ cascadeId: 'c1', runningSubagentCount: 0 }],
+      quotas: { activePool: { poolKey: 'Gemini', remainingPct: 88.5 } },
+      activeConversation: {
+        cascadeId: 'c1',
+        isRunning: true,
+        stepCount: 5,
+        latestTokPerSec: 42.1,
+        context: { totalTokens: 20000, limitTokens: 200000 },
+      },
+    };
+
+    // 1. CLI statusLine active: initial write is compact JSON
+    assert.equal(persistCliStatusSnapshot(payload, 1000, { enableCliStatusLine: true }), true);
+    const rawSnap = readFileSync(snapFile, 'utf8');
+    assert.equal(rawSnap.includes('\\n'), false, 'cli-status-snapshot.json uses compact JSON');
+    assert.equal(readSnap().activeConversation.latestTokPerSec, 42.1);
+
+    // Volatile streaming tick within 3s is throttled
+    payload.activeConversation.latestTokPerSec = 55.8;
+    payload.activeConversation.stepCount = 6;
+    assert.equal(persistCliStatusSnapshot(payload, 2500, { enableCliStatusLine: true }), false);
+    assert.equal(readSnap().updatedAtMs, 1000);
+    assert.equal(readSnap().activeConversation.latestTokPerSec, 42.1);
+
+    // Volatile streaming tick after >= 3s persists
+    assert.equal(persistCliStatusSnapshot(payload, 4100, { enableCliStatusLine: true }), true);
+    assert.equal(readSnap().updatedAtMs, 4100);
+    assert.equal(readSnap().activeConversation.latestTokPerSec, 55.8);
+
+    // Structural transition (isRunning true -> false) persists immediately even 100ms later
+    payload.activeConversation.isRunning = false;
+    payload.activeConversation.latestTokPerSec = 61.2;
+    assert.equal(persistCliStatusSnapshot(payload, 4200, { enableCliStatusLine: true }), true);
+    assert.equal(readSnap().updatedAtMs, 4200);
+    assert.equal(readSnap().activeConversation.isRunning, false);
+    assert.equal(readSnap().activeConversation.latestTokPerSec, 61.2);
+
+    // Rapid same-tick same-size external overwrite is still reconciled cleanly
+    const tampered = { ...readSnap(), runningCount: 9 };
+    writeFileSync(snapFile, JSON.stringify(tampered));
+    assert.equal(persistCliStatusSnapshot(payload, 4201, { enableCliStatusLine: true }), true);
+    assert.equal(readSnap().runningCount, 1);
+
+    // 2. Desktop / quota-only mode (enableCliStatusLine: false): ignores volatile & running churn
+    payload.activeConversation.isRunning = true;
+    payload.activeConversation.latestTokPerSec = 99.9;
+    payload.activeConversation.stepCount = 99;
+    payload.runningConversations.push({ cascadeId: 'c2', runningSubagentCount: 2 });
+    assert.equal(persistCliStatusSnapshot(payload, 60_000, { enableCliStatusLine: false }), false);
+    assert.equal(readSnap().updatedAtMs, 4201);
+
+    // Quota change still writes immediately for #usage offline lookup
+    payload.quotas = {
+      meta: { fetchedAtMs: 60_500, hasOfficialData: true },
+      activePool: { poolKey: 'Gemini', remainingPct: 87.2 },
+    };
+    assert.equal(persistCliStatusSnapshot(payload, 61_000, { enableCliStatusLine: false }), true);
+    assert.equal(readSnap().updatedAtMs, 61_000);
+    assert.equal(readSnap().quotas.activePool.remainingPct, 87.2);
+
+    // Pure quotas.meta.fetchedAtMs timestamp churn (and adding/removing fetchedAtMs alone)
+    // must NOT break quota-only or live throttling
+    payload.quotas = {
+      meta: { fetchedAtMs: 90_000, hasOfficialData: true },
+      activePool: { poolKey: 'Gemini', remainingPct: 87.2 },
+    };
+    assert.equal(persistCliStatusSnapshot(payload, 91_000, { enableCliStatusLine: false }), false);
+    assert.equal(readSnap().updatedAtMs, 61_000);
+    assert.equal(persistCliStatusSnapshot(payload, 62_000, { enableCliStatusLine: true }), false);
+
+    payload.quotas = {
+      meta: { hasOfficialData: true },
+      activePool: { poolKey: 'Gemini', remainingPct: 87.2 },
+    };
+    assert.equal(persistCliStatusSnapshot(payload, 92_000, { enableCliStatusLine: false }), false);
+
+    // Substantive quotas.meta change (e.g. isStale flip) still writes immediately
+    payload.quotas = {
+      meta: { fetchedAtMs: 95_000, hasOfficialData: true, isStale: true },
+      activePool: { poolKey: 'Gemini', remainingPct: 87.2 },
+    };
+    assert.equal(persistCliStatusSnapshot(payload, 96_000, { enableCliStatusLine: false }), true);
+    assert.equal(readSnap().updatedAtMs, 96_000);
+    assert.equal(readSnap().quotas.meta.isStale, true);
+
+    // Unchanged quota stays silent until 5-minute quota-only heartbeat expires
+    assert.equal(persistCliStatusSnapshot(payload, 96_000 + 299_000, { enableCliStatusLine: false }), false);
+    assert.equal(persistCliStatusSnapshot(payload, 96_000 + 300_000, { enableCliStatusLine: false }), true);
+    assert.equal(readSnap().updatedAtMs, 396_000);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: {
+      ...process.env,
+      USAGE_MONITOR_DATA_DIR: dataDir,
+      ANTIGRAVITY_GEMINI_DIR: dataDir,
+      ANTIGRAVITY_LS_ADDRESS: 'test.invalid',
+    },
+  });
+});
+
+test('Wave 3 active checkpoints match fresh family assembly without mutating published steps', async (t) => {
+  const { buildActiveConversationAssembly, clearConversationAssemblyMemo } = await import('../backend/telemetry/agents.mjs');
+  const { createStepModelResolver } = await import('../backend/pricing/model-pricing.mjs');
+  const { buildSlimSparklineSteps, buildConversationListViews } = await import('../backend/telemetry/views.mjs');
+  t.after(clearConversationAssemblyMemo);
+  const step = (i, extra) => ({
+    stepIndex: i, createdAtMs: 1767225600000 + i * 12000, modelKey: 'MODEL_PLACEHOLDER_M26',
+    inputTokens: 2200 + i, outputTokens: 300, responseTokens: 250, thinkingTokens: 50,
+    cacheReadTokens: i % 3 ? 1600 : 0, nativeTtftSec: 1, totalDurationSec: 3, speedSampleEligible: true,
+    isComplete: true, hasVisibleText: true, turnIndex: 1 + Math.floor(i / 10), isTurnStart: i % 10 === 0,
+    turnPrompt: i % 10 ? '' : 'prompt ' + i, turnPromptClean: 'clean ' + i, ...extra,
+  });
+  const entry = { steps: Array.from({ length: 129 }, (_, i) => step(i)), _accountingRev: 1 };
+  const sub = { steps: [step(5), step(55), step(121)] };
+  const summary = { title: 'Root', cascadeId: 'root', subagents: [{ cascadeId: 'sub' }] };
+  const cacheStore = { getHydratedTrajectoryEntryByLower: () => ({ entry: sub }) };
+  const modelInputs = { catalogRevision: 1, phaseEpoch: 1, dynamicModelMap: new Map(), endpointSig: 'one' };
+  const read = endpointId => buildActiveConversationAssembly({
+    endpointId, activeCascadeId: 'root', activeConvSummary: summary, activeEntry: entry,
+    resolveStepModel: createStepModelResolver(modelInputs.dynamicModelMap), knownUpstreamByModelKey: new Map(),
+    modelInputs, accountScope: 'a', cacheStore,
+  });
+  let prev = read('hot');
+  assert.equal(read('hot'), prev);
+  let seq = 0;
+  const verify = (name, change, reuse = true) => {
+    const saved = structuredClone(prev);
+    change();
+    const next = read('hot');
+    const fresh = read('fresh' + (++seq));
+    assert.deepStrictEqual(next, fresh, name);
+    assert.deepStrictEqual(buildSlimSparklineSteps(next.activeConversation), buildSlimSparklineSteps(fresh.activeConversation));
+    assert.deepStrictEqual(prev, saved, 'published result retained: ' + name);
+    assert.equal(read('hot'), next);
+    if (reuse) assert.equal(prev.activeConversation.recentSteps.at(-1), next.activeConversation.recentSteps.at(-1));
+    else assert.notEqual(prev, next);
+    prev = next;
+  };
+  verify('append', () => entry.steps = [...entry.steps, step(129)]);
+  verify('new turn', () => entry.steps = [...entry.steps, step(130)]);
+  verify('edit latest', () => entry.steps = entry.steps.with(-1, step(130, { turnPrompt: 'updated', isCompactionStep: true })));
+  verify('failure', () => entry.steps = [...entry.steps, step(131, { isFailedAttemptStep: true, anomaly: { count: 1, primaryKind: 'retry' } })]);
+  verify('revert', () => entry.steps = entry.steps.with(-1, step(131, { isReverted: true })));
+  verify('delete', () => entry.steps = entry.steps.slice(0, 129));
+  verify('subagent', () => sub.steps = [...sub.steps, step(128)]);
+  verify('new status', () => summary.subagents[0].status = 'CASCADE_RUN_STATUS_RUNNING');
+  verify('rebind', () => modelInputs.endpointSig = 'two', false);
+  verify('settings', () => modelInputs.promptCacheTtlSig = 'changed', false);
+  verify('accounting', () => { entry.steps[0] = step(0, { inputTokens: 10 }); entry._accountingRev++; }, false);
+  const rows = [{ cascadeId: 'other', lastModifiedMs: 2 }, { ...summary, lastModifiedMs: 2 }];
+  const list = (input, prior) =>
+    buildConversationListViews(input, '', { getCachedTrajectoryEntryByLower: () => null }, () => null, prior);
+  const first = list(rows);
+  assert.equal(list(rows.slice(), first), first);
+  assert.equal(list(rows.toReversed(), first)[0].cascadeId, 'root');
+  assert.equal(list([{ ...rows[1], lastModifiedMs: 3, title: 'new' }, rows[0]], first)[0].title, 'new');
+});
+
+test('Wave 3 alternating 5970/3990 sessions retain exact warm assembly and display revisions', async (t) => {
+  const { buildActiveConversationAssembly, clearConversationAssemblyMemo } = await import('../backend/telemetry/agents.mjs');
+  const { createStepModelResolver } = await import('../backend/pricing/model-pricing.mjs');
+  const h = backendHarness();
+  t.after(clearConversationAssemblyMemo);
+  const modelInputs = { dynamicModelMap: new Map(), phaseEpoch: 1, catalogRevision: 1 };
+  const create = (id, n) => ({
+    activeCascadeId: id, activeConvSummary: { cascadeId: id }, endpointId: 'large',
+    activeEntry: { steps: Array.from({ length: n }, (_, i) => ({
+      stepIndex: i, createdAtMs: 1767225600000 + i * 1000, modelKey: 'MODEL_PLACEHOLDER_M26',
+      inputTokens: 1200 + i, outputTokens: 240, thinkingTokens: 50, responseTokens: 190, cacheReadTokens: 200,
+      turnIndex: 1 + Math.floor(i / 10), turnPrompt: 'long prompt '.repeat(20),
+      totalDurationSec: 3, nativeTtftSec: 0.6, isComplete: true,
+    })) }, modelInputs, knownUpstreamByModelKey: new Map(), resolveStepModel: createStepModelResolver(new Map()),
+  });
+  const poll = (request, revision = '') => {
+    const pending = {};
+    const start = performance.now();
+    const assembled = buildActiveConversationAssembly(request);
+    const ms = performance.now() - start;
+    const result = h.projectDisplayTelemetry({ activeConversation: assembled.activeConversation }, revision,
+      { displayDelta: true, pending });
+    const wire = JSON.stringify(result);
+    pending.commit?.(wire);
+    return { assembled, result, ms, size: Buffer.byteLength(wire) };
+  };
+  const a = create('first', 5970);
+  const b = create('second', 3990);
+  const a0 = poll(a);
+  const b0 = poll(b);
+  const a1 = poll(a, a0.result.stepRevision);
+  const b1 = poll(b, b0.result.stepRevision);
+  for (const [cold, warm] of [[a0, a1], [b0, b1]]) {
+    assert.equal(cold.assembled, warm.assembled);
+    assert.equal(warm.result.stepsUnchanged, true);
+    assert.equal(warm.result.activeConversation.recentSteps, undefined);
+    assert.ok(warm.size < cold.size / 10);
+  }
+  const times = [];
+  let prev = a1;
+  for (let i = 0; i < 7; i++) {
+    const last = a.activeEntry.steps.at(-1);
+    a.activeEntry.steps = [...a.activeEntry.steps, { ...last, stepIndex: 5970 + i, createdAtMs: last.createdAtMs + 1000 }];
+    const next = poll(a, prev.result.stepRevision);
+    assert.equal(next.result.stepPatch.baseRevision, prev.result.stepRevision);
+    assert.equal(next.assembled.activeConversation.recentSteps[1], prev.assembled.activeConversation.recentSteps[0]);
+    times.push(next.ms);
+    prev = next;
+  }
+  const fresh = buildActiveConversationAssembly({ ...a, endpointId: 'large-oracle' });
+  assert.deepStrictEqual(prev.assembled, fresh);
+  t.diagnostic('synthetic 5970 assembly cold/warm/append median ms ' +
+    [a0.ms, a1.ms, times.sort((x, y) => x - y)[3]].map(x => x.toFixed(2)).join('/') +
+    ', display full/warm/patch bytes ' + [a0.size, a1.size, prev.size].join('/'));
+});
+
+test('Wave 3 middle appends resume disjoint model reservoirs and replay overlapping groups in order', async (t) => {
+  const { aggregateMultiWindowUsage } = await import('../backend/usage/full.mjs');
+  const { clearUsageAggregatorMemo } = await import('../backend/usage/snapshots.mjs');
+  const { MEASUREMENT_VERSION } = await import('../backend/metrics/measurement.mjs');
+  const now = new Date(2026, 6, 15, 12).getTime();
+  t.mock.method(Date, 'now', () => now);
+  const id = 'group-append';
+  t.after(() => clearUsageAggregatorMemo(id));
+  const step = (i, modelKey) => ({
+    createdAtMs: now - 1200000 + 1000 * i, modelKey,
+    measurementVersion: MEASUREMENT_VERSION, isComplete: true, totalDurationSec: 5,
+    inputTokens: 1200 + i, outputTokens: 27 + i, nativeTtftSec: (i % 30) * 0.1,
+    ...(i === 2 ? { anomaly: { count: 1, kinds: { retry: 1 } } } : {}),
+  });
+  const entries = ['before', 'active', 'after'].map(key => [key, {
+    steps: Array.from({ length: 258 }, (_, i) => step(i, key)), _accountingRev: 1,
+  }]);
+  const options = {
+    modelInputs: { catalogRevision: 1 },
+    endpoint: { isRemote: true, id, instanceId: 1, store: { listCachedTrajectoryEntries: () => entries } },
+    resolveStepModel: s => ({ modelId: s.modelKey, label: s.modelKey, family: 'Gemini',
+      pricing: { input: 1.125, output: 7.49, cache: 0.11 } }),
+  };
+  aggregateMultiWindowUsage(options);
+  const entry = entries[1][1];
+  for (const key of ['active', 'after', 'active']) {
+    entry.steps = [...structuredClone(entry.steps), step(entry.steps.length, key)];
+    entry._accountingRev++;
+    const actual = aggregateMultiWindowUsage(options);
+    const expected = aggregateMultiWindowUsage({ ...options, modelInputs: null });
+    expected.usageRevision = actual.usageRevision;
+    assert.deepStrictEqual(actual, expected);
+  }
+});
+
+test('Wave 2C local sources, exact cost ties and 64/256 TTFT boundaries survive tail and middle changes', async () => {
+  const now = new Date(2026, 5, 15, 13, 30).getTime();
+  const h = backendHarness({ clock: () => now });
+  const store = h.getEndpointCacheStore();
+  const { MEASUREMENT_VERSION } = await import('../backend/metrics/measurement.mjs');
+  const step = (i, modelKey = 'sample') => ({
+    modelKey, createdAtMs: now - 900000, nativeTtftSec: (i % 64) / 10,
+    isComplete: true, totalDurationSec: 8, totalTokPerSec: 10, measurementVersion: MEASUREMENT_VERSION,
+    inputTokens: 1, outputTokens: 80,
+  });
+  const write = (id, appSource, steps) => store.setCachedTrajectory(id, { appSource, steps, title: id });
+  const opts = { modelInputs: { catalogRevision: 1 }, resolveStepModel: s => ({
+    modelId: s.modelKey, label: s.modelKey, family: 'Gemini',
+    pricing: { input: s.modelKey === 'tiny-b' ? 0.02 : 0.01, cache: 0, output: 0 },
+  }) };
+  function verify() {
+    const result = h.aggregateMultiWindowUsage(opts);
+    const expected = h.aggregateMultiWindowUsage({ ...opts, modelInputs: null });
+    expected.usageRevision = result.usageRevision;
+    assert.deepStrictEqual(result, expected);
+    return result;
+  }
+  write('a', 'ide', [step(1, 'tiny-a')]);
+  write('b', 'standalone', [step(2, 'tiny-b')]);
+  write('middle', 'cli', [step(0)]);
+  let tail = [];
+  for (const count of [63, 64, 65, 255, 256, 257]) {
+    while (tail.length < count - 1) tail.push(step(tail.length + 1));
+    write('tail', 'ide', tail.slice());
+    const result = verify();
+    const model = result.modelCongestion.find(m => m.label === 'sample');
+    assert.equal(model.baselineSamples, count);
+    assert.equal(result.sourcesBreakdown.length, 3);
+    const ids = result.topConversations.map(c => c.cascadeId);
+    assert.ok(ids.includes('b') && ids.indexOf('b') < ids.indexOf('a'));
+  }
+  write('middle', 'cli', [step(9), step(10, 'tiny-b')]);
+  verify();
+  write('middle', 'cli', []);
+  verify();
 });

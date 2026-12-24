@@ -2,16 +2,98 @@
  * @fileoverview Agent aggregation and model-selection projections for the steps view.
  */
 
-import { t } from '../../i18n/index.js';
+import { preferCanonicalModelGroupLabel } from '../../../shared/telemetry-display-rules.mjs';
+import { getEffectiveLocale, t } from '../../i18n/index.js';
 import { getStepModelGroupKey } from '../../components/charts/stepChartMath.js';
+import { findStepInsertion } from '../../domain/telemetrySelectors.js';
+import { CACHE_MISS_REASON_ORDER } from '../../domain/stepDiagnostics.js';
 
-export function mergeSelectedAgentUnits(units) {
-  const combinedSteps = [];
+// Keep just the current selection. Agent summaries can change independently of the step lists.
+export function createStepViewSelector() {
+  let merged = null;
+  let filtered = null;
+  let fallback = null;
+  return {
+    merge(units) {
+      const same = merged && merged.refs.length === units.length &&
+        units.every((unit, i) => unit?.recentSteps === merged.refs[i] &&
+          unit?.recentSteps?.length === merged.lengths[i]);
+      const result = mergeSelectedAgentUnits(units, same ? merged.steps : null);
+      if (!same) merged = { steps: result.steps, refs: units.map(u => u?.recentSteps),
+        lengths: units.map(u => u?.recentSteps?.length) };
+      return result;
+    },
+    filter(steps, keys) {
+      if (keys.includes('__all__')) return steps;
+      const sig = JSON.stringify([getEffectiveLocale(), keys]);
+      const previous = filtered?.sig === sig && filtered.length === filtered.steps.length ? filtered : null;
+      if (previous?.steps === steps) return previous.rows;
+      const selected = new Set(keys);
+      const added = findStepInsertion(steps, previous?.steps);
+      const source = added ? steps.slice(added.offset, added.offset + added.count) : steps;
+      let rows = source.filter(st => selected.has(getStepModelGroupKey(st)));
+      if (added) {
+        if (!rows.length) rows = previous.rows;
+        else rows = added.offset ? previous.rows.concat(rows) : rows.concat(previous.rows);
+      }
+      filtered = { steps, length: steps.length, sig, rows };
+      return rows;
+    },
+    fallbackModels(steps) {
+      const locale = getEffectiveLocale();
+      if (fallback?.steps === steps && fallback.length === steps.length && fallback.locale === locale) return fallback.groups;
+      const groups = new Map();
+      for (const step of steps) {
+        const key = getStepModelGroupKey(step);
+        const group = groups.get(key);
+        if (group) {
+          group.calls++;
+          const curRaw = String(group.step?.baseModelLabel || group.step?.modelLabel || group.step?.label || '');
+          const nextRaw = String(step?.baseModelLabel || step?.modelLabel || step?.label || '');
+          if (preferCanonicalModelGroupLabel(curRaw, nextRaw) !== curRaw) {
+            group.step = step;
+          }
+        } else {
+          groups.set(key, { step, calls: 1 });
+        }
+      }
+      fallback = { steps, length: steps.length, locale, groups };
+      return groups;
+    },
+  };
+}
+
+export function mergeSelectedAgentUnits(units, sortedSteps = null) {
+  const combinedSteps = sortedSteps || [];
   const modelMap = new Map();
+  const cacheMissByReason = new Map();
+  let cacheMissTotalCount = 0;
+  let cacheMissTotalPenaltyUsd = 0;
+  let cacheMissTotalMissedTokens = 0;
 
   for (const ag of units) {
     if (!ag || typeof ag !== 'object') continue;
-    if (Array.isArray(ag.recentSteps)) {
+    const cms = ag.cacheMissSummary;
+    if (cms && Number(cms.totalCount) > 0) {
+      cacheMissTotalCount += Math.max(0, Math.floor(Number(cms.totalCount) || 0));
+      cacheMissTotalPenaltyUsd += Math.max(0, Number(cms.totalPenaltyUsd) || 0);
+      cacheMissTotalMissedTokens += Math.max(0, Math.floor(Number(cms.totalMissedTokens) || 0));
+      if (Array.isArray(cms.byReason)) {
+        for (const r of cms.byReason) {
+          if (!r?.kind || !(Number(r.count) > 0)) continue;
+          const kind = CACHE_MISS_REASON_ORDER.includes(r.kind) ? r.kind : 'upstream_miss';
+          let acc = cacheMissByReason.get(kind);
+          if (!acc) {
+            acc = { kind, count: 0, penaltyUsd: 0, missedTokens: 0 };
+            cacheMissByReason.set(kind, acc);
+          }
+          acc.count += Math.max(0, Math.floor(Number(r.count) || 0));
+          acc.penaltyUsd += Math.max(0, Number(r.penaltyUsd) || 0);
+          acc.missedTokens += Math.max(0, Math.floor(Number(r.missedTokens) || 0));
+        }
+      }
+    }
+    if (!sortedSteps && Array.isArray(ag.recentSteps)) {
       for (const step of ag.recentSteps) combinedSteps.push(step);
     }
     const breakdown = Array.isArray(ag.modelBreakdown) ? ag.modelBreakdown : [];
@@ -56,6 +138,7 @@ export function mergeSelectedAgentUnits(units) {
         if (acc.upstreamName) acc.upstreamSet.add(acc.upstreamName);
         modelMap.set(gk, acc);
       }
+      acc.label = preferCanonicalModelGroupLabel(acc.label, m.label || gk);
       if (!acc.upstreamName && (m.upstreamName || m.upstreamModel)) {
         acc.upstreamName = m.upstreamName || m.upstreamModel;
       }
@@ -145,7 +228,7 @@ export function mergeSelectedAgentUnits(units) {
     }
   }
 
-  combinedSteps.sort(
+  if (!sortedSteps) combinedSteps.sort(
     (a, b) =>
       (Number(b?.createdAtMs) || 0) - (Number(a?.createdAtMs) || 0) ||
       (Number(b?.agentIndex) || 0) - (Number(a?.agentIndex) || 0) ||
@@ -214,7 +297,38 @@ export function mergeSelectedAgentUnits(units) {
     })
     .sort((a, b) => b.totalTokens - a.totalTokens || b.calls - a.calls);
 
-  return { steps: combinedSteps, models: mergedModels };
+  const cacheMissSummary =
+    cacheMissTotalCount > 0
+      ? {
+          totalCount: cacheMissTotalCount,
+          totalPenaltyUsd: +cacheMissTotalPenaltyUsd.toFixed(4),
+          totalMissedTokens: cacheMissTotalMissedTokens,
+          byReason: Array.from(cacheMissByReason.values())
+            .sort((a, b) => {
+              if (b.penaltyUsd !== a.penaltyUsd) return b.penaltyUsd - a.penaltyUsd;
+              if (b.missedTokens !== a.missedTokens) return b.missedTokens - a.missedTokens;
+              if (b.count !== a.count) return b.count - a.count;
+              return CACHE_MISS_REASON_ORDER.indexOf(a.kind) - CACHE_MISS_REASON_ORDER.indexOf(b.kind);
+            })
+            .map((item) => {
+              const share =
+                cacheMissTotalPenaltyUsd > 0
+                  ? (item.penaltyUsd / cacheMissTotalPenaltyUsd) * 100
+                  : cacheMissTotalMissedTokens > 0
+                    ? (item.missedTokens / cacheMissTotalMissedTokens) * 100
+                    : (item.count / cacheMissTotalCount) * 100;
+              return {
+                kind: item.kind,
+                count: item.count,
+                penaltyUsd: +item.penaltyUsd.toFixed(4),
+                missedTokens: item.missedTokens,
+                sharePct: +Math.max(0, Math.min(100, share)).toFixed(1),
+              };
+            }),
+        }
+      : { totalCount: 0, totalPenaltyUsd: 0, totalMissedTokens: 0, byReason: [] };
+
+  return { steps: combinedSteps, models: mergedModels, cacheMissSummary };
 }
 
 export function resolveDefaultActiveModelKey(scopedConv, chronoSteps, models, availableModelKeys) {

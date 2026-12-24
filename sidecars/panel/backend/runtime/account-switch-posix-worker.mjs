@@ -28,14 +28,6 @@ import {
   buildSanitizedDesktopRelaunchEnv,
   resolveDesktopHostExecutable,
 } from '../launcher/common.mjs';
-import {
-  MANAGED_PROXY_ENV_KEYS,
-  NETWORK_PROXY_MANAGED_ENV_KEY,
-} from '../proxy/system-proxy.mjs';
-import {
-  applyOrClearManagedProxyEnv,
-  mergeGodebugForceHttp1,
-} from '../proxy/host-profile.mjs';
 import { resolveDevToolsPortCandidates } from '../bridge/targets.mjs';
 
 process.on('SIGHUP', () => {});
@@ -369,35 +361,10 @@ ConvertTo-Json -Compress @($exes)
   }
 }
 
-function relaunchWslWindowsClients(winExes, env, proxyProfile = null, hadManagedInEnv = false) {
-  const hasProxy = Boolean(proxyProfile?.active && proxyProfile?.url);
-  const clearManaged = Boolean(!hasProxy && proxyProfile?.clearManaged && hadManagedInEnv);
-  const psClearSnippet = clearManaged
-    ? `foreach ($k in @(${[...MANAGED_PROXY_ENV_KEYS, NETWORK_PROXY_MANAGED_ENV_KEY].map((k) => `'${k}'`).join(', ')})) { Remove-Item -Path ("Env:\\" + $k) -ErrorAction SilentlyContinue }; $gd = @(([string]$env:GODEBUG) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'http2client=0' }); if ($gd.Count -gt 0) { $env:GODEBUG = ($gd -join ',') } else { Remove-Item -Path 'Env:\\GODEBUG' -ErrorAction SilentlyContinue }; `
-    : '';
-  const psGodebugSnippet = hasProxy
-    ? proxyProfile.forceHttp1
-      ? `$gd = @(([string]$env:GODEBUG) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'http2client=0' }) + 'http2client=0'; $env:GODEBUG = ($gd -join ','); `
-      : `$gd = @(([string]$env:GODEBUG) -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'http2client=0' }); if ($gd.Count -gt 0) { $env:GODEBUG = ($gd -join ',') } else { Remove-Item -Path 'Env:\\GODEBUG' -ErrorAction SilentlyContinue }; `
-    : '';
+function relaunchWslWindowsClients(winExes, env) {
   for (const exe of winExes) {
-    const argParts = ['--remote-debugging-port=0'];
-    if (hasProxy && proxyProfile.chromiumServer) {
-      argParts.push(`"--proxy-server=${proxyProfile.chromiumServer}"`);
-      if (proxyProfile.chromiumBypass) {
-        argParts.push(`"--proxy-bypass-list=${proxyProfile.chromiumBypass}"`);
-      }
-    }
-    const extraEnv = { UM_WIN_EXE: exe, UM_WIN_ARGS: argParts.join(' ') };
-    const bridgeKeys = ['UM_WIN_EXE', 'UM_WIN_ARGS'];
-    if (hasProxy && proxyProfile.envSet) {
-      for (const [k, v] of Object.entries(proxyProfile.envSet)) {
-        if (k === 'GODEBUG') continue;
-        extraEnv[k] = String(v);
-        bridgeKeys.push(k);
-      }
-    }
-    const bridgeEnv = appendWslBridgeEnv({ ...env, ...extraEnv }, bridgeKeys);
+    const extraEnv = { UM_WIN_EXE: exe, UM_WIN_ARGS: REMOTE_DEBUG_LAUNCH_FLAG };
+    const bridgeEnv = appendWslBridgeEnv({ ...env, ...extraEnv }, ['UM_WIN_EXE', 'UM_WIN_ARGS']);
     const res = spawnSync(
       'powershell.exe',
       [
@@ -408,7 +375,7 @@ function relaunchWslWindowsClients(winExes, env, proxyProfile = null, hadManaged
         '-ExecutionPolicy',
         'Bypass',
         '-Command',
-        `$ErrorActionPreference = "Stop"; ${psClearSnippet}${psGodebugSnippet}$wd = Split-Path -Parent $env:UM_WIN_EXE; Start-Process -FilePath $env:UM_WIN_EXE -ArgumentList $env:UM_WIN_ARGS -WorkingDirectory $wd`,
+        '$ErrorActionPreference = "Stop"; $wd = Split-Path -Parent $env:UM_WIN_EXE; Start-Process -FilePath $env:UM_WIN_EXE -ArgumentList $env:UM_WIN_ARGS -WorkingDirectory $wd',
       ],
       { stdio: 'ignore', windowsHide: true, timeout: 8000, env: bridgeEnv }
     );
@@ -531,75 +498,27 @@ async function main() {
     if (!closeFailed || guiAlreadyExited) {
       removeStaleDevToolsPortFiles(platform, homeDir, env);
       const cleanEnv = buildSanitizedDesktopRelaunchEnv(env);
-      const proxyProfile = job?.proxyProfile && typeof job.proxyProfile === 'object' ? job.proxyProfile : null;
-      const hasProxy = Boolean(proxyProfile?.active && proxyProfile?.url);
-      const hadManagedInEnv = Boolean(String(env?.[NETWORK_PROXY_MANAGED_ENV_KEY] || '').trim());
-      const proxyArgs = hasProxy && Array.isArray(proxyProfile.chromiumArgs) ? proxyProfile.chromiumArgs : [];
-      applyOrClearManagedProxyEnv(cleanEnv, proxyProfile, { hadManagedInEnv });
 
       try {
         if (platform === 'darwin' && darwinSnap?.bundles?.length) {
           for (const item of darwinSnap.bundles) {
-            const launchArgs = [
-              ...(item.useDebugPort ? [REMOTE_DEBUG_LAUNCH_FLAG] : []),
-              ...proxyArgs,
-            ];
-            const mergedGodebug = hasProxy
-              ? mergeGodebugForceHttp1(cleanEnv.GODEBUG, Boolean(proxyProfile.forceHttp1))
-              : '';
-            const openEnvFlags =
-              hasProxy && proxyProfile.envSet
-                ? [
-                    ...Object.entries(proxyProfile.envSet)
-                      .filter(([k]) => k !== 'GODEBUG')
-                      .flatMap(([k, v]) => ['--env', `${k}=${v}`]),
-                    ...(mergedGodebug ? ['--env', `GODEBUG=${mergedGodebug}`] : []),
-                  ]
-                : [];
-            const fallbackArgs = [
+            const launchArgs = item.useDebugPort ? [REMOTE_DEBUG_LAUNCH_FLAG] : [];
+            const openArgs = [
               '-n',
               '-a',
               item.bundlePath,
               ...(launchArgs.length ? ['--args', ...launchArgs] : []),
             ];
-            if (openEnvFlags.length > 0) {
-              const withEnvArgs = [
-                '-n',
-                '-a',
-                item.bundlePath,
-                ...openEnvFlags,
-                ...(launchArgs.length ? ['--args', ...launchArgs] : []),
-              ];
-              const res = spawnSync('/usr/bin/open', withEnvArgs, {
-                stdio: 'ignore',
-                timeout: 8000,
-                env: cleanEnv,
-              });
-              if (res?.error || res?.status !== 0) {
-                const fb = spawnSync('/usr/bin/open', fallbackArgs, {
-                  stdio: 'ignore',
-                  timeout: 8000,
-                  env: cleanEnv,
-                });
-                if (fb?.error || fb?.status !== 0) {
-                  throw new Error('clientRestartFailed');
-                }
-              }
-            } else {
-              await spawnDetachedClientSafely('/usr/bin/open', fallbackArgs, {
-                detached: true,
-                stdio: 'ignore',
-                env: cleanEnv,
-              });
-            }
+            await spawnDetachedClientSafely('/usr/bin/open', openArgs, {
+              detached: true,
+              stdio: 'ignore',
+              env: cleanEnv,
+            });
           }
         } else if (platform === 'linux') {
           if (linuxSnap?.clients?.length) {
             for (const item of linuxSnap.clients) {
-              const args = [
-                ...(item.useDebugPort ? [REMOTE_DEBUG_LAUNCH_FLAG] : []),
-                ...proxyArgs,
-              ];
+              const args = item.useDebugPort ? [REMOTE_DEBUG_LAUNCH_FLAG] : [];
               await spawnDetachedClientSafely(item.executablePath, args, {
                 detached: true,
                 stdio: 'ignore',
@@ -609,7 +528,7 @@ async function main() {
             }
           }
           if (wslWinExes.length > 0) {
-            relaunchWslWindowsClients(wslWinExes, cleanEnv, proxyProfile, hadManagedInEnv);
+            relaunchWslWindowsClients(wslWinExes, cleanEnv);
           }
         }
       } catch {

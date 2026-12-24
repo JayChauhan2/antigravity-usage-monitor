@@ -16,11 +16,20 @@ import {
   isInvokeSubagentToolName,
   mapRunningGenericToolStepType,
 } from './native-step.mjs';
-import { ACTIVE_TASK_STEP_STATUS_NUMS, fetchRunningTaskDetailsMap } from './native-live.mjs';
+import {
+  ACTIVE_TASK_STEP_STATUS_NUMS,
+  fetchRunningTaskDetailsMap,
+  fetchSqliteRestartSystemPayloads,
+} from './native-live.mjs';
 
 function cleanShortPromptTitle(rawText, maxChars = 80) {
   return extractShortPromptTitle(rawText, maxChars);
 }
+
+// 轨迹只用这些 Map 项；其余值可能是很长的诊断文本，不进入返回的 generatorMetadata。
+const TRAJECTORY_EXTRA_KEYS = new Set([
+  'cascade_id', 'root_cascade_id', 'parent_cascade_id', 'last_step_index', 'model_enum', 'used_claude',
+]);
 
 function hasContextBreakdownPayload(chat) {
   if (!chat || typeof chat !== 'object') return false;
@@ -136,7 +145,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
         }
         if (!row?.data) continue;
         try {
-          const decoded = decodeProtoGeneratorMeta(row.data, false);
+          const decoded = decodeProtoGeneratorMeta(row.data, false, TRAJECTORY_EXTRA_KEYS);
           if (!decoded) continue;
           const gmCid = String(decoded.extraMeta?.cascade_id || '')
             .trim()
@@ -157,7 +166,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
             byteLength: Number(row.data?.byteLength || 0),
             gm: decoded,
           });
-          tailRawBuffers.set(recIdx, row.data);
+          if (decoded.skippedBreakdown) tailRawBuffers.set(recIdx, row.data);
           if (tailRawBuffers.size > GEN_TAIL_RAW_WINDOW) {
             tailRawBuffers.delete(tailRawBuffers.keys().next().value);
           }
@@ -174,6 +183,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
         let selSingleGenStmt = null;
         for (let i = ownGenRecords.length - 1; i >= 0; i--) {
           const rec = ownGenRecords[i];
+          if (!rec.gm.skippedBreakdown) continue;
           if (foundUnindexedBreakdown && rec.byteLength <= 2048) {
             continue;
           }
@@ -186,7 +196,7 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
           }
           if (!rawBuf) continue;
           try {
-            const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true);
+            const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true, TRAJECTORY_EXTRA_KEYS);
             if (fullDecoded) {
               rec.gm = fullDecoded;
               if (hasContextBreakdownPayload(fullDecoded.chatModel)) {
@@ -273,8 +283,18 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
         ? Math.max(0, ownStepRecords.length - 16)
         : ownStepRecords.length;
 
+      const runningTaskIndices = isRunning
+        ? ownStepRecords
+            .filter((rec) => ACTIVE_TASK_STEP_STATUS_NUMS.has(rec.statusNum))
+            .map((rec) => rec.idx)
+        : [];
+      const taskDetailsByIdx =
+        runningTaskIndices.length > 0 ? fetchRunningTaskDetailsMap(db, runningTaskIndices) : null;
+      const hasActiveTaskCandidates = Boolean(taskDetailsByIdx && taskDetailsByIdx.size > 0);
+
       const payloadSpecsByIdx = new Map();
       const payloadIndices = [];
+      const rootRestartNoticeIndices = [];
       try {
         for (let i = 0; i < ownStepRecords.length; i++) {
           const rec = ownStepRecords[i];
@@ -285,6 +305,12 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
           const isGenImg =
             rec.stepTypeNum === 91 ||
             (rec.stepTypeNum === 132 && isGenerateImageToolName(rec.metadata?.toolCall?.name));
+          if (!isChildTrajectory && rec.stepTypeNum === 101) {
+            if (hasActiveTaskCandidates) {
+              rootRestartNoticeIndices.push(rec.idx);
+            }
+            continue;
+          }
           if (
             rec.stepTypeNum === 14 ||
             rec.stepTypeNum === 15 ||
@@ -334,14 +360,12 @@ export function readLocalSqliteTrajectory(dbFilePath, options = {}) {
         }
       }
       payloadSpecsByIdx.clear();
-
-      const runningTaskIndices = isRunning
-        ? ownStepRecords
-            .filter((rec) => ACTIVE_TASK_STEP_STATUS_NUMS.has(rec.statusNum))
-            .map((rec) => rec.idx)
-        : [];
-      const taskDetailsByIdx =
-        runningTaskIndices.length > 0 ? fetchRunningTaskDetailsMap(db, runningTaskIndices) : null;
+      if (rootRestartNoticeIndices.length > 0) {
+        const restartPayloads = fetchSqliteRestartSystemPayloads(db, rootRestartNoticeIndices);
+        for (const [rIdx, rPayload] of restartPayloads) {
+          decodedPayloadByIdx.set(rIdx, rPayload);
+        }
+      }
 
       let firstOwnUserPrompt = '';
       const steps = [];
@@ -572,7 +596,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
         }
         if (!row?.data) continue;
         try {
-          const decoded = decodeProtoGeneratorMeta(row.data, false);
+          const decoded = decodeProtoGeneratorMeta(row.data, false, TRAJECTORY_EXTRA_KEYS);
           if (!decoded) continue;
           const gmCid = String(decoded.extraMeta?.cascade_id || '')
             .trim()
@@ -586,7 +610,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
             byteLength: Number(row.data?.byteLength || 0),
             gm: decoded,
           });
-          tailRawBuffers.set(recIdx, row.data);
+          if (decoded.skippedBreakdown) tailRawBuffers.set(recIdx, row.data);
           if (tailRawBuffers.size > 16) {
             tailRawBuffers.delete(tailRawBuffers.keys().next().value);
           }
@@ -600,6 +624,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
       let selSingleGenStmt = null;
       for (let i = ownGenRecords.length - 1; i >= 0; i--) {
         const rec = ownGenRecords[i];
+        if (!rec.gm.skippedBreakdown) continue;
         if (foundUnindexedBreakdown && rec.byteLength <= 2048) {
           continue;
         }
@@ -612,7 +637,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
         }
         if (!rawBuf) continue;
         try {
-          const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true);
+          const fullDecoded = decodeProtoGeneratorMeta(rawBuf, true, TRAJECTORY_EXTRA_KEYS);
           if (fullDecoded) {
             rec.gm = fullDecoded;
             if (hasContextBreakdownPayload(fullDecoded.chatModel)) {
@@ -640,7 +665,7 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
             continue;
           }
           try {
-            const fullDecoded = decodeProtoGeneratorMeta(row.data, true);
+            const fullDecoded = decodeProtoGeneratorMeta(row.data, true, TRAJECTORY_EXTRA_KEYS);
             if (!fullDecoded) continue;
             const gmCid = String(fullDecoded.extraMeta?.cascade_id || '')
               .trim()
@@ -717,8 +742,18 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
         ? Math.max(0, rawTableStepCount - 16)
         : rawTableStepCount;
 
+      const runningTaskIndices = isRunning
+        ? tailStepRecords
+            .filter((rec) => ACTIVE_TASK_STEP_STATUS_NUMS.has(rec.statusNum))
+            .map((rec) => rec.idx)
+        : [];
+      const taskDetailsByIdx =
+        runningTaskIndices.length > 0 ? fetchRunningTaskDetailsMap(db, runningTaskIndices) : null;
+      const hasActiveTaskCandidates = Boolean(taskDetailsByIdx && taskDetailsByIdx.size > 0);
+
       const payloadSpecsByIdx = new Map();
       const payloadIndices = [];
+      const rootRestartNoticeIndices = [];
       for (let i = 0; i < tailStepRecords.length; i++) {
         const rec = tailStepRecords[i];
         const inRunningTail = isRunning && stableRawRowCount + i >= runningTailStartGlobal;
@@ -728,6 +763,12 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
         const isGenImg =
           rec.stepTypeNum === 91 ||
           (rec.stepTypeNum === 132 && isGenerateImageToolName(rec.metadata?.toolCall?.name));
+        if (!isChildTrajectory && rec.stepTypeNum === 101) {
+          if (hasActiveTaskCandidates) {
+            rootRestartNoticeIndices.push(rec.idx);
+          }
+          continue;
+        }
         if (
           rec.stepTypeNum === 14 ||
           rec.stepTypeNum === 15 ||
@@ -774,14 +815,12 @@ export function readLocalSqliteTrajectoryIncremental(dbFilePath, cursor, options
         }
       }
       payloadSpecsByIdx.clear();
-
-      const runningTaskIndices = isRunning
-        ? tailStepRecords
-            .filter((rec) => ACTIVE_TASK_STEP_STATUS_NUMS.has(rec.statusNum))
-            .map((rec) => rec.idx)
-        : [];
-      const taskDetailsByIdx =
-        runningTaskIndices.length > 0 ? fetchRunningTaskDetailsMap(db, runningTaskIndices) : null;
+      if (rootRestartNoticeIndices.length > 0) {
+        const restartPayloads = fetchSqliteRestartSystemPayloads(db, rootRestartNoticeIndices);
+        for (const [rIdx, rPayload] of restartPayloads) {
+          decodedPayloadByIdx.set(rIdx, rPayload);
+        }
+      }
 
       let tailFirstOwnUserPrompt = '';
       const steps = [];
