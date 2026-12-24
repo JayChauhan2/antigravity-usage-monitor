@@ -145,6 +145,17 @@ export const OVERVIEW_MODULE_KEYS = Object.freeze([
   'live_tasks',
 ]);
 
+export const HOVER_MODULE_KEYS = Object.freeze([
+  'metrics',
+  'context',
+  'quotas',
+  'live_tasks',
+  'kv_list',
+  'token_summary',
+  'speed_detail',
+  'consumption_mini',
+]);
+
 export const DEFAULT_OVERVIEW_MODULES = Object.freeze([
   'metrics',
   'context',
@@ -153,6 +164,107 @@ export const DEFAULT_OVERVIEW_MODULES = Object.freeze([
 ]);
 
 export const DEFAULT_HOVER_MODULES = Object.freeze(['metrics', 'context', 'quotas']);
+
+export const HOVER_WIDTH_MODES = Object.freeze(['auto', 'narrow', 'medium', 'wide']);
+export const DEFAULT_HOVER_WIDTH_MODE = 'auto';
+export const DEFAULT_HOVER_SLOT_LAYOUTS = Object.freeze({});
+export const DEFAULT_HOVER_BLOCKS = null;
+
+export const QUOTA_POOL_FAMILY_MODES = Object.freeze(['auto', 'current', 'all', 'gemini', 'claude', 'argon']);
+export const HOVER_SPEED_METRIC_KEYS = Object.freeze(['tps', 'stream_tps', 'avg_tps']);
+export const HOVER_TOKEN_SCOPES = Object.freeze(['session', 'step']);
+export const HOVER_CONSUMPTION_RANGES = Object.freeze(['today', '7d', '30d', 'cycle']);
+
+export const HOVER_ATOM_KEYS = Object.freeze([
+  'tps',
+  'response_tps',
+  'stream_tps',
+  'avg_tps',
+  'peak_tps',
+  'ttft',
+  'session_tokens',
+  'step_tokens',
+  'cache_hit',
+  'cache_read_tokens',
+  'uncached_input_tokens',
+  'output_tokens',
+  'context_exact',
+  'context_pct',
+  'session_cost',
+  'step_cost',
+  'active_model',
+  'latest_duration_output',
+  'session_turns_steps',
+  'quota_current_5h',
+  'quota_current_weekly',
+  'quota_gemini_5h',
+  'quota_gemini_weekly',
+  'quota_claude_5h',
+  'quota_claude_weekly',
+  'quota_argon_weekly',
+  'today_tokens',
+  'today_cost',
+  'today_calls',
+  'week_tokens',
+  'week_cost',
+  'month_tokens',
+  'month_cost',
+  'cycle_tokens',
+  'cycle_cost',
+]);
+
+export const HOVER_KV_ITEM_KEYS = HOVER_ATOM_KEYS;
+
+export const HOVER_ATOMIC_BLOCK_TYPES = Object.freeze([
+  'card_header',
+  'hero',
+  'stat_row',
+  'ratio_bar',
+  'kv_list',
+  'meta_line',
+]);
+export const HOVER_PANEL_BLOCK_TYPES = OVERVIEW_MODULE_KEYS;
+export const HOVER_BLOCK_TYPES = Object.freeze([
+  ...HOVER_ATOMIC_BLOCK_TYPES,
+  'card_break',
+  ...HOVER_PANEL_BLOCK_TYPES,
+]);
+export const HOVER_HERO_ACCESSORIES = Object.freeze(['none', 'sparkline', 'badge']);
+export const HOVER_RATIO_BAR_SOURCES = Object.freeze([
+  'token_session',
+  'token_step',
+  'context',
+  'top_models',
+]);
+export const HOVER_HEADER_ICONS = Object.freeze([
+  'none',
+  'bolt',
+  'database',
+  'table',
+  'chart-bar',
+  'pulse',
+  'layers',
+  'clock',
+]);
+export const HOVER_BLOCK_PRESET_KEYS = Object.freeze([
+  'speed_detail',
+  'token_summary',
+  'consumption_mini',
+  'kv_list',
+]);
+export const MAX_HOVER_BLOCKS = 24;
+export const MAX_HOVER_STAT_ROW_ITEMS = 4;
+
+export const DEFAULT_HOVER_KV_ITEMS = Object.freeze([
+  'quota_current_5h',
+  'quota_current_weekly',
+  'context_exact',
+  'response_tps',
+  'tps',
+  'stream_tps',
+  'ttft',
+]);
+export const MAX_HOVER_KV_ITEMS = 12;
 
 export const METRIC_CARD_STYLES = Object.freeze(['medium', 'hybrid', 'large']);
 export const HOVER_METRIC_STYLES = METRIC_CARD_STYLES;
@@ -727,7 +839,7 @@ export function normalizeOverviewModules(raw) {
 }
 
 /**
- * 归一化鼠标悬停速览窗展示的模块及上下顺序（0~4 项，默认 3 项；显式空数组 `[]` 表示禁用悬停弹窗）。
+ * 归一化鼠标悬停速览窗展示的模块及上下顺序（0~8 项，默认 3 项；显式空数组 `[]` 表示禁用悬停弹窗）。
  *
  * @param {unknown} raw
  * @returns {string[]}
@@ -740,12 +852,48 @@ export function normalizeHoverModules(raw) {
   const out = [];
   for (const item of raw) {
     const val = String(item ?? '').trim();
-    if (!OVERVIEW_MODULE_KEYS.includes(val) || seen.has(val)) continue;
+    if (!HOVER_MODULE_KEYS.includes(val) || seen.has(val)) continue;
     seen.add(val);
     out.push(val);
-    if (out.length >= OVERVIEW_MODULE_KEYS.length) break;
+    if (out.length >= HOVER_MODULE_KEYS.length) break;
   }
   return out;
+}
+
+/**
+ * 归一化悬浮窗宽度档位（`'auto'` | `'narrow'` | `'medium'` | `'wide'`，默认 `'auto'`）。
+ *
+ * @param {unknown} raw
+ * @returns {'auto'|'narrow'|'medium'|'wide'}
+ */
+export function normalizeHoverWidthMode(raw) {
+  const val = String(raw ?? '').trim().toLowerCase();
+  if (val === 'narrow' || val === 'compact' || val === 'sm') return 'narrow';
+  if (val === 'medium' || val === 'md' || val === 'standard') return 'medium';
+  if (val === 'wide' || val === 'lg' || val === 'full') return 'wide';
+  return DEFAULT_HOVER_WIDTH_MODE;
+}
+
+/**
+ * 归一化极简键值清单展示行列表（1~12 项，默认 7 项）。
+ *
+ * @param {unknown} raw
+ * @returns {string[]}
+ */
+export function normalizeHoverKvItems(raw) {
+  if (!Array.isArray(raw)) {
+    return [...DEFAULT_HOVER_KV_ITEMS];
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const val = String(item ?? '').trim();
+    if (!HOVER_KV_ITEM_KEYS.includes(val) || seen.has(val)) continue;
+    seen.add(val);
+    out.push(val);
+    if (out.length >= MAX_HOVER_KV_ITEMS) break;
+  }
+  return out.length > 0 ? out : [...DEFAULT_HOVER_KV_ITEMS];
 }
 
 /**
@@ -931,18 +1079,18 @@ function getMetricCardColSpan(effSize) {
   return 3;
 }
 
-function pushMetricGhostRunsForRow(occRow, rowNumber, out) {
+function pushMetricGhostRunsForRow(occRow, rowNumber, out, totalCols = METRIC_GRID_COLS) {
   let c = 0;
-  while (c < METRIC_GRID_COLS) {
+  while (c < totalCols) {
     if (occRow[c]) {
       c += 1;
       continue;
     }
     const start = c;
-    while (c < METRIC_GRID_COLS && !occRow[c]) c += 1;
+    while (c < totalCols && !occRow[c]) c += 1;
     let pos = start;
     let rem = c - start;
-    const step = rem === 4 || rem === 8 ? 4 : 3;
+    const step = totalCols >= METRIC_GRID_COLS && (rem === 4 || rem === 8) ? 4 : 3;
     while (rem > 0) {
       const span = rem >= step ? step : rem;
       out.push({ colStart: pos + 1, colSpan: span, rowStart: rowNumber });
@@ -971,12 +1119,18 @@ export function packMetricBentoLayout({
   metrics = DEFAULT_OVERVIEW_METRICS,
   sizes = {},
   includeGhostCells = false,
+  maxCols = METRIC_GRID_COLS,
 } = {}) {
   const safeRows = normalizeMetricGridRows(rows);
+  const totalCols = Math.max(6, Math.min(METRIC_GRID_COLS, Math.floor(Number(maxCols) || METRIC_GRID_COLS)));
+  const maxUnitCols = Math.max(2, Math.floor(totalCols / 3));
   const list = normalizeOverviewMetrics(metrics);
   const sizesMap = normalizeMetricCardSizes(sizes);
   const resolveEffSize = (key) => {
     const rawSize = normalizeMetricCardSize(sizesMap[key]);
+    if (totalCols <= 6 && rawSize === 'third') {
+      return 'wide';
+    }
     if (safeRows === 1) {
       if (rawSize === 'tall') return 'wide';
       if (rawSize === 'narrow') return 'sm';
@@ -984,13 +1138,13 @@ export function packMetricBentoLayout({
     return rawSize;
   };
 
-  const occ = Array.from({ length: safeRows }, () => Array(METRIC_GRID_COLS).fill(false));
+  const occ = Array.from({ length: safeRows }, () => Array(totalCols).fill(false));
   const placements = [];
   const overflowKeys = [];
 
   function tryRepackForTwoRowCard(existingPlacements, newWidth) {
     if (safeRows !== 2) return null;
-    const leftLimit = METRIC_GRID_COLS - newWidth;
+    const leftLimit = totalCols - newWidth;
     if (leftLimit < 3) return null;
     const leftOcc = [Array(leftLimit).fill(false), Array(leftLimit).fill(false)];
     const coords = new Array(existingPlacements.length);
@@ -1076,7 +1230,7 @@ export function packMetricBentoLayout({
     let placed = false;
 
     for (let r = 0; r <= safeRows - h && !placed; r += 1) {
-      for (let c = 0; c <= METRIC_GRID_COLS - w && !placed; c += 1) {
+      for (let c = 0; c <= totalCols - w && !placed; c += 1) {
         let free = true;
         for (let dr = 0; dr < h && free; dr += 1) {
           for (let dc = 0; dc < w; dc += 1) {
@@ -1117,7 +1271,7 @@ export function packMetricBentoLayout({
       const repacked = tryRepackForTwoRowCard(placements, w);
       if (repacked) {
         for (let r = 0; r < 2; r += 1) {
-          for (let c = 0; c < METRIC_GRID_COLS; c += 1) {
+          for (let c = 0; c < totalCols; c += 1) {
             occ[r][c] = c < repacked.leftLimit ? repacked.leftOcc[r][c] : false;
           }
         }
@@ -1158,16 +1312,16 @@ export function packMetricBentoLayout({
   if (safeRows === 1) {
     const usedCols = placements.reduce((acc, item) => acc + item.colSpan, 0);
     const isUniformThirdRow = placements.length > 0 && placements.every((p) => p.size === 'third');
-    const showRow1Ghosts = includeGhostCells && overflowKeys.length > 0 && usedCols < METRIC_GRID_COLS;
+    const showRow1Ghosts = includeGhostCells && overflowKeys.length > 0 && usedCols < totalCols;
     const ghostCells = [];
     if (showRow1Ghosts) {
-      pushMetricGhostRunsForRow(occ[0], 1, ghostCells);
+      pushMetricGhostRunsForRow(occ[0], 1, ghostCells, totalCols);
     }
     return {
       rows: 1,
       effectiveRows: 1,
-      gridCols: showRow1Ghosts ? METRIC_GRID_COLS : Math.max(1, Math.min(METRIC_GRID_COLS, usedCols)),
-      displayCols: Math.max(1, Math.min(4, placements.length)),
+      gridCols: showRow1Ghosts ? totalCols : Math.max(1, Math.min(totalCols, usedCols)),
+      displayCols: Math.max(1, Math.min(maxUnitCols, placements.length)),
       isThreeUpTrend: isUniformThirdRow,
       placements,
       overflowKeys,
@@ -1182,8 +1336,8 @@ export function packMetricBentoLayout({
     return {
       rows: 2,
       effectiveRows: 1,
-      gridCols: Math.max(1, Math.min(METRIC_GRID_COLS, usedCols)),
-      displayCols: Math.max(1, Math.min(4, placements.length)),
+      gridCols: Math.max(1, Math.min(totalCols, usedCols)),
+      displayCols: Math.max(1, Math.min(maxUnitCols, placements.length)),
       isThreeUpTrend: isUniformThirdRow,
       placements,
       overflowKeys,
@@ -1193,16 +1347,16 @@ export function packMetricBentoLayout({
 
   const ghostCells = [];
   if (includeGhostCells) {
-    pushMetricGhostRunsForRow(occ[0], 1, ghostCells);
-    pushMetricGhostRunsForRow(occ[1], 2, ghostCells);
+    pushMetricGhostRunsForRow(occ[0], 1, ghostCells, totalCols);
+    pushMetricGhostRunsForRow(occ[1], 2, ghostCells, totalCols);
   }
 
   const allThird = placements.length > 0 && placements.every((p) => p.size === 'third');
   return {
     rows: 2,
     effectiveRows: 2,
-    gridCols: METRIC_GRID_COLS,
-    displayCols: allThird ? 3 : 4,
+    gridCols: totalCols,
+    displayCols: allThird ? Math.min(3, maxUnitCols) : maxUnitCols,
     isThreeUpTrend: false,
     placements,
     overflowKeys,
@@ -1242,7 +1396,7 @@ export function normalizeHoverMetrics(raw) {
 export function resolveEffectiveMetricMatrixConfig(
   mode,
   settings = {},
-  { includeGhostCells = false } = {}
+  { includeGhostCells = false, maxCols = METRIC_GRID_COLS } = {}
 ) {
   const s = settings && typeof settings === 'object' ? settings : {};
   const isHover = mode === 'hover';
@@ -1270,6 +1424,7 @@ export function resolveEffectiveMetricMatrixConfig(
     metrics: allMetrics,
     sizes,
     includeGhostCells,
+    maxCols,
   });
   const metrics = layout.placements.map((p) => p.key);
   const isLarge = style === 'large';
@@ -2081,6 +2236,7 @@ export const DEFAULT_MODULE_CONFIGS = Object.freeze({
     showRateHelp: true,
     showTierBadge: true,
     rowStyle: 'bar',
+    poolFamily: 'auto',
     showUsage: true,
     showResetTime: true,
     showPct: true,
@@ -2095,6 +2251,37 @@ export const DEFAULT_MODULE_CONFIGS = Object.freeze({
     showMainAction: true,
     showTaskSteps: true,
     showSubagents: true,
+  }),
+  kv_list: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    showResetTime: true,
+    items: DEFAULT_HOVER_KV_ITEMS,
+  }),
+  speed_detail: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    heroMetric: 'tps',
+    showSparkline: true,
+    showSubMetrics: true,
+    showFooter: true,
+  }),
+  token_summary: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    scope: 'session',
+    showCacheHitBadge: true,
+    showBar: true,
+    showBreakdown: true,
+    showPeriodFooter: false,
+  }),
+  consumption_mini: Object.freeze({
+    showHeader: true,
+    showTitle: true,
+    range: 'today',
+    showCost: true,
+    showCalls: true,
+    showTopModels: true,
   }),
 });
 
@@ -2757,6 +2944,10 @@ export function normalizeModuleConfigs(raw) {
       }
     }
     if (src.rowStyle === 'ring') q.rowStyle = 'ring';
+    const rawPoolFamily = String(src.poolFamily ?? '').trim().toLowerCase();
+    if (QUOTA_POOL_FAMILY_MODES.includes(rawPoolFamily) && rawPoolFamily !== def.poolFamily) {
+      q.poolFamily = rawPoolFamily;
+    }
     const hiddenLegendItems = normalizeStringListSubset(src.hiddenLegendItems, QUOTA_LEGEND_SET, 4);
     if (hiddenLegendItems.length > 0) q.hiddenLegendItems = hiddenLegendItems;
     const hiddenWindows = normalizeStringListSubset(src.hiddenWindows, null, 24);
@@ -2782,6 +2973,85 @@ export function normalizeModuleConfigs(raw) {
     if (Object.keys(lt).length > 0) out.live_tasks = lt;
   }
 
+  if (raw.kv_list && typeof raw.kv_list === 'object' && !Array.isArray(raw.kv_list)) {
+    const src = raw.kv_list;
+    const def = DEFAULT_MODULE_CONFIGS.kv_list;
+    const kv = {};
+    for (const boolKey of ['showHeader', 'showTitle', 'showResetTime']) {
+      if (typeof src[boolKey] === 'boolean' && src[boolKey] !== def[boolKey]) {
+        kv[boolKey] = src[boolKey];
+      }
+    }
+    if (Array.isArray(src.items)) {
+      const items = normalizeHoverKvItems(src.items);
+      const isSameDefault =
+        items.length === def.items.length && items.every((k, i) => k === def.items[i]);
+      if (!isSameDefault) {
+        kv.items = items;
+      }
+    }
+    if (Object.keys(kv).length > 0) out.kv_list = kv;
+  }
+
+  if (raw.speed_detail && typeof raw.speed_detail === 'object' && !Array.isArray(raw.speed_detail)) {
+    const src = raw.speed_detail;
+    const def = DEFAULT_MODULE_CONFIGS.speed_detail;
+    const sp = {};
+    for (const boolKey of ['showHeader', 'showTitle', 'showSparkline', 'showSubMetrics', 'showFooter']) {
+      if (typeof src[boolKey] === 'boolean' && src[boolKey] !== def[boolKey]) {
+        sp[boolKey] = src[boolKey];
+      }
+    }
+    const rawHero = String(src.heroMetric ?? '').trim().toLowerCase();
+    if (HOVER_SPEED_METRIC_KEYS.includes(rawHero) && rawHero !== def.heroMetric) {
+      sp.heroMetric = rawHero;
+    }
+    if (Object.keys(sp).length > 0) out.speed_detail = sp;
+  }
+
+  if (raw.token_summary && typeof raw.token_summary === 'object' && !Array.isArray(raw.token_summary)) {
+    const src = raw.token_summary;
+    const def = DEFAULT_MODULE_CONFIGS.token_summary;
+    const tk = {};
+    for (const boolKey of [
+      'showHeader',
+      'showTitle',
+      'showCacheHitBadge',
+      'showBar',
+      'showBreakdown',
+      'showPeriodFooter',
+    ]) {
+      if (typeof src[boolKey] === 'boolean' && src[boolKey] !== def[boolKey]) {
+        tk[boolKey] = src[boolKey];
+      }
+    }
+    const rawScope = String(src.scope ?? '').trim().toLowerCase();
+    if (HOVER_TOKEN_SCOPES.includes(rawScope) && rawScope !== def.scope) {
+      tk.scope = rawScope;
+    }
+    if (Object.keys(tk).length > 0) out.token_summary = tk;
+  }
+
+  if (
+    raw.consumption_mini &&
+    typeof raw.consumption_mini === 'object' &&
+    !Array.isArray(raw.consumption_mini)
+  ) {
+    const src = raw.consumption_mini;
+    const def = DEFAULT_MODULE_CONFIGS.consumption_mini;
+    const cm = {};
+    for (const boolKey of ['showHeader', 'showTitle', 'showCost', 'showCalls', 'showTopModels']) {
+      if (typeof src[boolKey] === 'boolean' && src[boolKey] !== def[boolKey]) {
+        cm[boolKey] = src[boolKey];
+      }
+    }
+    const rawRange = String(src.range ?? '').trim().toLowerCase();
+    if (HOVER_CONSUMPTION_RANGES.includes(rawRange) && rawRange !== def.range) {
+      cm.range = rawRange;
+    }
+    if (Object.keys(cm).length > 0) out.consumption_mini = cm;
+  }
+
   return out;
 }
 
@@ -2792,6 +3062,49 @@ export function normalizeHoverModuleConfigs(raw) {
   return normalizeModuleConfigs(raw);
 }
 
+function hydrateResolvedModuleConfigs(rawSparse) {
+  const safe = rawSparse && typeof rawSparse === 'object' ? rawSparse : {};
+  return {
+    metrics: {
+      cardOverrides: { ...(safe.metrics?.cardOverrides || {}) },
+    },
+    context: {
+      ...DEFAULT_MODULE_CONFIGS.context,
+      ...(safe.context || {}),
+      hiddenChannels: [...(safe.context?.hiddenChannels || [])],
+    },
+    quotas: {
+      ...DEFAULT_MODULE_CONFIGS.quotas,
+      ...(safe.quotas || {}),
+      hiddenLegendItems: [...(safe.quotas?.hiddenLegendItems || [])],
+      hiddenWindows: [...(safe.quotas?.hiddenWindows || [])],
+    },
+    live_tasks: {
+      ...DEFAULT_MODULE_CONFIGS.live_tasks,
+      ...(safe.live_tasks || {}),
+    },
+    kv_list: {
+      ...DEFAULT_MODULE_CONFIGS.kv_list,
+      ...(safe.kv_list || {}),
+      items: Array.isArray(safe.kv_list?.items)
+        ? [...safe.kv_list.items]
+        : [...DEFAULT_HOVER_KV_ITEMS],
+    },
+    speed_detail: {
+      ...DEFAULT_MODULE_CONFIGS.speed_detail,
+      ...(safe.speed_detail || {}),
+    },
+    token_summary: {
+      ...DEFAULT_MODULE_CONFIGS.token_summary,
+      ...(safe.token_summary || {}),
+    },
+    consumption_mini: {
+      ...DEFAULT_MODULE_CONFIGS.consumption_mini,
+      ...(safe.consumption_mini || {}),
+    },
+  };
+}
+
 export function resolveEffectiveModuleConfigs(mode = 'overview', settings = {}) {
   const s = settings && typeof settings === 'object' ? settings : {};
   const isHover = mode === 'hover';
@@ -2799,26 +3112,826 @@ export function resolveEffectiveModuleConfigs(mode = 'overview', settings = {}) 
   const rawSparse = syncOverview
     ? normalizeModuleConfigs(s.overviewModuleConfigs)
     : normalizeHoverModuleConfigs(s.hoverModuleConfigs);
+  return hydrateResolvedModuleConfigs(rawSparse);
+}
+
+export function isCustomizableHoverSlotKey(slotKey) {
+  const key = String(slotKey ?? '').trim();
+  if (!key) return false;
+  return TOPBAR_SLOT_KEYS.includes(key);
+}
+
+export function mapSlotKeyToDefaultQuotaFamily(slotKey) {
+  const key = String(slotKey ?? '').trim();
+  if (key === 'quota_current') return 'current';
+  if (key === 'gemini_5h' || key === 'gemini_weekly' || key === 'gemini_quota') return 'gemini';
+  if (key === 'claude_5h' || key === 'claude_weekly' || key === 'claude_quota') return 'claude';
+  if (key === 'argon_weekly') return 'argon';
+  return '';
+}
+
+export function mapSlotKeyToMetricKey(slotKey) {
+  const key = String(slotKey ?? '').trim();
+  if (key === 'cost') return 'step_cost';
+  if (OVERVIEW_METRIC_KEYS.includes(key)) return key;
+  return 'tps';
+}
+
+function buildDefaultSingleMetricHoverBlocks(slotKey) {
+  const key = String(slotKey || '').trim();
+  if (key === 'ttft') {
+    return [
+      { id: 'def_hdr', type: 'card_header', icon: 'clock', titleKey: 'ovMetric.ttft', badgeMetric: 'active_model' },
+      { id: 'def_hero', type: 'hero', metric: 'ttft', accessory: 'sparkline' },
+    ];
+  }
+  if (key === 'avg_tps') {
+    return [
+      { id: 'def_hdr', type: 'card_header', icon: 'bolt', titleKey: 'ovMetric.avg_tps', badgeMetric: 'active_model' },
+      { id: 'def_hero', type: 'hero', metric: 'avg_tps', accessory: 'sparkline' },
+    ];
+  }
+  if (key === 'stream_tps') {
+    return [
+      { id: 'def_hdr', type: 'card_header', icon: 'bolt', titleKey: 'ovMetric.stream_tps', badgeMetric: 'active_model' },
+      { id: 'def_hero', type: 'hero', metric: 'stream_tps', accessory: 'sparkline' },
+    ];
+  }
+  if (key === 'cache_hit') {
+    return [
+      { id: 'def_hdr', type: 'card_header', icon: 'database', titleKey: 'ovMetric.cache_hit', badgeMetric: 'session_tokens' },
+      { id: 'def_hero', type: 'hero', metric: 'cache_hit', accessory: 'sparkline' },
+    ];
+  }
+  if (key === 'session_tokens') {
+    return [
+      { id: 'def_hdr', type: 'card_header', icon: 'database', titleKey: 'ovMetric.session_tokens', badgeMetric: 'cache_hit' },
+      { id: 'def_hero', type: 'hero', metric: 'session_tokens', accessory: 'none' },
+      { id: 'def_bar', type: 'ratio_bar', source: 'token_session' },
+    ];
+  }
+  if (key === 'cost') {
+    return [
+      { id: 'def_hdr', type: 'card_header', icon: 'chart-bar', titleKey: 'ovMetric.session_cost', badgeMetric: 'step_cost' },
+      { id: 'def_hero', type: 'hero', metric: 'session_cost', accessory: 'sparkline' },
+    ];
+  }
+  const metricKey = mapSlotKeyToMetricKey(key);
+  const atomKey = HOVER_ATOM_KEYS.includes(metricKey) ? metricKey : 'tps';
+  return [
+    { id: 'def_hdr', type: 'card_header', icon: 'bolt', titleKey: `ovMetric.${metricKey}`, badgeMetric: 'active_model' },
+    { id: 'def_hero', type: 'hero', metric: atomKey, accessory: 'sparkline' },
+  ];
+}
+
+export function getDefaultSlotHoverLayout(slotKey) {
+  const key = String(slotKey ?? '').trim();
+  if (key === 'context' || key === 'cache_ttl') {
+    return {
+      blocks: [{ id: 'context', type: 'context' }],
+      modules: ['context'],
+      widthMode: DEFAULT_HOVER_WIDTH_MODE,
+      metrics: [...DEFAULT_HOVER_METRICS],
+      metricRows: DEFAULT_HOVER_METRIC_ROWS,
+      metricSizes: {},
+      metricTextMode: DEFAULT_HOVER_METRIC_TEXT_MODE,
+      moduleConfigs: cloneDefaultHoverModuleConfigs(),
+      isDefaultSingleMetric: false,
+    };
+  }
+  if (
+    key === 'quota_auto' ||
+    key === 'quota_current' ||
+    key === 'gemini_5h' ||
+    key === 'gemini_weekly' ||
+    key === 'gemini_quota' ||
+    key === 'argon_weekly' ||
+    key === 'claude_5h' ||
+    key === 'claude_weekly' ||
+    key === 'claude_quota'
+  ) {
+    return {
+      blocks: [{ id: 'quotas', type: 'quotas' }],
+      modules: ['quotas'],
+      widthMode: DEFAULT_HOVER_WIDTH_MODE,
+      metrics: [...DEFAULT_HOVER_METRICS],
+      metricRows: DEFAULT_HOVER_METRIC_ROWS,
+      metricSizes: {},
+      metricTextMode: DEFAULT_HOVER_METRIC_TEXT_MODE,
+      moduleConfigs: {},
+      isDefaultSingleMetric: false,
+    };
+  }
+  const metricKey = mapSlotKeyToMetricKey(key);
   return {
-    metrics: {
-      cardOverrides: { ...(rawSparse.metrics?.cardOverrides || {}) },
-    },
-    context: {
-      ...DEFAULT_MODULE_CONFIGS.context,
-      ...(rawSparse.context || {}),
-      hiddenChannels: [...(rawSparse.context?.hiddenChannels || [])],
-    },
-    quotas: {
-      ...DEFAULT_MODULE_CONFIGS.quotas,
-      ...(rawSparse.quotas || {}),
-      hiddenLegendItems: [...(rawSparse.quotas?.hiddenLegendItems || [])],
-      hiddenWindows: [...(rawSparse.quotas?.hiddenWindows || [])],
-    },
-    live_tasks: {
-      ...DEFAULT_MODULE_CONFIGS.live_tasks,
-      ...(rawSparse.live_tasks || {}),
-    },
+    blocks: buildDefaultSingleMetricHoverBlocks(key),
+    modules: [],
+    widthMode: DEFAULT_HOVER_WIDTH_MODE,
+    metrics: [metricKey],
+    metricRows: 1,
+    metricSizes: { [metricKey]: 'wide' },
+    metricTextMode: 'both',
+    moduleConfigs: {},
+    isDefaultSingleMetric: true,
   };
+}
+
+export function getHoverAtomConsumptionRange(atomKey) {
+  const key = String(atomKey || '').trim();
+  if (key === 'today_tokens' || key === 'today_cost' || key === 'today_calls') return 'today';
+  if (key === 'week_tokens' || key === 'week_cost') return '7d';
+  if (key === 'month_tokens' || key === 'month_cost') return '30d';
+  if (key === 'cycle_tokens' || key === 'cycle_cost') return 'cycle';
+  return '';
+}
+
+export function isHoverAtomicBlockType(type) {
+  return HOVER_ATOMIC_BLOCK_TYPES.includes(type);
+}
+
+export function isHoverPanelBlockType(type) {
+  return HOVER_PANEL_BLOCK_TYPES.includes(type);
+}
+
+export function createDefaultHoverBlock(blockType, id = '') {
+  const type = String(blockType || '').trim();
+  const safeId =
+    typeof id === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(id.trim())
+      ? id.trim()
+      : isHoverPanelBlockType(type)
+        ? type
+        : `${type || 'block'}_${Math.random().toString(36).slice(2, 7)}`;
+  if (isHoverPanelBlockType(type)) {
+    return { id: type, type };
+  }
+  if (type === 'card_break') {
+    return { id: safeId, type: 'card_break' };
+  }
+  if (type === 'card_header') {
+    return {
+      id: safeId,
+      type: 'card_header',
+      icon: 'bolt',
+      titleKey: 'hoverCard.defaultTitle',
+      title: '',
+      badgeMetric: '',
+    };
+  }
+  if (type === 'hero') {
+    return {
+      id: safeId,
+      type: 'hero',
+      metric: 'tps',
+      accessory: 'sparkline',
+      badgeMetric: '',
+    };
+  }
+  if (type === 'stat_row') {
+    return {
+      id: safeId,
+      type: 'stat_row',
+      items: ['avg_tps', 'ttft', 'peak_tps'],
+      dividerTop: false,
+    };
+  }
+  if (type === 'ratio_bar') {
+    return {
+      id: safeId,
+      type: 'ratio_bar',
+      source: 'token_session',
+      range: 'today',
+    };
+  }
+  if (type === 'kv_list') {
+    return {
+      id: safeId,
+      type: 'kv_list',
+      items: ['quota_current_5h', 'quota_current_weekly', 'context_exact', 'tps'],
+      showResetTime: true,
+    };
+  }
+  if (type === 'meta_line') {
+    return {
+      id: safeId,
+      type: 'meta_line',
+      left: 'latest_duration_output',
+      right: 'session_turns_steps',
+      dividerTop: false,
+    };
+  }
+  return null;
+}
+
+export function createHoverPresetBlocks(presetKey, idPrefix = '') {
+  const p = idPrefix ? `${String(idPrefix).replace(/[^a-zA-Z0-9_-]/g, '')}_` : `${presetKey}_${Math.random().toString(36).slice(2, 6)}_`;
+  if (presetKey === 'speed_detail') {
+    return [
+      { id: `${p}hdr`, type: 'card_header', icon: 'bolt', titleKey: 'hoverPreset.speedTitle', title: '', badgeMetric: '' },
+      { id: `${p}hero`, type: 'hero', metric: 'tps', accessory: 'sparkline', badgeMetric: '' },
+      { id: `${p}sub`, type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps'], dividerTop: false },
+      { id: `${p}meta`, type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps', dividerTop: false },
+    ];
+  }
+  if (presetKey === 'token_summary') {
+    return [
+      { id: `${p}hdr`, type: 'card_header', icon: 'database', titleKey: 'hoverPreset.tokenTitle', title: '', badgeMetric: '' },
+      { id: `${p}hero`, type: 'hero', metric: 'session_tokens', accessory: 'badge', badgeMetric: 'cache_hit' },
+      { id: `${p}bar`, type: 'ratio_bar', source: 'token_session', range: 'today' },
+      { id: `${p}sub`, type: 'stat_row', items: ['cache_read_tokens', 'uncached_input_tokens', 'output_tokens'], dividerTop: false },
+      { id: `${p}per`, type: 'stat_row', items: ['today_tokens', 'month_tokens'], dividerTop: false },
+    ];
+  }
+  if (presetKey === 'consumption_mini') {
+    return [
+      { id: `${p}hdr`, type: 'card_header', icon: 'chart-bar', titleKey: 'hoverPreset.consTitle', title: '', badgeMetric: 'today_cost' },
+      { id: `${p}hero`, type: 'hero', metric: 'today_tokens', accessory: 'none', badgeMetric: '' },
+      { id: `${p}bar`, type: 'ratio_bar', source: 'top_models', range: 'today' },
+      { id: `${p}meta`, type: 'meta_line', left: 'today_calls', right: 'week_cost', dividerTop: false },
+    ];
+  }
+  if (presetKey === 'kv_list') {
+    return [
+      { id: `${p}hdr`, type: 'card_header', icon: 'table', titleKey: 'hoverPreset.kvTitle', title: '', badgeMetric: '' },
+      { id: `${p}kv`, type: 'kv_list', items: [...DEFAULT_HOVER_KV_ITEMS], showResetTime: true },
+    ];
+  }
+  return [];
+}
+
+function normalizeHoverAtomList(raw, fallback, maxLen) {
+  if (!Array.isArray(raw)) return [...fallback];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const k = String(item ?? '').trim();
+    if (!HOVER_ATOM_KEYS.includes(k) || seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+    if (out.length >= maxLen) break;
+  }
+  return out.length > 0 ? out : [...fallback];
+}
+
+export function normalizeHoverBlock(raw, fallbackIdx = 0) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const type = String(raw.type ?? '').trim();
+  if (!HOVER_BLOCK_TYPES.includes(type)) return null;
+
+  const rawId = String(raw.id ?? '').trim();
+  const id = isHoverPanelBlockType(type)
+    ? type
+    : /^[a-zA-Z0-9_-]{1,32}$/.test(rawId)
+      ? rawId
+      : `${type}_${fallbackIdx + 1}`;
+
+  if (isHoverPanelBlockType(type)) {
+    return { id, type };
+  }
+  if (type === 'card_break') {
+    return { id, type: 'card_break' };
+  }
+  if (type === 'card_header') {
+    const icon = HOVER_HEADER_ICONS.includes(String(raw.icon || '').trim())
+      ? String(raw.icon).trim()
+      : 'bolt';
+    const rawTitleKey = typeof raw.titleKey === 'string' ? raw.titleKey.trim().slice(0, 64) : '';
+    const titleKey = rawTitleKey === 'hoverBlock.card_header' ? 'hoverCard.defaultTitle' : rawTitleKey;
+    const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 32) : '';
+    const rawBadge = String(raw.badgeMetric ?? '').trim();
+    const badgeMetric = HOVER_ATOM_KEYS.includes(rawBadge) ? rawBadge : '';
+    const out = { id, type: 'card_header', icon };
+    if (title) out.title = title;
+    else if (titleKey) out.titleKey = titleKey;
+    if (badgeMetric) out.badgeMetric = badgeMetric;
+    return out;
+  }
+  if (type === 'hero') {
+    const rawMetric = String(raw.metric ?? '').trim();
+    const metric = HOVER_ATOM_KEYS.includes(rawMetric) ? rawMetric : 'tps';
+    const rawAcc = String(raw.accessory ?? '').trim().toLowerCase();
+    const accessory = HOVER_HERO_ACCESSORIES.includes(rawAcc) ? rawAcc : 'none';
+    const rawBadge = String(raw.badgeMetric ?? '').trim();
+    const badgeMetric =
+      accessory === 'badge' && HOVER_ATOM_KEYS.includes(rawBadge)
+        ? rawBadge
+        : accessory === 'badge'
+          ? 'cache_hit'
+          : '';
+    const out = { id, type: 'hero', metric, accessory };
+    if (badgeMetric) out.badgeMetric = badgeMetric;
+    return out;
+  }
+  if (type === 'stat_row') {
+    const items = normalizeHoverAtomList(raw.items, ['avg_tps', 'ttft', 'peak_tps'], MAX_HOVER_STAT_ROW_ITEMS);
+    const out = { id, type: 'stat_row', items };
+    if (raw.dividerTop === true) out.dividerTop = true;
+    return out;
+  }
+  if (type === 'ratio_bar') {
+    const rawSource = String(raw.source ?? '').trim().toLowerCase();
+    const source = HOVER_RATIO_BAR_SOURCES.includes(rawSource) ? rawSource : 'token_session';
+    const out = { id, type: 'ratio_bar', source };
+    if (source === 'top_models') {
+      const rawRange = String(raw.range ?? '').trim().toLowerCase();
+      out.range = HOVER_CONSUMPTION_RANGES.includes(rawRange) ? rawRange : 'today';
+    }
+    return out;
+  }
+  if (type === 'kv_list') {
+    const items = normalizeHoverAtomList(raw.items, DEFAULT_HOVER_KV_ITEMS, MAX_HOVER_KV_ITEMS);
+    const out = { id, type: 'kv_list', items };
+    if (raw.showResetTime === false) out.showResetTime = false;
+    return out;
+  }
+  if (type === 'meta_line') {
+    const rawLeft = String(raw.left ?? '').trim();
+    const rawRight = String(raw.right ?? '').trim();
+    const left = HOVER_ATOM_KEYS.includes(rawLeft) ? rawLeft : 'latest_duration_output';
+    const right = HOVER_ATOM_KEYS.includes(rawRight) ? rawRight : 'session_turns_steps';
+    const out = { id, type: 'meta_line', left, right };
+    if (raw.dividerTop === true) out.dividerTop = true;
+    return out;
+  }
+  return null;
+}
+
+export function normalizeHoverBlocks(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw)) return null;
+  const out = [];
+  const seenIds = new Set();
+  const seenPanels = new Set();
+  for (let i = 0; i < raw.length && out.length < MAX_HOVER_BLOCKS; i += 1) {
+    const norm = normalizeHoverBlock(raw[i], i);
+    if (!norm) continue;
+    if (isHoverPanelBlockType(norm.type)) {
+      if (seenPanels.has(norm.type)) continue;
+      seenPanels.add(norm.type);
+    }
+    let finalId = norm.id;
+    let suffix = 2;
+    while (seenIds.has(finalId)) {
+      finalId = `${norm.id.slice(0, 26)}_${suffix}`;
+      suffix += 1;
+    }
+    seenIds.add(finalId);
+    out.push(finalId === norm.id ? norm : { ...norm, id: finalId });
+  }
+  // Clean leading/trailing/consecutive card_breaks (keep meaningful breaks between ANY two blocks)
+  const cleaned = [];
+  for (let i = 0; i < out.length; i += 1) {
+    const blk = out[i];
+    if (blk.type === 'card_break') {
+      const prev = cleaned[cleaned.length - 1];
+      const next = out[i + 1];
+      if (!prev || prev.type === 'card_break' || !next || next.type === 'card_break') {
+        continue;
+      }
+    }
+    cleaned.push(blk);
+  }
+  return cleaned;
+}
+
+export function convertModulesToHoverBlocks(modules = [], moduleConfigs = null) {
+  const list = Array.isArray(modules) ? modules : [];
+  const cfg = moduleConfigs && typeof moduleConfigs === 'object' ? moduleConfigs : {};
+  const blocks = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const m = String(list[i] || '').trim();
+    if (isHoverPanelBlockType(m)) {
+      if (blocks.length > 0 && blocks[blocks.length - 1].type !== 'card_break') {
+        blocks.push({ id: `brk_${i}`, type: 'card_break' });
+      }
+      blocks.push({ id: m, type: m });
+    } else if (HOVER_BLOCK_PRESET_KEYS.includes(m)) {
+      if (blocks.length > 0 && blocks[blocks.length - 1].type !== 'card_break') {
+        blocks.push({ id: `brk_${i}`, type: 'card_break' });
+      }
+      const presetBlocks = createHoverPresetBlocks(m, `m${i}`);
+      if (m === 'kv_list' && cfg.kv_list) {
+        const kvBlk = presetBlocks.find((b) => b.type === 'kv_list');
+        if (kvBlk && Array.isArray(cfg.kv_list.items)) {
+          kvBlk.items = normalizeHoverKvItems(cfg.kv_list.items);
+        }
+        if (kvBlk && cfg.kv_list.showResetTime === false) {
+          kvBlk.showResetTime = false;
+        }
+        if (cfg.kv_list.showHeader === false || cfg.kv_list.showTitle === false) {
+          presetBlocks.shift();
+        }
+      } else if (m === 'speed_detail' && cfg.speed_detail) {
+        const heroBlk = presetBlocks.find((b) => b.type === 'hero');
+        if (heroBlk && HOVER_ATOM_KEYS.includes(cfg.speed_detail.heroMetric)) {
+          heroBlk.metric = cfg.speed_detail.heroMetric;
+        }
+        if (heroBlk && cfg.speed_detail.showSparkline === false) {
+          heroBlk.accessory = 'none';
+        }
+        if (cfg.speed_detail.showFooter === false) {
+          const idx = presetBlocks.findIndex((b) => b.type === 'meta_line');
+          if (idx >= 0) presetBlocks.splice(idx, 1);
+        }
+        if (cfg.speed_detail.showSubMetrics === false) {
+          const idx = presetBlocks.findIndex((b) => b.type === 'stat_row');
+          if (idx >= 0) presetBlocks.splice(idx, 1);
+        }
+        if (cfg.speed_detail.showHeader === false || cfg.speed_detail.showTitle === false) {
+          presetBlocks.shift();
+        }
+      } else if (m === 'token_summary' && cfg.token_summary) {
+        if (cfg.token_summary.scope === 'step') {
+          const heroBlk = presetBlocks.find((b) => b.type === 'hero');
+          const barBlk = presetBlocks.find((b) => b.type === 'ratio_bar');
+          if (heroBlk) heroBlk.metric = 'step_tokens';
+          if (barBlk) barBlk.source = 'token_step';
+        }
+        if (cfg.token_summary.showPeriodFooter !== true) {
+          presetBlocks.pop();
+        }
+        if (cfg.token_summary.showHeader === false || cfg.token_summary.showTitle === false) {
+          presetBlocks.shift();
+        }
+      } else if (m === 'consumption_mini' && cfg.consumption_mini) {
+        const range = HOVER_CONSUMPTION_RANGES.includes(cfg.consumption_mini.range)
+          ? cfg.consumption_mini.range
+          : 'today';
+        const barBlk = presetBlocks.find((b) => b.type === 'ratio_bar');
+        const heroBlk = presetBlocks.find((b) => b.type === 'hero');
+        if (barBlk) barBlk.range = range;
+        if (heroBlk) {
+          heroBlk.metric =
+            range === '7d'
+              ? 'week_tokens'
+              : range === '30d'
+                ? 'month_tokens'
+                : range === 'cycle'
+                  ? 'cycle_tokens'
+                  : 'today_tokens';
+        }
+        if (cfg.consumption_mini.showHeader === false || cfg.consumption_mini.showTitle === false) {
+          presetBlocks.shift();
+        }
+      }
+      blocks.push(...presetBlocks);
+    }
+  }
+  return normalizeHoverBlocks(blocks) || [];
+}
+
+export function extractPanelModulesFromHoverBlocks(blocks = []) {
+  const out = [];
+  const seen = new Set();
+  for (const b of Array.isArray(blocks) ? blocks : []) {
+    if (b && isHoverPanelBlockType(b.type) && !seen.has(b.type)) {
+      seen.add(b.type);
+      out.push(b.type);
+    }
+  }
+  return out;
+}
+
+export function groupHoverBlocksForRender(blocks = []) {
+  const groups = [];
+  let currentCard = null;
+  let pendingBreakId = '';
+  for (const blk of Array.isArray(blocks) ? blocks : []) {
+    if (!blk || !blk.type) continue;
+    if (blk.type === 'card_break') {
+      currentCard = null;
+      pendingBreakId = blk.id || 'card_break';
+      groups.push({ kind: 'break', block: blk });
+      continue;
+    }
+    if (isHoverAtomicBlockType(blk.type) || isHoverPanelBlockType(blk.type)) {
+      if (!currentCard) {
+        currentCard = {
+          kind: 'composed',
+          id: blk.id,
+          blocks: [],
+          breakBeforeId: pendingBreakId,
+        };
+        pendingBreakId = '';
+        groups.push(currentCard);
+      }
+      currentCard.blocks.push(blk);
+    }
+  }
+  return groups;
+}
+
+export function normalizeSingleSlotHoverLayout(slotKey, raw) {
+  if (!isCustomizableHoverSlotKey(slotKey) || !raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const def = getDefaultSlotHoverLayout(slotKey);
+  const hasExplicitBlocks = Array.isArray(raw.blocks);
+  const normalizedBlocks = hasExplicitBlocks ? normalizeHoverBlocks(raw.blocks) : null;
+  const modules = hasExplicitBlocks
+    ? extractPanelModulesFromHoverBlocks(normalizedBlocks)
+    : Array.isArray(raw.modules)
+      ? normalizeHoverModules(raw.modules)
+      : [...def.modules];
+  const widthMode = normalizeHoverWidthMode(raw.widthMode);
+  const entry = hasExplicitBlocks ? { blocks: normalizedBlocks } : { modules };
+  if (widthMode !== DEFAULT_HOVER_WIDTH_MODE) {
+    entry.widthMode = widthMode;
+  }
+  const hasMetricsPanel = hasExplicitBlocks
+    ? normalizedBlocks.some((b) => b.type === 'metrics')
+    : modules.includes('metrics');
+  const hasMetricsInput =
+    raw.metrics !== undefined ||
+    raw.metricRows !== undefined ||
+    raw.metricSizes !== undefined ||
+    raw.metricTextMode !== undefined;
+  if (hasMetricsPanel || hasMetricsInput) {
+    const metrics = Array.isArray(raw.metrics)
+      ? normalizeHoverMetrics(raw.metrics)
+      : [...def.metrics];
+    const metricRows =
+      raw.metricRows !== undefined ? normalizeHoverMetricRows(raw.metricRows) : def.metricRows;
+    const metricSizes =
+      raw.metricSizes && typeof raw.metricSizes === 'object' && !Array.isArray(raw.metricSizes)
+        ? normalizeHoverMetricSizes(raw.metricSizes, metrics)
+        : normalizeHoverMetricSizes(def.metricSizes, metrics);
+    const metricTextMode =
+      raw.metricTextMode !== undefined
+        ? normalizeHoverMetricTextMode(raw.metricTextMode)
+        : def.metricTextMode;
+    entry.metrics = metrics;
+    entry.metricRows = metricRows;
+    if (Object.keys(metricSizes).length > 0) {
+      entry.metricSizes = metricSizes;
+    }
+    if (metricTextMode !== DEFAULT_HOVER_METRIC_TEXT_MODE) {
+      entry.metricTextMode = metricTextMode;
+    }
+  }
+  if (raw.moduleConfigs !== undefined) {
+    const mc = normalizeModuleConfigs(raw.moduleConfigs);
+    if (Object.keys(mc).length > 0) {
+      entry.moduleConfigs = mc;
+    }
+  }
+  return entry;
+}
+
+export function normalizeHoverSlotLayouts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [slotKey, val] of Object.entries(raw)) {
+    const norm = normalizeSingleSlotHoverLayout(slotKey, val);
+    if (norm) {
+      out[slotKey] = norm;
+    }
+  }
+  return out;
+}
+
+export function resolveEffectivePanoramaHoverLayout(settings = {}) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  const syncOv = normalizeHoverSyncOverviewMetrics(s.hoverSyncOverviewMetrics);
+  const explicitBlocks = normalizeHoverBlocks(s.hoverBlocks);
+  const modules = normalizeHoverModules(s.hoverModules);
+  const moduleConfigs = syncOv
+    ? normalizeModuleConfigs(s.overviewModuleConfigs)
+    : normalizeHoverModuleConfigs(s.hoverModuleConfigs);
+  const blocks = explicitBlocks !== null ? explicitBlocks : convertModulesToHoverBlocks(modules, moduleConfigs);
+  const metrics = syncOv ? normalizeOverviewMetrics(s.overviewMetrics) : normalizeHoverMetrics(s.hoverMetrics);
+  const metricRows = syncOv
+    ? normalizeOverviewMetricRows(s.overviewMetricRows, s.overviewMetricRows === undefined ? s.overviewMetricStyle : undefined)
+    : normalizeHoverMetricRows(s.hoverMetricRows, s.hoverMetricRows === undefined ? s.hoverMetricStyle : undefined);
+  const metricSizes = syncOv
+    ? normalizeOverviewMetricSizes(s.overviewMetricSizes, metrics, s.overviewMetricRows === undefined ? s.overviewMetricStyle : undefined)
+    : normalizeHoverMetricSizes(s.hoverMetricSizes, metrics, s.hoverMetricRows === undefined ? s.hoverMetricStyle : undefined);
+  const metricTextMode = syncOv
+    ? normalizeOverviewMetricTextMode(s.overviewMetricTextMode)
+    : normalizeHoverMetricTextMode(s.hoverMetricTextMode);
+  return {
+    isPanorama: true,
+    isCustom: explicitBlocks !== null,
+    blocks,
+    modules: explicitBlocks !== null ? extractPanelModulesFromHoverBlocks(blocks) : modules,
+    widthMode: normalizeHoverWidthMode(s.hoverWidthMode),
+    metrics,
+    metricRows,
+    metricSizes,
+    metricTextMode,
+    moduleConfigs,
+    isDefaultSingleMetric: false,
+  };
+}
+
+export function resolveEffectiveSlotHoverLayout(slotKey, settings = {}) {
+  const s = settings && typeof settings === 'object' ? settings : {};
+  const def = getDefaultSlotHoverLayout(slotKey);
+  const rawEntry =
+    s.hoverSlotLayouts &&
+    typeof s.hoverSlotLayouts === 'object' &&
+    !Array.isArray(s.hoverSlotLayouts)
+      ? s.hoverSlotLayouts[slotKey]
+      : null;
+  const norm = normalizeSingleSlotHoverLayout(slotKey, rawEntry);
+  if (!norm) {
+    const inheritedModuleConfigs = normalizeHoverSyncOverviewMetrics(s.hoverSyncOverviewMetrics)
+      ? normalizeModuleConfigs(s.overviewModuleConfigs)
+      : normalizeHoverModuleConfigs(s.hoverModuleConfigs);
+    const effectiveModuleConfigs =
+      slotKey === 'context' || slotKey === 'cache_ttl'
+        ? {
+            ...inheritedModuleConfigs,
+            context: {
+              ...(inheritedModuleConfigs.context || {}),
+              legendMode: resolveCapsuleSlotConfig('context', s).hoverLegendMode,
+            },
+          }
+        : inheritedModuleConfigs;
+    const blocks = Array.isArray(def.blocks)
+      ? def.blocks.map((b) => ({ ...b }))
+      : convertModulesToHoverBlocks(def.modules, effectiveModuleConfigs);
+    return {
+      slotKey,
+      isCustom: false,
+      blocks,
+      modules: [...def.modules],
+      widthMode: def.widthMode,
+      metrics: [...def.metrics],
+      metricRows: def.metricRows,
+      metricSizes: { ...def.metricSizes },
+      metricTextMode: def.metricTextMode,
+      moduleConfigs: effectiveModuleConfigs,
+      isDefaultSingleMetric: def.isDefaultSingleMetric,
+    };
+  }
+  const metrics = Array.isArray(norm.metrics) ? [...norm.metrics] : [...def.metrics];
+  const metricRows = norm.metricRows !== undefined ? norm.metricRows : def.metricRows;
+  const metricSizes =
+    norm.metricSizes && typeof norm.metricSizes === 'object'
+      ? { ...norm.metricSizes }
+      : { ...def.metricSizes };
+  const metricTextMode = norm.metricTextMode || DEFAULT_HOVER_METRIC_TEXT_MODE;
+  const sparseConfigs = normalizeModuleConfigs(norm.moduleConfigs);
+  const blocks = Array.isArray(norm.blocks)
+    ? norm.blocks
+    : convertModulesToHoverBlocks(norm.modules, sparseConfigs);
+  const modules = Array.isArray(norm.modules)
+    ? [...norm.modules]
+    : extractPanelModulesFromHoverBlocks(blocks);
+  return {
+    slotKey,
+    isCustom: true,
+    blocks,
+    modules,
+    widthMode: normalizeHoverWidthMode(norm.widthMode),
+    metrics,
+    metricRows,
+    metricSizes,
+    metricTextMode,
+    moduleConfigs: sparseConfigs,
+    isDefaultSingleMetric: false,
+  };
+}
+
+export function getHoverWidthCapacity(effectiveWidthMode = 'wide') {
+  if (effectiveWidthMode === 'narrow') {
+    return { maxMetricCols: 6, maxStatCols: 2 };
+  }
+  if (effectiveWidthMode === 'medium') {
+    return { maxMetricCols: 9, maxStatCols: 3 };
+  }
+  return { maxMetricCols: METRIC_GRID_COLS, maxStatCols: MAX_HOVER_STAT_ROW_ITEMS };
+}
+
+export function resolveEffectiveHoverWidthMode(layout) {
+  const safe = layout && typeof layout === 'object' ? layout : {};
+  const explicit = normalizeHoverWidthMode(safe.widthMode);
+  if (explicit !== 'auto') return explicit;
+  const blocks = Array.isArray(safe.blocks)
+    ? safe.blocks
+    : convertModulesToHoverBlocks(safe.modules || [], safe.moduleConfigs);
+  if (blocks.length === 0) return 'medium';
+  const groups = groupHoverBlocksForRender(blocks).filter((g) => g.kind !== 'break');
+  if (groups.length === 0) return 'medium';
+  if (groups.length === 1) {
+    const cardBlocks = groups[0].blocks || [];
+    const hasMetrics = cardBlocks.some((b) => b.type === 'metrics');
+    if (hasMetrics) {
+      const mList = Array.isArray(safe.metrics) ? safe.metrics : ['tps'];
+      const mRows = normalizeHoverMetricRows(safe.metricRows);
+      const mSizes = safe.metricSizes || {};
+      const fitsNarrow =
+        mRows === 1 &&
+        packMetricBentoLayout({ rows: 1, metrics: mList, sizes: mSizes, maxCols: 6 }).overflowKeys
+          .length === 0;
+      const fitsMedium =
+        mRows === 1 &&
+        packMetricBentoLayout({ rows: 1, metrics: mList, sizes: mSizes, maxCols: 9 }).overflowKeys
+          .length === 0;
+      if (cardBlocks.length === 1) {
+        if (fitsNarrow) return 'narrow';
+        if (fitsMedium) return 'medium';
+        return 'wide';
+      }
+      if (!fitsMedium) return 'wide';
+    }
+    const has4ColStat = cardBlocks.some(
+      (b) => b.type === 'stat_row' && Array.isArray(b.items) && b.items.length >= 4
+    );
+    if (has4ColStat) return 'wide';
+    const onlyKvAndHeader = cardBlocks.every(
+      (b) => b.type === 'kv_list' || b.type === 'card_header'
+    );
+    const onlyHeroAndHeader = cardBlocks.every(
+      (b) => b.type === 'hero' || b.type === 'card_header'
+    );
+    if (onlyKvAndHeader || onlyHeroAndHeader) return 'narrow';
+    return 'medium';
+  }
+  return 'wide';
+}
+
+export function buildScopedHoverSettings(baseSettings = {}, layout = null, { isSlot = false } = {}) {
+  const base = baseSettings && typeof baseSettings === 'object' ? baseSettings : {};
+  if (!isSlot && !layout) {
+    return base;
+  }
+  const safeLayout = layout && typeof layout === 'object' ? layout : {};
+  if (!isSlot && normalizeHoverSyncOverviewMetrics(base.hoverSyncOverviewMetrics)) {
+    return {
+      ...base,
+      hoverModules: normalizeHoverModules(safeLayout.modules ?? base.hoverModules),
+    };
+  }
+  const metrics = normalizeHoverMetrics(safeLayout.metrics ?? base.hoverMetrics);
+  const metricRows = normalizeHoverMetricRows(safeLayout.metricRows ?? base.hoverMetricRows);
+  const metricSizes = normalizeHoverMetricSizes(
+    safeLayout.metricSizes ?? base.hoverMetricSizes,
+    metrics
+  );
+  const metricTextMode = normalizeHoverMetricTextMode(
+    safeLayout.metricTextMode ?? base.hoverMetricTextMode
+  );
+  return {
+    ...base,
+    hoverSyncOverviewMetrics: false,
+    hoverModules: normalizeHoverModules(safeLayout.modules ?? base.hoverModules),
+    hoverMetrics: metrics,
+    hoverMetricRows: metricRows,
+    hoverMetricSizes: metricSizes,
+    hoverMetricStyle: deriveMetricCardStyleFromLayout(metricRows, metrics, metricSizes),
+    hoverMetricTextMode: metricTextMode,
+    hoverModuleConfigs:
+      safeLayout.moduleConfigs !== undefined
+        ? normalizeModuleConfigs(safeLayout.moduleConfigs)
+        : normalizeHoverModuleConfigs(base.hoverModuleConfigs),
+  };
+}
+
+export function doesHoverLayoutNeedModelBreakdown(layout, settings = null) {
+  const safe = layout && typeof layout === 'object' ? layout : {};
+  const blocks = Array.isArray(safe.blocks)
+    ? safe.blocks
+    : convertModulesToHoverBlocks(
+        safe.modules || [],
+        safe.moduleConfigs !== undefined ? safe.moduleConfigs : settings?.hoverModuleConfigs
+      );
+  return blocks.some((b) => b && b.type === 'ratio_bar' && b.source === 'top_models');
+}
+
+export function getRequiredHoverConsumptionRanges(layout, settings = null) {
+  const safe = layout && typeof layout === 'object' ? layout : {};
+  const blocks = Array.isArray(safe.blocks)
+    ? safe.blocks
+    : convertModulesToHoverBlocks(
+        safe.modules || [],
+        safe.moduleConfigs !== undefined ? safe.moduleConfigs : settings?.hoverModuleConfigs
+      );
+  if (blocks.length === 0) return [];
+  const ranges = new Set();
+  const addAtom = (atomKey) => {
+    const r = getHoverAtomConsumptionRange(atomKey);
+    if (r) ranges.add(r);
+  };
+  for (const blk of blocks) {
+    if (!blk || !blk.type) continue;
+    if (blk.type === 'card_header') {
+      addAtom(blk.badgeMetric);
+    } else if (blk.type === 'hero') {
+      addAtom(blk.metric);
+      if (blk.accessory === 'badge') addAtom(blk.badgeMetric);
+    } else if (blk.type === 'stat_row' || blk.type === 'kv_list') {
+      for (const k of Array.isArray(blk.items) ? blk.items : []) {
+        addAtom(k);
+      }
+    } else if (blk.type === 'meta_line') {
+      addAtom(blk.left);
+      addAtom(blk.right);
+    } else if (blk.type === 'ratio_bar' && blk.source === 'top_models') {
+      ranges.add(HOVER_CONSUMPTION_RANGES.includes(blk.range) ? blk.range : 'today');
+    }
+  }
+  return [...ranges];
 }
 
 export function normalizeStepColumnConfigs(raw) {
@@ -3248,11 +4361,43 @@ export const ALL_CONSUMPTION_COMPUTE_FLAGS = Object.freeze({
   sig: '11111111111|cycle,today,24h,7d,14d,30d,all',
 });
 
+function resolveHoverConsumptionDemand(settings) {
+  const hoverMode = normalizeCapsuleHoverMode(settings?.capsuleHoverMode);
+  if (hoverMode === 'off') {
+    return { ranges: [], needsModels: false };
+  }
+  const layouts = [];
+  if (hoverMode === 'panorama') {
+    layouts.push(resolveEffectivePanoramaHoverLayout(settings));
+  } else {
+    const slotLayouts = normalizeHoverSlotLayouts(settings?.hoverSlotLayouts);
+    for (const layout of Object.values(slotLayouts)) {
+      if (layout) layouts.push(layout);
+    }
+  }
+  if (layouts.length === 0) {
+    return { ranges: [], needsModels: false };
+  }
+  const rangeSet = new Set();
+  let needsModels = false;
+  for (const layout of layouts) {
+    const reqRanges = getRequiredHoverConsumptionRanges(layout, settings);
+    for (const r of reqRanges) rangeSet.add(r);
+    if (!needsModels && doesHoverLayoutNeedModelBreakdown(layout, settings)) {
+      needsModels = true;
+    }
+  }
+  return { ranges: [...rangeSet], needsModels };
+}
+
 export function resolveConsumptionComputeFlags(settings) {
   if (!settings || typeof settings !== 'object') return ALL_CONSUMPTION_COMPUTE_FLAGS;
   const mods = normalizeConsumptionModules(settings.consumptionModules);
   const modSet = new Set(mods);
-  const any = mods.length > 0;
+  const hoverDemand = resolveHoverConsumptionDemand(settings);
+  const hoverNeedsConsumption = hoverDemand.ranges.length > 0;
+  const hasConsumptionMods = mods.length > 0;
+  const any = hasConsumptionMods || hoverNeedsConsumption;
   const overview = modSet.has('overview');
   const trend = modSet.has('trend');
   const ranking = modSet.has('ranking');
@@ -3260,25 +4405,29 @@ export function resolveConsumptionComputeFlags(settings) {
   const sources = modSet.has('sources');
   const monthly = modSet.has('monthly');
   const safety = modSet.has('safety');
-  const effCfgs = any ? resolveEffectiveConsumptionModuleConfigs(settings) : null;
+  const effCfgs = hasConsumptionMods ? resolveEffectiveConsumptionModuleConfigs(settings) : null;
   const rankTabs = ranking && Array.isArray(effCfgs?.ranking?.visibleTabs)
     ? effCfgs.ranking.visibleTabs
     : [];
   const topConversations = ranking && rankTabs.includes('sessions');
   const topWorkspaces = ranking && rankTabs.includes('workspaces');
   const rankingModels = ranking && rankTabs.includes('models');
-  const showExport = Boolean(any && effCfgs?.toolbar?.showExport !== false);
+  const showExport = Boolean(hasConsumptionMods && effCfgs?.toolbar?.showExport !== false);
   const ovMetrics = overview
     ? normalizeConsumptionOverviewMetrics(settings.consumptionOverviewMetrics)
     : [];
   const overviewNeedsModelSpeed =
     overview && (ovMetrics.includes('avg_tps') || ovMetrics.includes('avg_ttft'));
   const modelBreakdown = Boolean(
-    any && (rankingModels || overviewNeedsModelSpeed || showExport)
+    (hasConsumptionMods && (rankingModels || overviewNeedsModelSpeed || showExport)) ||
+      hoverDemand.needsModels
   );
-  const presetRanges = any
+  const basePresetRanges = hasConsumptionMods
     ? normalizeConsumptionTimeRanges(settings.consumptionTimeRanges).filter((k) => k !== 'custom')
     : [];
+  const presetRanges = hoverNeedsConsumption
+    ? [...new Set([...basePresetRanges, ...hoverDemand.ranges])]
+    : basePresetRanges;
   const sig = `${any ? 1 : 0}${overview ? 1 : 0}${trend ? 1 : 0}${ranking ? 1 : 0}${congestion ? 1 : 0}${sources ? 1 : 0}${monthly ? 1 : 0}${safety ? 1 : 0}${modelBreakdown ? 1 : 0}${topConversations ? 1 : 0}${topWorkspaces ? 1 : 0}|${presetRanges.join(',')}`;
   return {
     any,
@@ -3320,6 +4469,9 @@ export function normalizeStructurePresetSnapshot(raw) {
     cliStatusLineSlots: normalizeCliStatusLineSlots(s.cliStatusLineSlots),
     cliSlotConfigs: normalizeCliSlotConfigs(s.cliSlotConfigs),
     hoverModules: normalizeHoverModules(s.hoverModules),
+    hoverBlocks: normalizeHoverBlocks(s.hoverBlocks),
+    hoverWidthMode: normalizeHoverWidthMode(s.hoverWidthMode),
+    hoverSlotLayouts: normalizeHoverSlotLayouts(s.hoverSlotLayouts),
     hoverSyncOverviewMetrics: normalizeHoverSyncOverviewMetrics(s.hoverSyncOverviewMetrics),
     hoverMetrics,
     hoverMetricRows,

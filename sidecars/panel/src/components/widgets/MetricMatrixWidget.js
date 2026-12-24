@@ -122,6 +122,7 @@ export const MetricMatrixWidget = defineComponent({
     patchStyleVar(matrixEl, '--matrix-rows', '1');
 
     let lastUpdatePayload = null;
+    let currentMaxCols = CLIENT_METRIC_GRID_COLS;
     let canAddMoreGhostMetrics = false;
     let lastLayoutGeomSig = '';
     let lastSparkGeomSig = '';
@@ -241,6 +242,10 @@ export const MetricMatrixWidget = defineComponent({
       }
     }
 
+    const inlineAddLabelEl =
+      hasMetricAdd && widgetMode === 'hover'
+        ? h('span', { className: 'canvas-add-label', text: t('settings.str.canvasAddMetricTitle') })
+        : null;
     const inlineAddBtn = hasMetricAdd
       ? h(
           'button',
@@ -258,7 +263,9 @@ export const MetricMatrixWidget = defineComponent({
               props?.onClickAddMetric?.(inlineAddBtn);
             },
           },
-          [createSvgIcon('plus', { size: 13, className: 'canvas-add-plus' })]
+          inlineAddLabelEl
+            ? [createSvgIcon('plus', { size: 13, className: 'canvas-add-plus' }), inlineAddLabelEl]
+            : [createSvgIcon('plus', { size: 13, className: 'canvas-add-plus' })]
         )
       : null;
 
@@ -327,6 +334,9 @@ export const MetricMatrixWidget = defineComponent({
         patchAttr(inlineAddBtn, 'hidden', !show);
         patchAttr(inlineAddBtn, 'aria-label', show ? addAria : null);
         patchAttr(inlineAddBtn, 'title', show ? addAria : null);
+        if (inlineAddLabelEl) {
+          patchText(inlineAddLabelEl, t('settings.str.canvasAddMetricTitle'));
+        }
         patchClasses(matrixEl, { 'has-inline-add-slot': show });
         if (show) {
           if (inlineAddBtn.parentNode !== matrixEl) {
@@ -453,8 +463,11 @@ export const MetricMatrixWidget = defineComponent({
       };
     }
 
-    function applyUpdatePayload({ data } = {}) {
-      lastUpdatePayload = { data };
+    function applyUpdatePayload({ data, maxCols } = {}) {
+      if (maxCols != null && Number.isFinite(Number(maxCols)) && Number(maxCols) > 0) {
+        currentMaxCols = Math.max(6, Math.min(CLIENT_METRIC_GRID_COLS, Math.floor(Number(maxCols))));
+      }
+      lastUpdatePayload = { data, maxCols: currentMaxCols };
       patchAttr(matrixEl, 'aria-label', t('module.metrics'));
       const baseSettings = data?.settings || {};
       const syncOverviewSetting =
@@ -482,6 +495,7 @@ export const MetricMatrixWidget = defineComponent({
         layout,
       } = resolveEffectiveClientMetricMatrixConfig(widgetMode, effectiveSettings, {
         includeGhostCells: hasMetricResize && !singleMetricKey,
+        maxCols: currentMaxCols,
       });
 
       const isSingleFocus = Boolean(singleMetricKey);
@@ -522,7 +536,16 @@ export const MetricMatrixWidget = defineComponent({
         hasMetricAdd &&
         Array.isArray(allMetrics) &&
         allMetrics.length < MAX_CLIENT_OVERVIEW_METRICS;
-      editor.syncLayout({ visibleKeys: metricKeys, overflowKeys: layout.overflowKeys, rows: configuredRows, effectiveRows: layout.effectiveRows, gridCols: layout.gridCols, sizes: resolvedSizes, placements });
+      editor.syncLayout({
+        visibleKeys: metricKeys,
+        overflowKeys: layout.overflowKeys,
+        rows: configuredRows,
+        effectiveRows: layout.effectiveRows,
+        gridCols: layout.gridCols,
+        maxCols: currentMaxCols,
+        sizes: resolvedSizes,
+        placements,
+      });
 
       const canDragCells = !isSingleFocus && hasMetricReorder && metricKeys.length > 1;
       const dragHint = canDragCells
@@ -555,9 +578,16 @@ export const MetricMatrixWidget = defineComponent({
       lastLayoutGeomSig = geomSig;
       lastSparkGeomSig = sparkGeomSig;
 
+      const isCompactSingleHover =
+        !isSingleFocus &&
+        widgetMode === 'hover' &&
+        !canAddMoreMetrics &&
+        placements.length === 1 &&
+        layout.effectiveRows === 1 &&
+        placements[0]?.isTrend;
       patchClasses(matrixEl, {
         'is-bento': !isSingleFocus,
-        'is-single-focus': isSingleFocus,
+        'is-single-focus': isSingleFocus || isCompactSingleHover,
         'is-large-trend': layout.isThreeUpTrend,
         'is-two-row': layout.effectiveRows === 2,
         'is-metrics-reorderable': canDragCells,
@@ -566,6 +596,7 @@ export const MetricMatrixWidget = defineComponent({
       });
       patchAttr(matrixEl, 'data-cols', String(layout.displayCols || 4));
       patchAttr(matrixEl, 'data-rows', String(layout.effectiveRows));
+      patchAttr(matrixEl, 'data-cell-count', String(placements.length));
       patchAttr(matrixEl, 'data-metric-text', textMode);
       patchStyleVar(matrixEl, '--matrix-cols', String(layout.gridCols));
       patchStyleVar(matrixEl, '--matrix-rows', String(layout.effectiveRows));
@@ -804,11 +835,11 @@ export const MetricMatrixWidget = defineComponent({
       const usedColsRow1 =
         configuredRows === 1
           ? placements.reduce((sum, item) => sum + Number(item.colSpan || 0), 0)
-          : CLIENT_METRIC_GRID_COLS;
+          : currentMaxCols;
       const showInlineRow1Add =
         configuredRows === 1 &&
         layout.overflowKeys.length === 0 &&
-        usedColsRow1 <= CLIENT_METRIC_GRID_COLS - 3;
+        usedColsRow1 <= currentMaxCols - 3;
       syncGhostCells(
         hasMetricResize ? layout.ghostCells : [],
         canAddMoreMetrics,

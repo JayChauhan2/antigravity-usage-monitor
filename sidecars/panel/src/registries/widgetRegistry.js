@@ -220,8 +220,11 @@ export function createDynamicWidgetHost({
   onResizeMetricSizes = undefined,
   onClickMetric = undefined,
   onClickAddMetric = undefined,
+  filterPoolFamily: initialFilterPoolFamily = '',
   onDragStart = undefined,
 }) {
+  const widgetRegistry = OVERVIEW_WIDGET_REGISTRY;
+  let currentFilterPoolFamily = String(initialFilterPoolFamily || '').toLowerCase();
   const instances = new Map();
   const modulePointerCleanups = new Map();
   const moduleMenuBtns = new Map();
@@ -467,7 +470,7 @@ export function createDynamicWidgetHost({
     const seen = new Set();
     for (const rawKey of Array.isArray(nextKeys) ? nextKeys : []) {
       const k = String(rawKey || '').trim();
-      if (!k || seen.has(k) || !OVERVIEW_WIDGET_REGISTRY[k]) continue;
+      if (!k || seen.has(k) || !widgetRegistry[k]) continue;
       seen.add(k);
       validKeys.push(k);
     }
@@ -484,11 +487,12 @@ export function createDynamicWidgetHost({
     // Instantiate newly added widgets
     for (const key of validKeys) {
       if (!instances.has(key)) {
-        const inst = OVERVIEW_WIDGET_REGISTRY[key].create({
+        const inst = widgetRegistry[key].create({
           mode,
           preview,
           previewEditable,
           hoverInteractive,
+          filterPoolFamily: currentFilterPoolFamily,
           isVisibleFn,
           getCtxAgentId,
           setCtxAgentId,
@@ -542,11 +546,22 @@ export function createDynamicWidgetHost({
     return validKeys;
   }
 
-  function applyUpdateArgs({ moduleKeys = [], data = null, minuteTick = undefined } = {}) {
+  function applyUpdateArgs({
+    moduleKeys = [],
+    data = null,
+    minuteTick = undefined,
+    filterPoolFamily = undefined,
+  } = {}) {
+    if (filterPoolFamily !== undefined) {
+      currentFilterPoolFamily = String(filterPoolFamily || '').toLowerCase();
+    }
     latestUpdatePayload = { data, minuteTick };
     const validKeys = syncModules(moduleKeys);
     for (const key of validKeys) {
       const inst = instances.get(key);
+      if (key === 'quotas' && filterPoolFamily !== undefined) {
+        inst?.refs?.setFilterPoolFamily?.(currentFilterPoolFamily);
+      }
       inst?.refs?.update?.({ data, minuteTick });
     }
   }

@@ -493,11 +493,12 @@ test('4. Capsule compact/full (简/繁), mini bar, multi-session style, single-s
     assert.equal(gemSlot.getAttribute('data-slot-active'), '1', 'Newly hovered slot gains active highlight');
     assert.equal(singleHost.querySelectorAll('.quota-pool-row.is-ring-style').length, 1);
 
-    // Hovering tps slot switches to single-metric hero trend card
+    // Hovering tps slot switches to single-metric composable hero trend card
     const tpsSlot = capsuleBtn.querySelector('.wm-cap-slot[data-metric="tps"]');
     tpsSlot.dispatchEvent({ type: 'mouseenter', clientX: 910, clientY: 18 });
     assert.equal(hoverTipEl.classList.contains('is-single-metric'), true);
-    assert.ok(hoverTipEl.querySelector('.telemetry-matrix.is-single-focus'));
+    assert.ok(hoverTipEl.querySelector('.hover-composed-card'));
+    assert.ok(hoverTipEl.querySelector('.hover-speed-spark-line'));
 
     // Clicking cost slot with capsuleClickAction = 'slot_target' jumps directly to consumption view
     const costSlot = capsuleBtn.querySelector('.wm-cap-slot[data-metric="cost"]');
@@ -750,7 +751,7 @@ test('6. Per-card metric textMode overrides do not collide with global textMode,
     assert.ok(tpsMenuOpt, 'TPS option present in switcher list');
     tpsMenuOpt.dispatchEvent({ type: 'mouseenter' });
     assert.ok(
-      liveHoverHost.querySelector('.telemetry-matrix'),
+      liveHoverHost.querySelector('.hover-composed-card'),
       'Hovering metric option updates side-by-side live hover preview to that metric'
     );
 

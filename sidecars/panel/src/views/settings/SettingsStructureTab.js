@@ -272,10 +272,22 @@ export const SettingsStructureTab = defineComponent({
       canvasMenu, closeCanvasMenu, buildDraftTelemetry, isStructureVisible, persistStructurePatch,
       onLayoutChange: props.onLayoutChange, overviewSettings,
       getContextAgentMode: () => mountSettings.getDraftSettings().contextAgentMode,
+      getMountedCapsuleSlots: () => mountSettings.getDraftSettings().topbarCapsuleSlots,
+      getQuotas: () => latestQuotas,
+      getPromptCacheAlertEnabled: () => latestSettings?.promptCacheAlertEnabled === true,
       sharedStyleBus,
     });
     const hoverSection = hoverSettings.section;
-    const { hoverPreviewHost, hoverMetricOverflowStrip, hoverModuleAddSlot, hoverMetricRowsSwitch, hoverMetricTextModeSwitch, hoverSyncOverviewToggle } = hoverSettings.refs;
+    const {
+      hoverPreviewHost,
+      hoverTargetSelect,
+      hoverWidthSwitch,
+      hoverMetricOverflowStrip,
+      hoverModuleAddSlot,
+      hoverMetricRowsSwitch,
+      hoverMetricTextModeSwitch,
+      hoverSyncOverviewToggle,
+    } = hoverSettings.refs;
     const syncHoverSectionMeta = hoverSettings.sync;
     const refreshHoverPreview = hoverSettings.refreshPreview;
 
@@ -315,7 +327,7 @@ export const SettingsStructureTab = defineComponent({
     function refreshActivePreview() {
       if (!isStructureVisible()) return;
       if (activeThirdTab === 'mount') refreshMountPreview();
-      else if (activeThirdTab === 'hover') refreshHoverPreview();
+      else if (activeThirdTab === 'hover') syncHoverSectionMeta();
       else if (activeThirdTab === 'overview') refreshOverviewPreview();
       else if (activeThirdTab === 'consumption') refreshConsumptionPreview();
       else if (activeThirdTab === 'steps') refreshStepsPreview();
@@ -460,6 +472,8 @@ export const SettingsStructureTab = defineComponent({
         mountAddSlot,
         mountBridgeNotice,
         hoverPreviewHost,
+        hoverTargetSelect,
+        hoverWidthSwitch,
         hoverModuleAddSlot,
         hoverMetricOverflowStrip,
         overviewPreviewHost,

@@ -2106,7 +2106,13 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     assert.deepEqual(mockSettings.hoverModules, ['metrics', 'context', 'quotas']);
 
     // Switch real-time metrics height, card text mode, and resize Bento cards while synced/detached
-    const [hoverRowsGroup, hoverTextModeGroup, hoverSyncGroup] = sec1.querySelectorAll('.segmented');
+    const [hoverWidthGroup, hoverRowsGroup, hoverTextModeGroup, hoverSyncGroup] =
+      sec1.querySelectorAll('.segmented');
+    assert.equal(
+      hoverWidthGroup.querySelectorAll('.seg-btn').length,
+      4,
+      'Hover width segmented switch has Auto/Narrow/Medium/Wide options'
+    );
     const hoverRowsBtns = hoverRowsGroup.querySelectorAll('.seg-btn');
     const hoverTextModeBtns = hoverTextModeGroup.querySelectorAll('.seg-btn');
     const hoverSyncBtns = hoverSyncGroup.querySelectorAll('.seg-btn');
@@ -2119,15 +2125,17 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     await new Promise((r) => setTimeout(r, 25));
 
     // Switch card text mode while synced -> defaults to 'title', updates overviewMetricTextMode & toggles header/subtext in preview
-    assert.equal(hoverPreviewWidgets.children[0].getAttribute('data-metric-text'), 'title');
-    assert.equal(hoverPreviewWidgets.children[0].querySelector('.cell-label').hasAttribute('hidden'), false);
-    assert.equal(hoverPreviewWidgets.children[0].querySelector('.cell-sub').hasAttribute('hidden'), true);
+    const hoverBentoMatrix = hoverPreviewWidgets.children[0].querySelector('.telemetry-matrix');
+    assert.ok(hoverBentoMatrix, 'Card 0 wraps real .telemetry-matrix');
+    assert.equal(hoverBentoMatrix.getAttribute('data-metric-text'), 'title');
+    assert.equal(hoverBentoMatrix.querySelector('.cell-label').hasAttribute('hidden'), false);
+    assert.equal(hoverBentoMatrix.querySelector('.cell-sub').hasAttribute('hidden'), true);
     hoverTextModeBtns[3].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(mockSettings.overviewMetricTextMode, 'none');
-    assert.equal(hoverPreviewWidgets.children[0].getAttribute('data-metric-text'), 'none');
-    assert.equal(hoverPreviewWidgets.children[0].querySelector('.cell-label').hasAttribute('hidden'), true);
-    assert.equal(hoverPreviewWidgets.children[0].querySelector('.cell-sub').hasAttribute('hidden'), true);
+    assert.equal(hoverBentoMatrix.getAttribute('data-metric-text'), 'none');
+    assert.equal(hoverBentoMatrix.querySelector('.cell-label').hasAttribute('hidden'), true);
+    assert.equal(hoverBentoMatrix.querySelector('.cell-sub').hasAttribute('hidden'), true);
     hoverTextModeBtns[0].dispatchEvent({ type: 'click', stopPropagation() {} });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(mockSettings.overviewMetricTextMode, 'both');
@@ -2137,7 +2145,6 @@ test('Compiled app.js mounts dual Shadow DOM hosts, tracks /c/<uuid> routes, pro
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(mockSettings.hoverSyncOverviewMetrics, true);
     assert.equal(mockSettings.overviewMetricRows, 2);
-    const hoverBentoMatrix = hoverPreviewWidgets.children[0];
     const hoverOverflowStrip = sec1.querySelector('[data-overflow-strip="hover"]');
     assert.equal(hoverBentoMatrix.classList.contains('is-bento'), true, 'Hover preview uses Bento layout');
     assert.equal(hoverBentoMatrix.classList.contains('is-two-row'), true, 'Hover preview switches to 2-row height');

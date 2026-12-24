@@ -9,7 +9,7 @@ import {
   getCapsuleMetricOptions,
   resolveQuotaSlotWindowCapabilities,
 } from '../../registries/metricRegistry.js';
-import { createDynamicWidgetHost } from '../../registries/widgetRegistry.js';
+import { createHoverCanvasHost } from '../../components/widgets/HoverCanvasHost.js';
 import {
   CAPSULE_PCT_SLOT_KEYS,
   CAPSULE_QUOTA_WINDOW_SLOT_KEYS,
@@ -23,15 +23,16 @@ import {
   DEFAULT_TOPBAR_SLOTS as DEFAULT_CLIENT_TOPBAR_SLOTS,
   MAX_POPOVER_WIDTH as MAX_CLIENT_POPOVER_WIDTH,
   MIN_POPOVER_WIDTH as MIN_CLIENT_POPOVER_WIDTH,
+  buildScopedHoverSettings,
   deriveMountSettingsFromItemZones,
   isComposerMountZone,
+  mapSlotKeyToDefaultQuotaFamily,
   normalizeCapsuleClickAction,
   normalizeCapsuleHoverMode,
   normalizeCapsuleItemZones,
   normalizeCapsuleSlotConfigs,
   normalizeContextAgentMode as normalizeClientContextAgentMode,
   normalizeHoverInteractive,
-  normalizeHoverModules,
   normalizeMultiSessionCapsuleStyle,
   normalizePopoverWidth as normalizeClientPopoverWidth,
   normalizePopoverWidthMode as normalizeClientPopoverWidthMode,
@@ -40,6 +41,9 @@ import {
   normalizeVsCodeMountMode as normalizeClientVsCodeMountMode,
   normalizeWindowMountMode as normalizeClientWindowMountMode,
   resolveCapsuleSlotConfig,
+  resolveEffectiveHoverWidthMode,
+  resolveEffectivePanoramaHoverLayout,
+  resolveEffectiveSlotHoverLayout,
   resolveMetricStageFamilyForKey,
 } from '../../../shared/settings-normalization.mjs';
 import { uiStore } from '../../store/uiStore.js';
@@ -54,9 +58,6 @@ import { CustomSelect } from '../../components/ui/CustomSelect.js';
 import { SegmentedControl } from '../../components/ui/SegmentedControl.js';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch.js';
 import { CapsuleBarWidget } from '../../components/widgets/CapsuleBarWidget.js';
-import { ContextWindowWidget } from '../../components/widgets/ContextWindowWidget.js';
-import { MetricMatrixWidget } from '../../components/widgets/MetricMatrixWidget.js';
-import { QuotaPoolsWidget } from '../../components/widgets/QuotaPoolsWidget.js';
 
 function getMountModeOptions() {
   if (isVsCodeExtensionHost()) {
@@ -141,21 +142,6 @@ function bindSegmentHoverPreview(segEl, onHoverVal) {
   };
 }
 
-function mapCapsuleSlotToMetricKey(slotKey) {
-  if (slotKey === 'cost') return 'step_cost';
-  return slotKey;
-}
-
-function mapCapsuleSlotToQuotaFamily(slotKey) {
-  if (slotKey === 'gemini_quota' || slotKey === 'gemini_5h' || slotKey === 'gemini_weekly') {
-    return 'gemini';
-  }
-  if (slotKey === 'claude_quota' || slotKey === 'claude_5h' || slotKey === 'claude_weekly') {
-    return 'claude';
-  }
-  if (slotKey === 'argon_weekly') return 'argon';
-  return '';
-}
 
 export function MountSettingsSection({
   canvasMenu,
@@ -611,15 +597,26 @@ export function MountSettingsSection({
   const liveHoverHostEl = h('div', { className: 'mount-live-hover-host', hidden: true }, [
     liveHoverCardEl,
   ]);
-  let liveHoverWidgetKind = '';
   let liveHoverWidgetInst = null;
+
+  function ensureLiveHoverHost() {
+    if (!liveHoverWidgetInst) {
+      liveHoverWidgetInst = createHoverCanvasHost({
+        containerEl: liveHoverBodyEl,
+        mode: 'hover',
+        preview: true,
+        hoverInteractive: true,
+        isVisibleFn: () => !liveHoverHostEl.hasAttribute('hidden'),
+      });
+    }
+    return liveHoverWidgetInst;
+  }
 
   function destroyLiveHoverWidget() {
     if (liveHoverWidgetInst) {
       liveHoverWidgetInst.destroy?.();
       liveHoverWidgetInst = null;
     }
-    liveHoverWidgetKind = '';
     liveHoverBodyEl.textContent = '';
   }
 
@@ -756,85 +753,66 @@ export function MountSettingsSection({
       return;
     }
     const mockData = prebuiltMockData || buildPreviewDraftTelemetry();
+    const host = ensureLiveHoverHost();
+
     if (draftCapsuleHoverMode === 'overview') {
-      const hoverMods = normalizeHoverModules(mockData?.settings?.hoverModules);
-      if (hoverMods.length === 0) {
+      const panLayout = resolveEffectivePanoramaHoverLayout(mockData?.settings);
+      if (panLayout.blocks.length === 0) {
         hideMountLiveHover();
         return;
       }
-      if (liveHoverWidgetKind !== 'overview') {
-        destroyLiveHoverWidget();
-        liveHoverWidgetKind = 'overview';
-        liveHoverWidgetInst = createDynamicWidgetHost({
-          containerEl: liveHoverBodyEl,
-          mode: 'hover',
-          preview: true,
-          hoverInteractive: draftHoverInteractive,
-          isVisibleFn: () => !liveHoverHostEl.hasAttribute('hidden'),
-          initialModuleKeys: hoverMods,
-        });
-      }
-      patchClasses(liveHoverCardEl, { 'is-single-metric': false });
+      const effWidth = resolveEffectiveHoverWidthMode(panLayout);
+      patchClasses(liveHoverCardEl, {
+        'is-single-metric': false,
+        'is-hover-narrow': effWidth === 'narrow',
+        'is-hover-medium': effWidth === 'medium',
+        'is-hover-wide': effWidth === 'wide',
+      });
       patchText(liveHoverTitleEl, t('settings.str.liveHoverOverviewCaption'));
-      liveHoverWidgetInst.update({ moduleKeys: hoverMods, data: mockData });
+      const scopedSettings = buildScopedHoverSettings(mockData?.settings, panLayout, {
+        isSlot: false,
+      });
+      host.update({
+        blocks: panLayout.blocks,
+        data: { ...mockData, settings: scopedSettings },
+        filterPoolFamily: '',
+        widthMode: effWidth,
+      });
       patchAttr(liveHoverHostEl, 'hidden', false);
       positionMountLiveHover();
       return;
     }
 
-    // Single-slot hover mode ('slot')
-    const isCtx = slotKey === 'context' || slotKey === 'cache_ttl';
-    const isQuota =
-      slotKey === 'quota_auto' ||
-      slotKey === 'quota_current' ||
-      slotKey === 'gemini_quota' ||
-      slotKey === 'claude_quota' ||
-      slotKey === 'gemini_5h' ||
-      slotKey === 'gemini_weekly' ||
-      slotKey === 'argon_weekly' ||
-      slotKey === 'claude_5h' ||
-      slotKey === 'claude_weekly';
-    const targetKind = isCtx ? 'slot_ctx' : isQuota ? 'slot_quota' : 'slot_metric';
-    if (liveHoverWidgetKind !== targetKind) {
-      destroyLiveHoverWidget();
-      liveHoverWidgetKind = targetKind;
-      if (targetKind === 'slot_ctx') {
-        liveHoverWidgetInst = ContextWindowWidget({
-          mode: 'hover',
-          singleSlot: true,
-          interactiveInspector: false,
-          hoverInteractive: true,
-          preview: true,
-        });
-        liveHoverBodyEl.appendChild(liveHoverWidgetInst.el);
-      } else if (targetKind === 'slot_quota') {
-        liveHoverWidgetInst = QuotaPoolsWidget({
-          mode: 'hover',
-          compactHover: true,
-          hoverInteractive: true,
-          preview: true,
-        });
-        liveHoverBodyEl.appendChild(liveHoverWidgetInst.el);
-      } else {
-        liveHoverWidgetInst = MetricMatrixWidget({
-          mode: 'hover',
-          preview: true,
-          singleMetricKey: mapCapsuleSlotToMetricKey(slotKey),
-        });
-        liveHoverBodyEl.appendChild(liveHoverWidgetInst.el);
-      }
+    // Single-slot hover mode ('slot') — unified with custom hoverSlotLayouts
+    const slotLayout = resolveEffectiveSlotHoverLayout(slotKey, mockData?.settings);
+    if (!slotLayout.blocks.length) {
+      hideMountLiveHover();
+      return;
     }
-    if (targetKind === 'slot_quota') {
-      liveHoverWidgetInst.refs?.setFilterPoolFamily?.(mapCapsuleSlotToQuotaFamily(slotKey));
-    } else if (targetKind === 'slot_metric') {
-      liveHoverWidgetInst.refs?.setSingleMetricKey?.(mapCapsuleSlotToMetricKey(slotKey));
-    }
-    patchClasses(liveHoverCardEl, { 'is-single-metric': targetKind === 'slot_metric' });
+    const effWidth = resolveEffectiveHoverWidthMode(slotLayout);
+    const isSingleMetricCard =
+      slotLayout.isDefaultSingleMetric === true ||
+      (slotLayout.blocks.length === 1 &&
+        slotLayout.blocks[0]?.type === 'metrics' &&
+        (Array.isArray(slotLayout.metrics) ? slotLayout.metrics.length : 1) <= 1);
+    patchClasses(liveHoverCardEl, {
+      'is-single-metric': isSingleMetricCard,
+      'is-hover-narrow': effWidth === 'narrow',
+      'is-hover-medium': effWidth === 'medium',
+      'is-hover-wide': effWidth === 'wide',
+    });
     patchText(
       liveHoverTitleEl,
       t('settings.str.liveHoverSlotCaption', { slot: t(`capMetric.${slotKey}`) })
     );
-    liveHoverWidgetInst.refs?.update?.({ data: mockData });
+    const scopedSettings = buildScopedHoverSettings(mockData?.settings, slotLayout, { isSlot: true });
+    const scopedData = { ...mockData, settings: scopedSettings };
+    host.update({
+      blocks: slotLayout.blocks,
+      data: scopedData,
+      filterPoolFamily: mapSlotKeyToDefaultQuotaFamily(slotKey),
+      widthMode: effWidth,
+    });
     patchAttr(liveHoverHostEl, 'hidden', false);
     positionMountLiveHover();
   }

@@ -795,6 +795,11 @@
 .cell-value[data-stage-custom="1"],
 .cell-trend-num[data-stage-custom="1"],
 .cell-sparkline-wrap[data-stage-custom="1"],
+.hover-speed-hero-num[data-stage-custom="1"],
+.hover-speed-spark-wrap[data-stage-custom="1"],
+.hover-stat-val[data-stage-custom="1"],
+.hover-kv-val-main[data-stage-custom="1"],
+.hover-card-badge[data-stage-custom="1"],
 [data-stage-custom="1"].tone-custom {
   color: var(--stage-color);
 }
@@ -2717,6 +2722,8 @@
 }
 
 .telemetry-matrix.is-single-focus > .matrix-cell {
+  grid-column: 1 / -1;
+  grid-row: 1;
   min-height: 82px;
   padding: 9px 11px;
 }
@@ -2757,4 +2764,903 @@
 
 .ctx-cache-ttl-pill > .svg-icon {
   flex-shrink: 0;
+}
+
+/* --- 可拼装鼠标悬浮卡片与原子积木 (.hover-composed-card / .hover-block-row) --- */
+.hover-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.hover-card.is-headerless {
+  gap: var(--space-2);
+}
+
+.hover-composed-card.is-bare-matrix {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding: 0;
+}
+
+.hover-card-merge-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: -2px 0 2px;
+}
+
+.hover-composed-card.is-bare-matrix .hover-card-merge-bar {
+  margin: 0 0 6px;
+}
+
+.hover-card-merge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px dashed color-mix(in srgb, var(--border-strong) 48%, transparent);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 140ms var(--ease-modern), border-color 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-card-merge-btn:hover,
+.hover-card-merge-btn:focus-visible {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+.wm-hover-widgets.is-dragging-blocks .hover-composed-card {
+  overflow: visible;
+}
+
+.hover-composed-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hover-block-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  position: relative;
+}
+
+.hover-block-row.has-section-gap {
+  margin-top: 2px;
+}
+
+.hover-block-type-card_header + .hover-block-row {
+  margin-top: -2px;
+}
+
+.hover-block-row.is-editable-block-row {
+  border-radius: var(--radius-xs);
+  user-select: none;
+}
+
+.hover-block-row.is-row-draggable {
+  cursor: grab;
+}
+
+.hover-block-row.is-block-drag-placeholder {
+  border-radius: var(--radius-xs);
+  background: var(--accent-primary-soft);
+  outline: 1px dashed var(--accent-primary-border);
+  outline-offset: 2px;
+  opacity: 0.34;
+  transition: opacity 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-block-row.is-block-flipping,
+.hover-block-row.is-block-settling {
+  transition: transform 200ms var(--ease-modern);
+  will-change: transform;
+}
+
+.hover-block-row.is-block-settling {
+  position: relative;
+  z-index: 6;
+}
+
+.hover-block-panel-body {
+  min-width: 0;
+}
+
+.hover-composed-card .hover-block-panel-body > .panel {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .live-task-card {
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0;
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix {
+  --metric-row-h: auto;
+  column-gap: 14px;
+  row-gap: 10px;
+  align-items: start;
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix.is-single-focus > .matrix-cell {
+  height: auto;
+  min-height: 0;
+  justify-content: flex-start;
+  align-content: start;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-tall-card .cell-sparkline-wrap,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-narrow-card .cell-sparkline-wrap {
+  min-height: 28px;
+  max-height: calc(12px + 32px * var(--ui-font-scale, 1));
+  height: calc(10px + 28px * var(--ui-font-scale, 1));
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-wide-card,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-third-card,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix.is-large-trend > .matrix-cell.is-trend-card {
+  grid-template-rows: auto auto;
+  row-gap: 3px;
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-wide-card .cell-trend-metric,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-third-card .cell-trend-metric,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix.is-large-trend > .matrix-cell.is-trend-card .cell-trend-metric {
+  align-self: center;
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-wide-card .cell-sparkline-wrap,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix > .matrix-cell.is-third-card .cell-sparkline-wrap,
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix.is-large-trend > .matrix-cell.is-trend-card .cell-sparkline-wrap {
+  height: calc(6px + 24px * var(--ui-font-scale, 1));
+  align-self: center;
+}
+
+.hover-composed-card:not(.is-bare-matrix) .hover-block-panel-body .telemetry-matrix.is-metrics-clickable > .matrix-cell:hover {
+  background: var(--surface-hover);
+  border-radius: var(--radius-xs);
+}
+
+.hover-block-actions > .hover-block-menu-btn.preview-module-menu-btn {
+  position: static;
+  top: auto;
+  right: auto;
+}
+
+.hover-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-primary-border);
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  box-shadow: var(--shadow-popover);
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.hover-drag-ghost.is-row-clone {
+  display: block;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-primary-border);
+  background: var(--modern-surface-card);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-popover);
+  opacity: 0.96;
+  white-space: normal;
+}
+
+.hover-drag-ghost.is-row-clone .hover-block-actions,
+.hover-drag-ghost.is-row-clone .hover-hero-add-acc-btn,
+.hover-drag-ghost.is-row-clone .hover-stat-add-btn,
+.hover-drag-ghost.is-row-clone .hover-stat-overflow-pill,
+.hover-drag-ghost.is-row-clone .hover-kv-add-btn {
+  display: none;
+}
+
+.hover-drag-ghost.is-row-clone .hover-block-drag-grip {
+  opacity: 0.9;
+  color: var(--accent-primary);
+}
+
+.hover-new-card-drop-zone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  margin-top: var(--space-2);
+  padding: 4px 10px;
+  border: 1px dashed color-mix(in srgb, var(--border-strong) 48%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  transition: color 140ms var(--ease-modern), border-color 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-new-card-drop-zone.is-drop-active {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+}
+
+.hover-block-drag-grip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 20px;
+  margin-left: -3px;
+  margin-top: 1px;
+  color: var(--text-muted);
+  opacity: 0.34;
+  cursor: grab;
+  transition: opacity 140ms var(--ease-modern), color 140ms var(--ease-modern);
+}
+
+.hover-block-row:hover > .hover-block-drag-grip,
+.hover-block-row:focus-within > .hover-block-drag-grip {
+  opacity: 0.85;
+}
+
+.hover-block-drag-grip:hover {
+  opacity: 1;
+  color: var(--accent-primary);
+}
+
+.hover-block-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hover-card-inline-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 26px;
+  margin-top: 2px;
+  padding: 3px 8px;
+  border: 1px dashed color-mix(in srgb, var(--border-strong) 48%, transparent);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  line-height: 1.3;
+  cursor: pointer;
+  transition: color 140ms var(--ease-modern), border-color 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-card-inline-add-btn:hover,
+.hover-card-inline-add-btn:focus-visible,
+.hover-card-inline-add-btn.is-canvas-menu-open {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+.hover-block-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  margin-top: 1px;
+}
+
+.hover-block-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.42;
+  cursor: pointer;
+  transition: opacity 140ms var(--ease-modern), background-color 140ms var(--ease-modern), color 140ms var(--ease-modern);
+}
+
+.hover-block-row:hover > .hover-block-actions > .hover-block-menu-btn,
+.hover-block-row:focus-within > .hover-block-actions > .hover-block-menu-btn,
+.hover-block-menu-btn.is-canvas-menu-open {
+  opacity: 0.94;
+}
+
+.hover-block-menu-btn:hover,
+.hover-block-menu-btn:focus-visible,
+.hover-block-menu-btn.is-canvas-menu-open {
+  opacity: 1;
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+.wm-hover-widgets.is-dragging-blocks .hover-block-menu-btn {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* 1. 卡片标题行 (card_header) */
+.hover-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.hover-comp-header {
+  margin: 0;
+  padding: 0;
+}
+
+.hover-comp-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hover-comp-header-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.hover-comp-header-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.hover-card-badge {
+  font-size: var(--fs-2xs);
+  line-height: 1.35;
+  color: var(--text-muted);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted-fill);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 62%;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+/* 2. 大字主指标行 (hero) */
+.hover-comp-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.hover-speed-hero-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.hover-speed-hero-num {
+  font-size: var(--fs-2xl);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.hover-speed-hero-num:not([class*="tone-"]):not([data-stage-custom="1"]) {
+  color: var(--text-primary);
+}
+
+.hover-speed-hero-unit {
+  font-size: var(--fs-xs);
+  line-height: 1.2;
+}
+
+.hover-speed-spark-wrap {
+  flex: 1 1 92px;
+  min-width: 68px;
+  max-width: 148px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.hover-speed-spark-wrap:not([class*="tone-"]):not([data-stage-custom="1"]) {
+  color: var(--accent-primary);
+}
+
+.hover-speed-spark-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+
+.hover-token-cache-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.hover-hero-add-acc-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px dashed color-mix(in srgb, var(--border-strong) 48%, transparent);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  line-height: 1.3;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 140ms var(--ease-modern), border-color 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-hero-add-acc-btn:hover,
+.hover-hero-add-acc-btn:focus-visible {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hover-block-row.is-block-flipping,
+  .hover-block-row.is-block-settling {
+    transition: none;
+  }
+}
+
+/* 3. 多列指标行 (stat_row) */
+.hover-stat-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.hover-stat-row.has-divider-top {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.hover-stat-grid {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.hover-stat-grid[data-cols='1'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.hover-stat-grid[data-cols='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.hover-stat-grid[data-cols='3'] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.hover-stat-grid[data-cols='4'] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.hover-stat-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: var(--radius-xs);
+}
+
+.hover-stat-cell.is-stat-dragging {
+  position: relative;
+  z-index: 4;
+  background: var(--surface-hover);
+  box-shadow: var(--shadow-chip);
+}
+
+.hover-stat-cell.is-stat-sibling {
+  transition: transform 160ms var(--ease-modern);
+}
+
+.hover-stat-cell.is-stat-settling {
+  transition: transform 180ms var(--ease-modern);
+}
+
+.hover-stat-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hover-stat-label {
+  font-size: var(--fs-2xs);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.hover-stat-val {
+  font-size: var(--fs-base-sm);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hover-stat-val:not([class*="tone-"]):not([data-stage-custom="1"]) {
+  color: var(--text-primary);
+}
+
+.hover-stat-add-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px dashed color-mix(in srgb, var(--border-strong) 48%, transparent);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 140ms var(--ease-modern), border-color 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-stat-add-btn:hover,
+.hover-stat-add-btn:focus-visible {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+.hover-stat-overflow-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px dashed color-mix(in srgb, var(--border-strong) 48%, transparent);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  line-height: 1;
+  cursor: pointer;
+  transition: color 140ms var(--ease-modern), border-color 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-stat-overflow-pill:hover,
+.hover-stat-overflow-pill:focus-visible {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+.hover-token-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.hover-token-dot.seg-cached {
+  background: var(--ctx-cached);
+}
+
+.hover-token-dot.seg-input {
+  background: var(--ctx-input);
+}
+
+.hover-token-dot.seg-output {
+  background: var(--ctx-output);
+}
+
+/* 4. 比例条 / Top 模型 (ratio_bar) */
+.hover-comp-ratio-bar {
+  min-width: 0;
+  border-radius: var(--radius-xs);
+}
+
+.hover-token-bar {
+  height: 6px;
+}
+
+.hover-comp-ctx-bar {
+  min-width: 0;
+}
+
+.hover-cons-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hover-cons-model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hover-cons-model-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.hover-cons-model-name {
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.hover-cons-model-val {
+  font-size: var(--fs-2xs);
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.hover-cons-model-track {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-track);
+  overflow: hidden;
+}
+
+.hover-cons-model-fill {
+  height: 100%;
+  width: var(--bar-w, 0%);
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  transition: width 220ms var(--ease-modern);
+}
+
+.hover-cons-empty {
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+  padding: 2px 0;
+}
+
+/* 5. 极简键值清单 (kv_list) */
+.hover-comp-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hover-kv-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hover-kv-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: 2px 4px;
+  margin: 0 -4px;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
+.hover-kv-row.is-kv-editable {
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-modern);
+}
+
+.hover-kv-row.is-kv-editable:hover {
+  background: var(--surface-hover);
+}
+
+.hover-kv-row.is-kv-dragging {
+  position: relative;
+  z-index: 4;
+  background: var(--surface-hover);
+  box-shadow: var(--shadow-chip);
+}
+
+.hover-kv-row.is-kv-drag-sibling {
+  transition: transform 160ms var(--ease-modern);
+}
+
+.hover-kv-row.is-kv-settling {
+  transition: transform 180ms var(--ease-modern);
+}
+
+.hover-kv-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.hover-kv-val {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 5px;
+  color: var(--text-primary);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hover-kv-val-main {
+  font-weight: 600;
+}
+
+.hover-kv-val-suffix {
+  font-weight: 400;
+  font-size: var(--fs-xs);
+}
+
+.hover-kv-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 24px;
+  margin-top: 2px;
+  padding: 2px 8px;
+  border: 1px dashed color-mix(in srgb, var(--border-strong) 48%, transparent);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: color 140ms var(--ease-modern), border-color 140ms var(--ease-modern), background-color 140ms var(--ease-modern);
+}
+
+.hover-kv-add-btn:hover,
+.hover-kv-add-btn:focus-visible {
+  color: var(--accent-primary);
+  border-color: var(--accent-primary-border);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+/* 6. 双端尾行 (meta_line) */
+.hover-meta-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--fs-2xs);
+  line-height: 1.35;
+  min-width: 0;
+}
+
+.hover-meta-line.has-divider-top {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.hover-speed-footer-left,
+.hover-speed-footer-right {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: var(--radius-xs);
+}
+
+/* 7. 窄宽悬浮档位自适应收口 (264px / 268px) */
+.wm-hover-tip.is-hover-narrow .hover-speed-hero-num,
+.mount-live-hover-card.is-hover-narrow .hover-speed-hero-num {
+  font-size: var(--fs-xl);
+}
+
+.wm-hover-tip.is-hover-narrow .hover-speed-spark-wrap,
+.mount-live-hover-card.is-hover-narrow .hover-speed-spark-wrap {
+  min-width: 52px;
+  max-width: 108px;
+}
+
+.wm-hover-tip.is-hover-narrow .hover-stat-grid,
+.mount-live-hover-card.is-hover-narrow .hover-stat-grid {
+  gap: 6px;
+}
+
+.wm-hover-tip.is-hover-narrow .hover-stat-val,
+.mount-live-hover-card.is-hover-narrow .hover-stat-val {
+  font-size: var(--fs-md);
+}
+
+.wm-hover-tip.is-hover-narrow .hover-kv-row,
+.mount-live-hover-card.is-hover-narrow .hover-kv-row {
+  gap: var(--space-2);
+  font-size: var(--fs-xs);
+}
+
+.wm-hover-tip.is-hover-narrow .hover-block-panel-body .quota-win-head,
+.mount-live-hover-card.is-hover-narrow .hover-block-panel-body .quota-win-head {
+  flex-wrap: wrap;
+  row-gap: 2px;
 }

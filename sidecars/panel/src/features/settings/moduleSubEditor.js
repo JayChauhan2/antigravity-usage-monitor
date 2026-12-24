@@ -72,6 +72,43 @@ function getContextLegendModeOptions() {
   ];
 }
 
+function getQuotaPoolFamilyOptions() {
+  return [
+    { value: 'auto', label: t('hoverCard.poolFamilyAuto') },
+    { value: 'current', label: t('hoverCard.poolFamilyCurrent') },
+    { value: 'all', label: t('hoverCard.poolFamilyAll') },
+    { value: 'gemini', label: 'Gemini' },
+    { value: 'claude', label: 'Claude' },
+    { value: 'argon', label: 'Argon' },
+  ];
+}
+
+function buildChipChoiceRow(labelText, activeValue, options, onSelect) {
+  let current = String(activeValue || '');
+  const btns = [];
+  for (const opt of options) {
+    const btn = h('button', {
+      type: 'button',
+      className: opt.value === current ? 'canvas-menu-choice-chip is-active' : 'canvas-menu-choice-chip',
+      text: opt.label,
+      onClick: (e) => {
+        e.stopPropagation();
+        if (opt.value === current) return;
+        current = opt.value;
+        for (const item of btns) {
+          patchClasses(item.el, { 'is-active': item.value === current });
+        }
+        onSelect(opt.value);
+      },
+    });
+    btns.push({ value: opt.value, el: btn });
+  }
+  return h('div', { className: 'canvas-menu-choice-group' }, [
+    h('span', { className: 'canvas-menu-section-label', text: labelText }),
+    h('div', { className: 'canvas-menu-chip-row' }, btns.map((b) => b.el)),
+  ]);
+}
+
 function buildSegRow(labelText, modelValue, options, onChange, disposers) {
   const seg = SegmentedControl({
     ariaLabel: labelText,
@@ -289,6 +326,16 @@ export function createModuleSubEditor({
         (val) => patchModuleConfig('quotas', { rowStyle: val }),
         disposers
       ),
+      ...(mode === 'hover'
+        ? [
+            buildChipChoiceRow(
+              t('hoverCard.quotaPoolScope'),
+              cfg.poolFamily || 'auto',
+              getQuotaPoolFamilyOptions(),
+              (val) => patchModuleConfig('quotas', { poolFamily: val })
+            ),
+          ]
+        : []),
       buildToggleRow(
         t('settings.str.quotaShowReservedBar'),
         cfg.showReservedBar !== false,

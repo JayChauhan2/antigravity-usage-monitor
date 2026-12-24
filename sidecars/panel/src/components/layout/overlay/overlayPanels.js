@@ -4,25 +4,34 @@
 
 import { createDisposableScope } from '../../../core/disposableScope.js';
 import { App } from '../../../App.js';
+import { queryTelemetry } from '../../../api/telemetryApi.js';
 import { h, patchAttr, patchClasses, patchText } from '../../../core/domPatch.js';
 import { POPOVER_WIDTH_SETTLED_EVENT } from '../../../core/geometry.js';
 import { t } from '../../../i18n/index.js';
 import { createSvgIcon } from '../../../icons/SvgIcon.js';
 import { CustomScrollbar } from '../../ui/CustomScrollbar.js';
-import { ContextWindowWidget } from '../../widgets/ContextWindowWidget.js';
 import { LiveActivityWidget } from '../../widgets/LiveActivityWidget.js';
-import { MetricMatrixWidget } from '../../widgets/MetricMatrixWidget.js';
-import { QuotaPoolsWidget } from '../../widgets/QuotaPoolsWidget.js';
-import { createDynamicWidgetHost } from '../../../registries/widgetRegistry.js';
+import { createHoverCanvasHost } from '../../widgets/HoverCanvasHost.js';
 import {
   DEFAULT_HOVER_MODULES as DEFAULT_CLIENT_HOVER_MODULES,
+  HOVER_CONSUMPTION_RANGES,
+  buildScopedHoverSettings,
+  doesHoverLayoutNeedModelBreakdown,
+  getRequiredHoverConsumptionRanges,
+  mapSlotKeyToDefaultQuotaFamily,
   normalizeCapsuleHoverMode,
   normalizeHoverInteractive,
-  normalizeHoverModules as normalizeClientHoverModules,
   normalizePluginUpdateMode as normalizeClientUpdateMode,
+  resolveEffectiveHoverWidthMode,
+  resolveEffectivePanoramaHoverLayout,
+  resolveEffectiveSlotHoverLayout,
 } from '../../../../shared/settings-normalization.mjs';
 import { resolveOverlayCtxInspectorAgentId } from '../../../domain/telemetrySelectors.js';
-import { fetchTelemetry, setOverlayStepsDemand } from '../../../store/telemetryActions.js';
+import {
+  captureEndpointContext,
+  fetchTelemetry,
+  setOverlayStepsDemand,
+} from '../../../store/telemetryActions.js';
 import { telemetryStore } from '../../../store/telemetryState.js';
 import { lockDeepDeveloperMode, uiStore } from '../../../store/uiStore.js';
 import {
@@ -45,10 +54,11 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
   let activeHoverSlotEl = null;
   let highlightedSlotEl = null;
   let highlightedBtnEl = null;
-  let singleSlotKind = '';
-  let singleSlotWidget = null;
   let hoverCtxAgentOverride = null;
   let lastHoverCascadeId = '';
+  const MAX_HOVER_CONS_CACHE = 12;
+  const hoverConsCache = new Map();
+  const hoverConsInFlight = new Map();
 
   function clearHighlightedSlot() {
     if (highlightedSlotEl) {
@@ -139,38 +149,187 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
     return normalizeHoverInteractive(telemetryStore.getState().telemetry?.settings?.hoverInteractive);
   }
 
-  function resolveSlotHoverKind(slotKey) {
-    if (!slotKey) return '';
-    if (slotKey === 'context' || slotKey === 'cache_ttl') return 'ctx';
-    if (
-      slotKey === 'quota_auto' ||
-      slotKey === 'quota_current' ||
-      slotKey === 'gemini_quota' ||
-      slotKey === 'claude_quota' ||
-      slotKey === 'gemini_5h' ||
-      slotKey === 'gemini_weekly' ||
-      slotKey === 'argon_weekly' ||
-      slotKey === 'claude_5h' ||
-      slotKey === 'claude_weekly'
-    ) {
-      return 'quota';
+  function resolveActiveHoverTarget(telemetry) {
+    const settings = telemetry?.settings || {};
+    const hoverMode = normalizeCapsuleHoverMode(settings.capsuleHoverMode);
+    if (hoverMode === 'off') {
+      return { active: false, isSlot: false, slotKey: '', layout: null };
     }
-    return 'metric';
+    if (hoverMode === 'slot') {
+      if (!activeHoverSlotKey) {
+        return { active: false, isSlot: true, slotKey: '', layout: null };
+      }
+      const layout = resolveEffectiveSlotHoverLayout(activeHoverSlotKey, settings);
+      return {
+        active: layout.blocks.length > 0,
+        isSlot: true,
+        slotKey: activeHoverSlotKey,
+        layout,
+      };
+    }
+    const layout = resolveEffectivePanoramaHoverLayout(settings);
+    return {
+      active: layout.blocks.length > 0,
+      isSlot: false,
+      slotKey: '',
+      layout,
+    };
   }
 
-  function mapSlotToQuotaFamily(slotKey) {
-    if (slotKey === 'gemini_quota' || slotKey === 'gemini_5h' || slotKey === 'gemini_weekly') {
-      return 'gemini';
-    }
-    if (slotKey === 'claude_quota' || slotKey === 'claude_5h' || slotKey === 'claude_weekly') {
-      return 'claude';
-    }
-    if (slotKey === 'argon_weekly') return 'argon';
-    return '';
+  function getHoverConsRevision(telemetry) {
+    return Number(telemetry?.consumption?.revision ?? telemetry?.usageRevision ?? 0);
   }
 
-  function mapSlotToMetricKey(slotKey) {
-    return slotKey === 'cost' ? 'step_cost' : slotKey;
+  function getHoverConsCacheKey(telemetry, range) {
+    const epId = String(telemetry?.endpoint?.id || 'local');
+    const rev = getHoverConsRevision(telemetry);
+    return `${epId}|${rev}|${range}`;
+  }
+
+  function setHoverConsCacheEntry(cacheKey, entry) {
+    if (hoverConsCache.has(cacheKey)) {
+      hoverConsCache.delete(cacheKey);
+    }
+    hoverConsCache.set(cacheKey, entry);
+    while (hoverConsCache.size > MAX_HOVER_CONS_CACHE) {
+      const oldest = hoverConsCache.keys().next().value;
+      if (oldest === undefined) break;
+      hoverConsCache.delete(oldest);
+    }
+  }
+
+  function collectHoverConsumptionState(telemetry, layout, requiredRanges) {
+    const byRange = {};
+    const loading = {};
+    if (!telemetry || !Array.isArray(requiredRanges) || requiredRanges.length === 0) {
+      return { byRange, loading };
+    }
+    const needsModels = doesHoverLayoutNeedModelBreakdown(layout, telemetry?.settings);
+    const missingRanges = [];
+
+    for (const range of requiredRanges) {
+      const cacheKey = getHoverConsCacheKey(telemetry, range);
+      const cached = hoverConsCache.get(cacheKey);
+      const hasNeededModels = !needsModels || cached?.hasModelBreakdown === true;
+      if (cached && hasNeededModels) {
+        byRange[range] = cached;
+        continue;
+      }
+      const preset = telemetry.consumption?.presets?.[range];
+      const hasWarmPresetModels =
+        telemetry.consumption?.selectedRange?.key === range && Array.isArray(telemetry.modelBreakdown);
+      if (preset?.account && (!needsModels || hasWarmPresetModels)) {
+        byRange[range] = {
+          account: preset.account,
+          modelBreakdown: hasWarmPresetModels ? telemetry.modelBreakdown : [],
+          hasModelBreakdown: hasWarmPresetModels,
+        };
+        continue;
+      }
+      missingRanges.push(range);
+      loading[range] = true;
+    }
+
+    if (missingRanges.length > 0 && tooltipOpen && !isDisposed()) {
+      const epId = String(telemetry?.endpoint?.id || 'local');
+      const rev = getHoverConsRevision(telemetry);
+      const ingestRangeMap = (rawMap, { includeModels = false } = {}) => {
+        if (!rawMap || typeof rawMap !== 'object') return;
+        for (const [pKey, pVal] of Object.entries(rawMap)) {
+          if (!HOVER_CONSUMPTION_RANGES.includes(pKey) || !pVal || typeof pVal !== 'object') {
+            continue;
+          }
+          const pCacheKey = `${epId}|${rev}|${pKey}`;
+          const prev = hoverConsCache.get(pCacheKey);
+          const hasModelsInSlice = includeModels && Array.isArray(pVal.modelBreakdown);
+          setHoverConsCacheEntry(pCacheKey, {
+            account: pVal.account || null,
+            modelBreakdown: hasModelsInSlice ? pVal.modelBreakdown : prev?.modelBreakdown || [],
+            hasModelBreakdown: hasModelsInSlice || Boolean(prev?.hasModelBreakdown),
+          });
+        }
+      };
+      if (needsModels) {
+        for (const range of missingRanges) {
+          const reqKey = `cons:${epId}|${rev}|${range}`;
+          if (hoverConsInFlight.has(reqKey)) continue;
+          const params = new URLSearchParams({ scope: 'consumption', range });
+          const req = queryTelemetry(
+            params,
+            `hover-cons:${range}`,
+            captureEndpointContext(() => !isDisposed())
+          )
+            .then((resp) => {
+              if (!resp || isDisposed()) return;
+              ingestRangeMap(resp.ranges, { includeModels: true });
+              ingestRangeMap(resp.consumption?.presets, { includeModels: false });
+              const rangeSlice = resp.ranges?.[range] || null;
+              const acct =
+                resp.consumption?.account ||
+                rangeSlice?.account ||
+                resp.consumption?.presets?.[range]?.account ||
+                null;
+              const models = Array.isArray(resp.modelBreakdown)
+                ? resp.modelBreakdown
+                : Array.isArray(rangeSlice?.modelBreakdown)
+                  ? rangeSlice.modelBreakdown
+                  : [];
+              setHoverConsCacheEntry(`${epId}|${rev}|${range}`, {
+                account: acct,
+                modelBreakdown: models,
+                hasModelBreakdown: true,
+              });
+              if (tooltipOpen && !isDisposed()) {
+                renderHoverWidgets();
+                positionFloatingElements();
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              hoverConsInFlight.delete(reqKey);
+            });
+          hoverConsInFlight.set(reqKey, req);
+        }
+      } else {
+        const reqKey = `presets:${epId}|${rev}`;
+        if (!hoverConsInFlight.has(reqKey)) {
+          const params = new URLSearchParams({ scope: 'consumption-presets' });
+          const req = queryTelemetry(
+            params,
+            'hover-cons:presets',
+            captureEndpointContext(() => !isDisposed())
+          )
+            .then((resp) => {
+              if (!resp || isDisposed()) return;
+              const hasRangesMap = Boolean(resp.ranges && typeof resp.ranges === 'object');
+              ingestRangeMap(hasRangesMap ? resp.ranges : resp.consumption?.presets, {
+                includeModels: hasRangesMap,
+              });
+              for (const range of missingRanges) {
+                const rCacheKey = `${epId}|${rev}|${range}`;
+                if (!hoverConsCache.has(rCacheKey)) {
+                  setHoverConsCacheEntry(rCacheKey, {
+                    account: null,
+                    modelBreakdown: [],
+                    hasModelBreakdown: false,
+                  });
+                }
+              }
+              if (tooltipOpen && !isDisposed()) {
+                renderHoverWidgets();
+                positionFloatingElements();
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              hoverConsInFlight.delete(reqKey);
+            });
+          hoverConsInFlight.set(reqKey, req);
+        }
+      }
+    }
+
+    return { byRange, loading };
   }
 
   function getManagedCapsuleButtons() {
@@ -317,8 +476,7 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
   );
 
   const hoverWidgetsContainer = h('div', { className: 'wm-hover-widgets' });
-  const singleSlotContainer = h('div', { className: 'wm-hover-widgets wm-hover-single-slot', hidden: true });
-  const hoverWidgetHost = createDynamicWidgetHost({
+  const hoverWidgetHost = createHoverCanvasHost({
     containerEl: hoverWidgetsContainer,
     mode: 'hover',
     hoverInteractive: true,
@@ -354,29 +512,6 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
     [hoverUpdateBar, hoverWidgetsContainer]
   );
 
-  function ensureSingleSlotContainerAttached(attached) {
-    if (attached) {
-      if (singleSlotContainer.parentNode !== hoverTipEl) {
-        hoverTipEl.appendChild(singleSlotContainer);
-      }
-      patchAttr(singleSlotContainer, 'hidden', false);
-    } else {
-      patchAttr(singleSlotContainer, 'hidden', true);
-      if (singleSlotContainer.parentNode === hoverTipEl) {
-        hoverTipEl.removeChild(singleSlotContainer);
-      }
-    }
-  }
-
-  function destroySingleSlotWidget() {
-    if (singleSlotWidget) {
-      singleSlotWidget.destroy?.();
-      singleSlotWidget = null;
-    }
-    singleSlotKind = '';
-    singleSlotContainer.textContent = '';
-  }
-
   function setHoveredSlot(slotKey, slotEl = null) {
     const nextKey = String(slotKey || '').trim();
     const prevSlotEl = activeHoverSlotEl;
@@ -395,6 +530,10 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
       }
     }
     syncActiveSlotHighlight();
+    if (changed && tooltipOpen && !canOpenHoverTooltip()) {
+      setTooltipOpen(false);
+      return;
+    }
     if (shouldMorph) {
       hoverMotion.morphFrom(fromRect, {
         contentEls: getHoverContentEls(),
@@ -506,9 +645,7 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
   });
 
   function getHoverContentEls() {
-    return getEffectiveCapsuleHoverMode() === 'slot' && activeHoverSlotKey
-      ? [singleSlotContainer]
-      : [hoverWidgetsContainer];
+    return [hoverWidgetsContainer];
   }
 
   function getMultiContentEls() {
@@ -769,16 +906,13 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
 
   function canOpenHoverTooltip() {
     const curTel = telemetryStore.getState().telemetry;
-    const hoverMode = normalizeCapsuleHoverMode(curTel?.settings?.capsuleHoverMode);
-    const hoverMods = normalizeClientHoverModules(curTel?.settings?.hoverModules);
+    const target = resolveActiveHoverTarget(curTel);
     const curUpdateMode = normalizeClientUpdateMode(
       curTel?.settings?.pluginUpdateMode,
       curTel?.settings?.autoUpdatePlugin
     );
     const hasUpd = Boolean(curTel?.cloudStatus?.updateAvailable) && curUpdateMode !== 'off';
-    if (hoverMode === 'off') return hasUpd;
-    if (hoverMode === 'slot') return Boolean(activeHoverSlotKey) || hasUpd;
-    return hoverMods.length > 0 || hasUpd;
+    return target.active || hasUpd;
   }
 
   function setTooltipOpen(
@@ -951,79 +1085,64 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
   function renderHoverWidgets() {
     const { telemetry, minuteTick } = telemetryStore.getState();
     const tick = Number(minuteTick || Math.floor(Date.now() / 30000));
-    const hoverMode = getEffectiveCapsuleHoverMode();
     const interactive = isHoverInteractiveEnabled();
+    const target = resolveActiveHoverTarget(telemetry);
+
+    if (!target.active || !target.layout) {
+      patchClasses(hoverTipEl, {
+        'is-interactive': interactive,
+        'is-single-slot': false,
+        'is-single-metric': false,
+        'is-hover-narrow': false,
+        'is-hover-medium': false,
+        'is-hover-wide': false,
+      });
+      patchClasses(hoverWidgetsContainer, { 'wm-hover-single-slot': false });
+      patchAttr(hoverWidgetsContainer, 'hidden', true);
+      hoverWidgetHost.pauseTickers();
+      return;
+    }
+
+    const layout = target.layout;
+    const effectiveWidth = resolveEffectiveHoverWidthMode(layout);
+    const isSingleMetricCard =
+      target.isSlot &&
+      (layout.isDefaultSingleMetric === true ||
+        (layout.blocks.length === 1 &&
+          layout.blocks[0]?.type === 'metrics' &&
+          (Array.isArray(layout.metrics) ? layout.metrics.length : 1) <= 1));
+
     patchClasses(hoverTipEl, {
       'is-interactive': interactive,
-      'is-single-slot': hoverMode === 'slot' && Boolean(activeHoverSlotKey),
+      'is-single-slot': target.isSlot,
+      'is-single-metric': isSingleMetricCard,
+      'is-hover-narrow': effectiveWidth === 'narrow',
+      'is-hover-medium': effectiveWidth === 'medium',
+      'is-hover-wide': effectiveWidth === 'wide',
     });
+    patchClasses(hoverWidgetsContainer, { 'wm-hover-single-slot': target.isSlot });
+    patchAttr(hoverWidgetsContainer, 'hidden', false);
 
-    if (hoverMode === 'slot' && activeHoverSlotKey) {
-      const targetKind = resolveSlotHoverKind(activeHoverSlotKey);
-      patchAttr(hoverWidgetsContainer, 'hidden', true);
-      ensureSingleSlotContainerAttached(true);
-      hoverWidgetHost.pauseTickers();
-
-      if (singleSlotKind !== targetKind) {
-        destroySingleSlotWidget();
-        singleSlotKind = targetKind;
-        if (targetKind === 'ctx') {
-          singleSlotWidget = ContextWindowWidget({
-            mode: 'hover',
-            singleSlot: true,
-            interactiveInspector: false,
-            hoverInteractive: true,
-            isVisibleFn: () => Boolean(tooltipOpen && !isDisposed()),
-            getCtxAgentId: resolveHoverCtxAgentId,
-            setCtxAgentId: handleHoverCtxAgentSelect,
-            onLayoutChange: (meta) => {
-              if (tooltipOpen && !isDisposed()) {
-                morphHoverLayoutChange(meta);
-              }
-            },
-          });
-          singleSlotContainer.appendChild(singleSlotWidget.el);
-        } else if (targetKind === 'quota') {
-          singleSlotWidget = QuotaPoolsWidget({
-            mode: 'hover',
-            compactHover: true,
-            hoverInteractive: true,
-            filterPoolFamily: mapSlotToQuotaFamily(activeHoverSlotKey),
-          });
-          singleSlotContainer.appendChild(singleSlotWidget.el);
-        } else {
-          singleSlotWidget = MetricMatrixWidget({
-            mode: 'hover',
-            singleMetricKey: mapSlotToMetricKey(activeHoverSlotKey),
-          });
-          singleSlotContainer.appendChild(singleSlotWidget.el);
-        }
-      }
-
-      if (targetKind === 'quota') {
-        singleSlotWidget?.refs?.setFilterPoolFamily?.(mapSlotToQuotaFamily(activeHoverSlotKey));
-      } else if (targetKind === 'metric') {
-        singleSlotWidget?.refs?.setSingleMetricKey?.(mapSlotToMetricKey(activeHoverSlotKey));
-      }
-      patchClasses(hoverTipEl, { 'is-single-metric': targetKind === 'metric' });
-      singleSlotWidget?.refs?.update?.({ data: telemetry, minuteTick: tick });
-      return;
+    const scopedSettings = buildScopedHoverSettings(telemetry?.settings, layout, {
+      isSlot: target.isSlot,
+    });
+    const requiredRanges = getRequiredHoverConsumptionRanges(layout, telemetry?.settings);
+    let scopedData = telemetry ? { ...telemetry, settings: scopedSettings } : telemetry;
+    if (scopedData && requiredRanges.length > 0) {
+      const { byRange, loading } = collectHoverConsumptionState(telemetry, layout, requiredRanges);
+      scopedData = {
+        ...scopedData,
+        hoverConsumptionByRange: byRange,
+        hoverConsumptionLoading: loading,
+      };
     }
 
-    patchClasses(hoverTipEl, { 'is-single-metric': false });
-    ensureSingleSlotContainerAttached(false);
-    if (hoverMode === 'off') {
-      patchAttr(hoverWidgetsContainer, 'hidden', true);
-      hoverWidgetHost.pauseTickers();
-      return;
-    }
-
-    const keys = normalizeClientHoverModules(telemetry?.settings?.hoverModules);
-    patchAttr(hoverWidgetsContainer, 'hidden', keys.length === 0);
     hoverWidgetHost.update({
-      moduleKeys: keys,
-      data: telemetry,
+      blocks: layout.blocks,
+      data: scopedData,
       minuteTick: tick,
+      filterPoolFamily: target.isSlot ? mapSlotKeyToDefaultQuotaFamily(target.slotKey) : '',
+      widthMode: effectiveWidth,
     });
   }
 
@@ -1080,22 +1199,16 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
 
   }
   function syncHoverAvailability(keys, showUpdatePrompt) {
-    const hoverMode = getEffectiveCapsuleHoverMode();
-    if (hoverMode === 'off') {
+    const curTel = telemetryStore.getState().telemetry;
+    const target = resolveActiveHoverTarget(curTel);
+    if (!target.active) {
       patchAttr(hoverWidgetsContainer, 'hidden', true);
-      ensureSingleSlotContainerAttached(false);
-      if (!showUpdatePrompt && tooltipOpen) setTooltipOpen(false, { immediate: true, skipRecordClosed: true });
+      if (!showUpdatePrompt && tooltipOpen) {
+        setTooltipOpen(false, { immediate: true, skipRecordClosed: true });
+      }
       return;
     }
-    if (hoverMode === 'slot') {
-      patchAttr(hoverWidgetsContainer, 'hidden', true);
-      ensureSingleSlotContainerAttached(Boolean(activeHoverSlotKey));
-      if (!activeHoverSlotKey && !showUpdatePrompt && tooltipOpen) setTooltipOpen(false, { immediate: true, skipRecordClosed: true });
-      return;
-    }
-    ensureSingleSlotContainerAttached(false);
-    patchAttr(hoverWidgetsContainer, 'hidden', keys.length === 0);
-    if (keys.length === 0 && !showUpdatePrompt && tooltipOpen) setTooltipOpen(false, { immediate: true, skipRecordClosed: true });
+    patchAttr(hoverWidgetsContainer, 'hidden', false);
   }
   function refreshLocale() {
     patchAttr(multiPanelEl, 'aria-label', t('multi.ariaDialog'));
@@ -1128,7 +1241,10 @@ export function createOverlayPanels({ capsuleBtn, multiBtn, topbarUpdateBtn, zon
   scope.add(() => multiRunningWidget.destroy());
   scope.add(() => multiScrollbar.destroy());
   scope.add(() => hoverWidgetHost.destroy());
-  scope.add(() => destroySingleSlotWidget());
+  scope.add(() => {
+    hoverConsCache.clear();
+    hoverConsInFlight.clear();
+  });
   scope.add(() => appInstance?.destroy());
   return {
     elements: { popoverEl, hoverTipEl, multiPanelEl },

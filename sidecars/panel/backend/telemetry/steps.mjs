@@ -301,6 +301,7 @@ export function enrichActiveConversationSteps(
       latestMetricStep = st;
     }
   }
+  const turnCount = mediaByTurn.size;
   const lastKnownTtftSec = findLastValidStepTtft(enrichedActiveSteps);
   const lastKnownTokPerSec = findLastValidStepTokPerSec(enrichedActiveSteps);
   const sessionAvgTokPerSec = roundMetric(sessionSpeed.avgTokPerSec);
@@ -310,6 +311,7 @@ export function enrichActiveConversationSteps(
     latestEnriched,
     latestMetricStep,
     realStepCount,
+    turnCount,
     lastKnownTtftSec,
     lastKnownTokPerSec,
     sessionSpeed,

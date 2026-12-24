@@ -1,49 +1,82 @@
 /**
- * @fileoverview Hover module and metric editing, overview-following and live preview.
+ * @fileoverview Hover panorama & per-slot hover customization with live pure-canvas
+ * composable block preview (`HoverSettingsSection.js`).
  */
 import {
   getMetricRowsOptions,
   getMetricTextModeOptions,
   isSameList,
   isSameSizeMap,
-  hasUnusedOption,
   createCanvasAddSlot,
   createMetricOverflowStrip,
 } from './structurePreviewControls.js';
-import { h, patchAttr, patchText } from '../../core/domPatch.js';
+import { h, patchAttr, patchClasses, patchText } from '../../core/domPatch.js';
 import { t } from '../../i18n/index.js';
-import { getOverviewMetricOptions } from '../../registries/metricRegistry.js';
-import { createDynamicWidgetHost, getOverviewModuleOptions } from '../../registries/widgetRegistry.js';
 import {
+  getCapsuleMetricOptions,
+  getOverviewMetricOptions,
+} from '../../registries/metricRegistry.js';
+import { getOverviewModuleOptions } from '../../registries/widgetRegistry.js';
+import { createHoverCanvasHost } from '../../components/widgets/HoverCanvasHost.js';
+import {
+  DEFAULT_HOVER_BLOCKS,
   DEFAULT_HOVER_METRICS as DEFAULT_CLIENT_HOVER_METRICS,
   DEFAULT_HOVER_METRIC_ROWS as DEFAULT_CLIENT_HOVER_METRIC_ROWS,
   DEFAULT_HOVER_METRIC_SIZES as DEFAULT_CLIENT_HOVER_METRIC_SIZES,
   DEFAULT_HOVER_METRIC_TEXT_MODE as DEFAULT_CLIENT_HOVER_METRIC_TEXT_MODE,
   DEFAULT_HOVER_MODULES as DEFAULT_CLIENT_HOVER_MODULES,
   DEFAULT_HOVER_MODULE_CONFIGS as DEFAULT_CLIENT_HOVER_MODULE_CONFIGS,
+  DEFAULT_HOVER_SLOT_LAYOUTS,
   DEFAULT_HOVER_SYNC_OVERVIEW_METRICS as DEFAULT_CLIENT_HOVER_SYNC_OVERVIEW_METRICS,
+  DEFAULT_HOVER_WIDTH_MODE,
+  MAX_HOVER_BLOCKS,
   MAX_OVERVIEW_METRICS as MAX_CLIENT_OVERVIEW_METRICS,
+  buildScopedHoverSettings,
   cloneDefaultHoverModuleConfigs,
   deriveMetricCardStyleFromLayout as deriveClientMetricCardStyle,
+  extractPanelModulesFromHoverBlocks,
+  getHoverWidthCapacity,
+  isHoverPanelBlockType,
+  mapSlotKeyToDefaultQuotaFamily,
+  normalizeHoverBlocks,
   normalizeHoverMetricRows as normalizeClientHoverMetricRows,
   normalizeHoverMetricSizes as normalizeClientHoverMetricSizes,
   normalizeHoverMetricTextMode as normalizeClientHoverMetricTextMode,
   normalizeHoverMetrics as normalizeClientHoverMetrics,
   normalizeHoverModules as normalizeClientHoverModules,
   normalizeHoverModuleConfigs,
+  normalizeHoverSlotLayouts,
   normalizeHoverSyncOverviewMetrics as normalizeClientHoverSyncOverviewMetrics,
+  normalizeHoverWidthMode,
   normalizeModuleConfigs,
+  normalizeSingleSlotHoverLayout,
   packMetricBentoLayout as packClientMetricBentoLayout,
+  resolveEffectiveHoverWidthMode,
   resolveEffectiveModuleConfigs,
+  resolveEffectivePanoramaHoverLayout,
+  resolveEffectiveSlotHoverLayout,
   resolveMetricStageFamilyForKey,
 } from '../../../shared/settings-normalization.mjs';
 import { resolveOverlayCtxInspectorAgentId } from '../../domain/telemetrySelectors.js';
 import { applyCanvasSlotSelection } from '../../components/settings/CanvasSlotMenu.js';
 import { CollapsibleSection } from '../../components/settings/CollapsibleSection.js';
 import { StageRuleEditor } from '../../components/settings/StageRuleEditor.js';
+import { CustomSelect } from '../../components/ui/CustomSelect.js';
 import { SegmentedControl } from '../../components/ui/SegmentedControl.js';
 import { ToggleSwitch } from '../../components/ui/ToggleSwitch.js';
+import { createHoverBlockEditor } from './hoverBlockEditor.js';
 import { createModuleSubEditor } from './moduleSubEditor.js';
+
+const PANORAMA_TARGET_KEY = 'panorama';
+
+function getHoverWidthModeOptions() {
+  return [
+    { value: 'auto', label: t('settings.str.hoverWidthAuto') },
+    { value: 'narrow', label: t('settings.str.hoverWidthNarrow') },
+    { value: 'medium', label: t('settings.str.hoverWidthMedium') },
+    { value: 'wide', label: t('settings.str.hoverWidthWide') },
+  ];
+}
 
 export function HoverSettingsSection({
   canvasMenu,
@@ -54,59 +87,163 @@ export function HoverSettingsSection({
   onLayoutChange,
   overviewSettings,
   getContextAgentMode,
+  getMountedCapsuleSlots = () => [],
+  getQuotas = () => null,
+  getPromptCacheAlertEnabled = () => false,
   sharedStyleBus = null,
 }) {
   let visible = false;
+  let selectedTarget = PANORAMA_TARGET_KEY;
   let draftHoverModules = [...DEFAULT_CLIENT_HOVER_MODULES];
+  let draftHoverBlocks = DEFAULT_HOVER_BLOCKS;
+  let draftHoverWidthMode = DEFAULT_HOVER_WIDTH_MODE;
+  let draftHoverSlotLayouts = { ...DEFAULT_HOVER_SLOT_LAYOUTS };
   let draftHoverSyncOverview = DEFAULT_CLIENT_HOVER_SYNC_OVERVIEW_METRICS;
   let draftHoverMetricRows = DEFAULT_CLIENT_HOVER_METRIC_ROWS;
   let draftHoverMetricSizes = { ...DEFAULT_CLIENT_HOVER_METRIC_SIZES };
   let draftHoverMetricTextMode = DEFAULT_CLIENT_HOVER_METRIC_TEXT_MODE;
   let draftHoverMetrics = [...DEFAULT_CLIENT_HOVER_METRICS];
   let draftHoverModuleConfigs = cloneDefaultHoverModuleConfigs();
-  // --- Pane 2: 鼠标悬浮窗 (`hover`) ---
+
   const hoverWidgetsContainerEl = h('div', { className: 'wm-hover-widgets' });
   const hoverPreviewTipEl = h('div', { className: 'wm-hover-tip is-preview' }, [
     hoverWidgetsContainerEl,
   ]);
 
-  function getEffectiveHoverMetricRows() {
-    return draftHoverSyncOverview ? overviewSettings.getMetricDraft().overviewMetricRows : draftHoverMetricRows;
+  function isEditingPanorama() {
+    return selectedTarget === PANORAMA_TARGET_KEY;
   }
 
-  function getEffectiveHoverMetricSizes() {
-    return draftHoverSyncOverview ? overviewSettings.getMetricDraft().overviewMetricSizes : draftHoverMetricSizes;
+  function getCombinedSettingsSnapshot() {
+    const ovMetric = overviewSettings.getMetricDraft();
+    return {
+      hoverModules: draftHoverModules,
+      hoverBlocks: draftHoverBlocks,
+      hoverWidthMode: draftHoverWidthMode,
+      hoverSlotLayouts: draftHoverSlotLayouts,
+      hoverSyncOverviewMetrics: draftHoverSyncOverview,
+      hoverMetricRows: draftHoverMetricRows,
+      hoverMetricSizes: draftHoverMetricSizes,
+      hoverMetricTextMode: draftHoverMetricTextMode,
+      hoverMetrics: draftHoverMetrics,
+      hoverModuleConfigs: draftHoverModuleConfigs,
+      overviewMetricRows: ovMetric.overviewMetricRows,
+      overviewMetricSizes: ovMetric.overviewMetricSizes,
+      overviewMetricTextMode: ovMetric.overviewMetricTextMode,
+      overviewMetrics: ovMetric.overviewMetrics,
+      overviewModuleConfigs: overviewSettings.getModuleConfigsDraft(),
+    };
   }
 
-  function getEffectiveHoverMetricTextMode() {
-    return draftHoverSyncOverview ? overviewSettings.getMetricDraft().overviewMetricTextMode : draftHoverMetricTextMode;
+  function getActiveTargetLayout() {
+    const snap = getCombinedSettingsSnapshot();
+    if (isEditingPanorama()) {
+      const resolved = resolveEffectivePanoramaHoverLayout(snap);
+      return {
+        ...resolved,
+        isPanorama: true,
+        isCustom: draftHoverBlocks !== null,
+      };
+    }
+    const resolved = resolveEffectiveSlotHoverLayout(selectedTarget, snap);
+    return {
+      ...resolved,
+      isPanorama: false,
+    };
   }
 
-  function getEffectiveHoverMetrics() {
-    return draftHoverSyncOverview ? overviewSettings.getMetricDraft().overviewMetrics : draftHoverMetrics;
+  function getActiveMetricRows() {
+    return getActiveTargetLayout().metricRows;
   }
 
-  function getEffectiveHoverLayout() {
+  function getActiveMetricSizes() {
+    return getActiveTargetLayout().metricSizes;
+  }
+
+  function getActiveMetricTextMode() {
+    return getActiveTargetLayout().metricTextMode;
+  }
+
+  function getActiveMetrics() {
+    return getActiveTargetLayout().metrics;
+  }
+
+  function getActiveBentoLayout() {
+    const active = getActiveTargetLayout();
+    const { maxMetricCols } = getHoverWidthCapacity(resolveEffectiveHoverWidthMode(active));
     return packClientMetricBentoLayout({
-      rows: getEffectiveHoverMetricRows(),
-      metrics: getEffectiveHoverMetrics(),
-      sizes: getEffectiveHoverMetricSizes(),
+      rows: active.metricRows,
+      metrics: active.metrics,
+      sizes: active.metricSizes,
+      maxCols: maxMetricCols,
     });
   }
 
-  const commitHoverMetricSizes = (nextSizes) => {
+  function mutateActiveSlotLayout(updater, { previewOnly = false } = {}) {
+    const slotKey = selectedTarget;
+    const current = resolveEffectiveSlotHoverLayout(slotKey, getCombinedSettingsSnapshot());
+    const baseEntry = {
+      blocks: [...current.blocks],
+      widthMode: current.widthMode,
+      metrics: [...current.metrics],
+      metricRows: current.metricRows,
+      metricSizes: { ...current.metricSizes },
+      metricTextMode: current.metricTextMode,
+      moduleConfigs: normalizeModuleConfigs(current.moduleConfigs),
+    };
+    const rawNext = typeof updater === 'function' ? updater(baseEntry) : { ...baseEntry, ...updater };
+    const normalized = normalizeSingleSlotHoverLayout(slotKey, rawNext);
+    if (!normalized) return;
+    draftHoverSlotLayouts = {
+      ...draftHoverSlotLayouts,
+      [slotKey]: normalized,
+    };
+    if (previewOnly) {
+      return;
+    }
+    sharedStyleBus?.markCustomMutated?.();
+    syncHoverSectionMeta();
+    onLayoutChange?.();
+    void persistStructurePatch(hoverSection, {
+      hoverSlotLayouts: { ...draftHoverSlotLayouts },
+    });
+  }
+
+  function commitActiveBlocks(nextBlocks) {
+    const normalized = normalizeHoverBlocks(nextBlocks) || [];
+    if (!isEditingPanorama()) {
+      mutateActiveSlotLayout((entry) => ({ ...entry, blocks: normalized }));
+      return;
+    }
+    draftHoverBlocks = normalized;
+    draftHoverModules = extractPanelModulesFromHoverBlocks(normalized);
+    sharedStyleBus?.markCustomMutated?.();
+    syncHoverSectionMeta();
+    onLayoutChange?.();
+    void persistStructurePatch(hoverSection, {
+      hoverBlocks: draftHoverBlocks,
+      hoverModules: draftHoverModules,
+    });
+  }
+
+  const commitActiveMetricSizes = (nextSizes) => {
     const normalized = normalizeClientHoverMetricSizes(nextSizes);
+    if (!isEditingPanorama()) {
+      mutateActiveSlotLayout((entry) => ({ ...entry, metricSizes: normalized }));
+      return;
+    }
     if (draftHoverSyncOverview) {
       overviewSettings.applyMetricDraftPatch({ sizes: normalized });
       syncHoverSectionMeta();
       onLayoutChange?.();
+      const ov = overviewSettings.getMetricDraft();
       void persistStructurePatch(hoverSection, {
-        overviewMetricRows: overviewSettings.getMetricDraft().overviewMetricRows,
-        overviewMetricSizes: { ...overviewSettings.getMetricDraft().overviewMetricSizes },
+        overviewMetricRows: ov.overviewMetricRows,
+        overviewMetricSizes: { ...ov.overviewMetricSizes },
         overviewMetricStyle: deriveClientMetricCardStyle(
-          overviewSettings.getMetricDraft().overviewMetricRows,
-          overviewSettings.getMetricDraft().overviewMetrics,
-          overviewSettings.getMetricDraft().overviewMetricSizes
+          ov.overviewMetricRows,
+          ov.overviewMetrics,
+          ov.overviewMetricSizes
         ),
       });
     } else {
@@ -125,20 +262,29 @@ export function HoverSettingsSection({
     }
   };
 
-  const commitHoverMetricsOrder = (nextMetrics) => {
+  const commitActiveMetricsOrder = (nextMetrics) => {
     const normalized = normalizeClientHoverMetrics(nextMetrics);
+    if (!isEditingPanorama()) {
+      mutateActiveSlotLayout((entry) => ({
+        ...entry,
+        metrics: normalized,
+        metricSizes: normalizeClientHoverMetricSizes(entry.metricSizes, normalized),
+      }));
+      return;
+    }
     if (draftHoverSyncOverview) {
       overviewSettings.applyMetricDraftPatch({ metrics: normalized });
       syncHoverSectionMeta();
       onLayoutChange?.();
+      const ov = overviewSettings.getMetricDraft();
       void persistStructurePatch(hoverSection, {
-        overviewMetrics: overviewSettings.getMetricDraft().overviewMetrics,
-        overviewMetricRows: overviewSettings.getMetricDraft().overviewMetricRows,
-        overviewMetricSizes: { ...overviewSettings.getMetricDraft().overviewMetricSizes },
+        overviewMetrics: ov.overviewMetrics,
+        overviewMetricRows: ov.overviewMetricRows,
+        overviewMetricSizes: { ...ov.overviewMetricSizes },
         overviewMetricStyle: deriveClientMetricCardStyle(
-          overviewSettings.getMetricDraft().overviewMetricRows,
-          overviewSettings.getMetricDraft().overviewMetrics,
-          overviewSettings.getMetricDraft().overviewMetricSizes
+          ov.overviewMetricRows,
+          ov.overviewMetrics,
+          ov.overviewMetricSizes
         ),
       });
     } else {
@@ -158,16 +304,12 @@ export function HoverSettingsSection({
     }
   };
 
-  function commitHoverModules(nextModules) {
-    draftHoverModules = normalizeClientHoverModules(nextModules);
-    sharedStyleBus?.markCustomMutated?.();
-    syncHoverSectionMeta();
-    onLayoutChange?.();
-    void persistStructurePatch(hoverSection, { hoverModules: draftHoverModules });
-  }
-
-  function commitHoverModuleConfigs(nextConfigs) {
+  function commitActiveModuleConfigs(nextConfigs) {
     const normalized = normalizeModuleConfigs(nextConfigs);
+    if (!isEditingPanorama()) {
+      mutateActiveSlotLayout((entry) => ({ ...entry, moduleConfigs: normalized }));
+      return;
+    }
     sharedStyleBus?.markCustomMutated?.();
     if (draftHoverSyncOverview) {
       overviewSettings.applyModuleConfigsDraft(normalized);
@@ -182,12 +324,16 @@ export function HoverSettingsSection({
     }
   }
 
-  function commitHoverMetricCardOverride(metricKey, partial) {
-    const eff = resolveEffectiveModuleConfigs('hover', {
-      hoverSyncOverviewMetrics: draftHoverSyncOverview,
-      overviewModuleConfigs: overviewSettings.getModuleConfigsDraft(),
-      hoverModuleConfigs: draftHoverModuleConfigs,
+  function getEffectiveActiveModuleConfigs() {
+    const active = getActiveTargetLayout();
+    return resolveEffectiveModuleConfigs('hover', {
+      hoverSyncOverviewMetrics: false,
+      hoverModuleConfigs: active.moduleConfigs,
     });
+  }
+
+  function commitActiveMetricCardOverride(metricKey, partial) {
+    const eff = getEffectiveActiveModuleConfigs();
     const prevCard = eff.metrics?.cardOverrides?.[metricKey] || {};
     const nextCard = { ...prevCard, ...partial };
     if (!nextCard.textMode || nextCard.textMode === 'default') delete nextCard.textMode;
@@ -195,7 +341,7 @@ export function HoverSettingsSection({
     const nextOverrides = { ...(eff.metrics?.cardOverrides || {}) };
     if (Object.keys(nextCard).length === 0) delete nextOverrides[metricKey];
     else nextOverrides[metricKey] = nextCard;
-    commitHoverModuleConfigs({
+    commitActiveModuleConfigs({
       ...eff,
       metrics: { cardOverrides: nextOverrides },
     });
@@ -203,14 +349,16 @@ export function HoverSettingsSection({
 
   const subEditor = createModuleSubEditor({
     mode: 'hover',
-    getDraft: () => ({
-      hoverSyncOverviewMetrics: draftHoverSyncOverview,
-      overviewModuleConfigs: overviewSettings.getModuleConfigsDraft(),
-      hoverModuleConfigs: draftHoverModuleConfigs,
-      metricStageRules: sharedStyleBus?.getMetricStageRules?.() || {},
-      contextChannelColors: sharedStyleBus?.getContextChannelColors?.() || {},
-    }),
-    commitModuleConfigs: commitHoverModuleConfigs,
+    getDraft: () => {
+      const active = getActiveTargetLayout();
+      return {
+        hoverSyncOverviewMetrics: false,
+        hoverModuleConfigs: active.moduleConfigs,
+        metricStageRules: sharedStyleBus?.getMetricStageRules?.() || {},
+        contextChannelColors: sharedStyleBus?.getContextChannelColors?.() || {},
+      };
+    },
+    commitModuleConfigs: commitActiveModuleConfigs,
     previewStageRule: (rules) => sharedStyleBus?.previewMetricStageRules?.(rules),
     commitStageRule: (rules) => sharedStyleBus?.commitMetricStageRules?.(hoverSection, rules),
     previewChannelColor: (colors) => sharedStyleBus?.previewContextChannelColors?.(colors),
@@ -220,16 +368,12 @@ export function HoverSettingsSection({
   });
 
   function openHoverMetricMenu(metricKey, anchorEl) {
-    const metrics = getEffectiveHoverMetrics();
+    const metrics = getActiveMetrics();
     const fullIdx = metrics.indexOf(metricKey);
     if (fullIdx < 0) return;
     const disposers = [];
     const afterContent = [];
-    const eff = resolveEffectiveModuleConfigs('hover', {
-      hoverSyncOverviewMetrics: draftHoverSyncOverview,
-      overviewModuleConfigs: overviewSettings.getModuleConfigsDraft(),
-      hoverModuleConfigs: draftHoverModuleConfigs,
-    });
+    const eff = getEffectiveActiveModuleConfigs();
     const cardCfg = eff.metrics?.cardOverrides?.[metricKey] || {};
 
     const cardTextSeg = SegmentedControl({
@@ -239,7 +383,7 @@ export function HoverSettingsSection({
         { value: 'default', label: t('settings.str.cardTextFollow') },
         ...getMetricTextModeOptions(),
       ],
-      onUpdateModelValue: (val) => commitHoverMetricCardOverride(metricKey, { textMode: val }),
+      onUpdateModelValue: (val) => commitActiveMetricCardOverride(metricKey, { textMode: val }),
     });
     const cardUnitSeg = SegmentedControl({
       ariaLabel: t('settings.str.cardUnitModeLabel'),
@@ -248,7 +392,7 @@ export function HoverSettingsSection({
         { value: 'full', label: t('settings.str.densityFull') },
         { value: 'compact', label: t('settings.str.densityCompact') },
       ],
-      onUpdateModelValue: (val) => commitHoverMetricCardOverride(metricKey, { unitMode: val }),
+      onUpdateModelValue: (val) => commitActiveMetricCardOverride(metricKey, { unitMode: val }),
     });
     disposers.push(() => cardTextSeg.destroy(), () => cardUnitSeg.destroy());
 
@@ -307,11 +451,11 @@ export function HoverSettingsSection({
       minRemoveHint: t('settings.slot.minReached', { min: 1 }),
       onSelect: (nextVal) => {
         const next = applyCanvasSlotSelection(metrics, fullIdx, nextVal);
-        if (next) commitHoverMetricsOrder(next);
+        if (next) commitActiveMetricsOrder(next);
       },
       onRemove: () => {
         if (metrics.length <= 1) return;
-        commitHoverMetricsOrder(metrics.filter((_, idx) => idx !== fullIdx));
+        commitActiveMetricsOrder(metrics.filter((_, idx) => idx !== fullIdx));
       },
       onCloseCleanup: () => {
         for (const fn of disposers) fn();
@@ -320,7 +464,7 @@ export function HoverSettingsSection({
   }
 
   function openHoverAddMetricMenu(anchorEl) {
-    const metrics = getEffectiveHoverMetrics();
+    const metrics = getActiveMetrics();
     if (metrics.length >= MAX_CLIENT_OVERVIEW_METRICS) return;
     canvasMenu.open({
       anchorEl,
@@ -331,74 +475,109 @@ export function HoverSettingsSection({
       options: getOverviewMetricOptions(),
       onSelect: (nextVal) => {
         if (metrics.length >= MAX_CLIENT_OVERVIEW_METRICS || metrics.includes(nextVal)) return;
-        commitHoverMetricsOrder([...metrics, nextVal]);
+        commitActiveMetricsOrder([...metrics, nextVal]);
       },
     });
   }
 
-  function openHoverModuleMenu(moduleIdx, moduleKey, anchorEl) {
-    subEditor.openModuleMenu({
-      moduleKey,
-      anchorEl,
-      modules: draftHoverModules,
-      minModules: 0,
-      allModuleOptions: getOverviewModuleOptions(),
-      onSelectModule: (nextVal) => {
-        const next = applyCanvasSlotSelection(draftHoverModules, moduleIdx, nextVal);
-        if (next) commitHoverModules(next);
-      },
-      onRemoveModule: () => {
-        commitHoverModules(draftHoverModules.filter((_, idx) => idx !== moduleIdx));
-      },
-    });
+  let blockEditor = null;
+
+  function openHoverBlockMenu(blockId, anchorEl) {
+    const active = getActiveTargetLayout();
+    const blocks = active.blocks;
+    const blockIdx = blocks.findIndex((b) => b.id === blockId);
+    if (blockIdx < 0) return;
+    const blk = blocks[blockIdx];
+
+    if (isHoverPanelBlockType(blk.type)) {
+      const panelKeys = extractPanelModulesFromHoverBlocks(blocks);
+      const panelIdx = panelKeys.indexOf(blk.type);
+      subEditor.openModuleMenu({
+        moduleKey: blk.type,
+        anchorEl,
+        modules: panelKeys,
+        minModules: 0,
+        allModuleOptions: getOverviewModuleOptions(),
+        onSelectModule: (nextVal) => {
+          if (!nextVal || nextVal === blk.type) return;
+          const nextBlocks = [...blocks];
+          const existingIdx = nextBlocks.findIndex((b) => b.type === nextVal);
+          if (existingIdx >= 0) {
+            const temp = nextBlocks[blockIdx];
+            nextBlocks[blockIdx] = nextBlocks[existingIdx];
+            nextBlocks[existingIdx] = temp;
+          } else {
+            nextBlocks[blockIdx] = { id: nextVal, type: nextVal };
+          }
+          commitActiveBlocks(nextBlocks);
+        },
+        onRemoveModule: () => {
+          if (panelIdx < 0) return;
+          commitActiveBlocks(blocks.filter((b) => b.id !== blockId));
+        },
+      });
+      return;
+    }
+
+    blockEditor?.openAtomicBlockMenu(blockId, anchorEl);
   }
 
-  const hoverPreviewHost = createDynamicWidgetHost({
+  const hoverPreviewHost = createHoverCanvasHost({
     containerEl: hoverWidgetsContainerEl,
     mode: 'hover',
     preview: true,
     previewEditable: true,
     hoverInteractive: true,
     isVisibleFn: () => isStructureVisible() && visible,
-    initialModuleKeys: [],
     getCtxAgentId: () =>
       resolveOverlayCtxInspectorAgentId(
         { settings: { contextAgentMode: getContextAgentMode() } },
         'auto'
       ),
     onDragStart: closeCanvasMenu,
-    onClickModule: openHoverModuleMenu,
+    onClickBlockMenu: openHoverBlockMenu,
+    onEditBlockPart: (blockId, partKey, anchorEl, extra) =>
+      blockEditor?.openBlockPartMenu(blockId, partKey, anchorEl, extra),
+    onReorderBlockItems: (blockId, nextItems) =>
+      blockEditor?.patchBlock(blockId, { items: nextItems }),
+    onAddBlockIntoCard: (afterBlockId, anchorEl) =>
+      blockEditor?.openAddBlockIntoCardMenu(afterBlockId, anchorEl),
+    onRemoveCardBreak: (blockId) => blockEditor?.removeBlock(blockId),
+    onReorderBlocks: commitActiveBlocks,
     onClickSubElement: (modKey, partKey, el, extra) =>
       subEditor.openSubElementMenu(modKey, partKey, el, extra),
     onRestoreSubElement: (modKey, restoreKey, extra) =>
       subEditor.restoreSubElement(modKey, restoreKey, extra),
     onClickMetric: (_, metricKey, cellEl) => openHoverMetricMenu(metricKey, cellEl),
     onClickAddMetric: openHoverAddMetricMenu,
-    onPreviewModules: (previewModules) => {
-      draftHoverModules = normalizeClientHoverModules(previewModules);
-      patchAttr(hoverMetricsInactiveHintEl, 'hidden', draftHoverModules.includes('metrics'));
-    },
-    onReorderModules: commitHoverModules,
     onPreviewMetrics: (previewMetrics) => {
       const normalized = normalizeClientHoverMetrics(previewMetrics);
-      if (draftHoverSyncOverview) {
+      if (!isEditingPanorama()) {
+        mutateActiveSlotLayout((entry) => ({ ...entry, metrics: normalized }), {
+          previewOnly: true,
+        });
+      } else if (draftHoverSyncOverview) {
         overviewSettings.applyMetricDraftPatch({ metrics: normalized }, { previewOnly: true });
       } else {
         draftHoverMetrics = normalized;
       }
       syncHoverOverflowStrip();
     },
-    onReorderMetrics: commitHoverMetricsOrder,
+    onReorderMetrics: commitActiveMetricsOrder,
     onPreviewMetricSizes: (previewSizes) => {
       const normalized = normalizeClientHoverMetricSizes(previewSizes);
-      if (draftHoverSyncOverview) {
+      if (!isEditingPanorama()) {
+        mutateActiveSlotLayout((entry) => ({ ...entry, metricSizes: normalized }), {
+          previewOnly: true,
+        });
+      } else if (draftHoverSyncOverview) {
         overviewSettings.applyMetricDraftPatch({ sizes: normalized }, { previewOnly: true });
       } else {
         draftHoverMetricSizes = normalized;
       }
       syncHoverOverflowStrip();
     },
-    onResizeMetricSizes: commitHoverMetricSizes,
+    onResizeMetricSizes: commitActiveMetricSizes,
   });
 
   const hoverMetricOverflowStrip = createMetricOverflowStrip({
@@ -409,23 +588,105 @@ export function HoverSettingsSection({
   const hoverModuleAddSlot = createCanvasAddSlot({
     dataTarget: 'hover-module',
     onClick: (btnEl) => {
-      if (draftHoverModules.length >= 4) return;
-      canvasMenu.open({
-        anchorEl: btnEl,
-        mode: 'add',
-        align: 'center',
-        title: t('settings.str.canvasAddModuleTitle'),
-        items: draftHoverModules,
-        options: getOverviewModuleOptions(),
-        onSelect: (nextVal) => {
-          if (draftHoverModules.length >= 4 || draftHoverModules.includes(nextVal)) return;
-          commitHoverModules([...draftHoverModules, nextVal]);
-        },
-      });
+      blockEditor?.openAddBlockMenu(btnEl);
     },
   });
 
-  const hoverPreviewCanvas = h('div', { className: 'structure-preview-canvas' }, [
+  function buildTargetSelectOptions() {
+    const mountedSlots = Array.isArray(getMountedCapsuleSlots()) ? getMountedCapsuleSlots() : [];
+    const mountedSet = new Set(mountedSlots);
+    const quotas = getQuotas();
+    const allSlotOpts = getCapsuleMetricOptions({
+      quotas,
+      selectedSlots: [...mountedSlots, ...Object.keys(draftHoverSlotLayouts)],
+      settings: { promptCacheAlertEnabled: Boolean(getPromptCacheAlertEnabled()) },
+      includeCacheTtl: true,
+    });
+    const labelByKey = new Map(allSlotOpts.map((o) => [o.value, o.label]));
+
+    const mountedOrdered = [];
+    for (const slotKey of mountedSlots) {
+      if (!labelByKey.has(slotKey)) continue;
+      mountedOrdered.push({
+        value: slotKey,
+        label: labelByKey.get(slotKey),
+        meta: draftHoverSlotLayouts[slotKey]
+          ? t('settings.str.hoverTargetCustomMeta')
+          : t('settings.str.hoverTargetMountedMeta'),
+        dimMeta: !draftHoverSlotLayouts[slotKey],
+      });
+    }
+
+    const unmountedOrdered = [];
+    for (const opt of allSlotOpts) {
+      if (mountedSet.has(opt.value)) continue;
+      const isCustom = Boolean(draftHoverSlotLayouts[opt.value]);
+      unmountedOrdered.push({
+        value: opt.value,
+        label: opt.label,
+        meta: isCustom
+          ? t('settings.str.hoverTargetCustomMeta')
+          : t('settings.str.hoverTargetUnmountedMeta'),
+        dimMeta: !isCustom,
+      });
+    }
+
+    if (mountedOrdered.length > 0 && unmountedOrdered.length > 0) {
+      mountedOrdered[mountedOrdered.length - 1].dividerAfter = true;
+    }
+
+    const panoramaOpt = {
+      value: PANORAMA_TARGET_KEY,
+      label: t('settings.str.hoverTargetPanorama'),
+      meta: t('settings.str.hoverTargetPanoramaMeta'),
+      dividerAfter: mountedOrdered.length > 0 || unmountedOrdered.length > 0,
+    };
+
+    return [panoramaOpt, ...mountedOrdered, ...unmountedOrdered];
+  }
+
+  const hoverTargetSelect = CustomSelect({
+    icon: 'layers',
+    ariaLabel: t('settings.str.hoverTargetAria'),
+    modelValue: selectedTarget,
+    options: buildTargetSelectOptions(),
+    onUpdateModelValue: (nextVal) => {
+      const clean = String(nextVal || PANORAMA_TARGET_KEY);
+      if (clean === selectedTarget) return;
+      closeCanvasMenu();
+      selectedTarget = clean;
+      syncHoverSectionMeta();
+      onLayoutChange?.();
+    },
+  });
+
+  const hoverWidthSwitch = SegmentedControl({
+    ariaLabel: t('settings.str.hoverWidthLabel'),
+    modelValue: DEFAULT_HOVER_WIDTH_MODE,
+    options: getHoverWidthModeOptions(),
+    onUpdateModelValue: (val) => {
+      closeCanvasMenu();
+      const nextWidth = normalizeHoverWidthMode(val);
+      if (isEditingPanorama()) {
+        if (nextWidth === draftHoverWidthMode) return;
+        draftHoverWidthMode = nextWidth;
+        sharedStyleBus?.markCustomMutated?.();
+        syncHoverSectionMeta();
+        onLayoutChange?.();
+        void persistStructurePatch(hoverSection, { hoverWidthMode: draftHoverWidthMode });
+      } else {
+        if (nextWidth === getActiveTargetLayout().widthMode) return;
+        mutateActiveSlotLayout((entry) => ({ ...entry, widthMode: nextWidth }));
+      }
+    },
+  });
+
+  const hoverTargetToolbarEl = h('div', { className: 'hover-target-toolbar' }, [
+    h('div', { className: 'hover-target-select-wrap' }, [hoverTargetSelect.el]),
+    h('div', { className: 'hover-target-width-wrap' }, [hoverWidthSwitch.el]),
+  ]);
+
+  const hoverPreviewCanvas = h('div', { className: 'structure-preview-canvas is-hover-preview-stage' }, [
     hoverPreviewTipEl,
     hoverMetricOverflowStrip.el,
     hoverModuleAddSlot.el,
@@ -451,23 +712,28 @@ export function HoverSettingsSection({
 
   const hoverMetricRowsSwitch = SegmentedControl({
     ariaLabel: t('settings.str.metricHeightLabel'),
-    modelValue: String(getEffectiveHoverMetricRows()),
+    modelValue: String(getActiveMetricRows()),
     options: getMetricRowsOptions(),
     onUpdateModelValue: (val) => {
       closeCanvasMenu();
       const nextRows = normalizeClientHoverMetricRows(val);
-      if (nextRows === getEffectiveHoverMetricRows()) return;
+      if (nextRows === getActiveMetricRows()) return;
+      if (!isEditingPanorama()) {
+        mutateActiveSlotLayout((entry) => ({ ...entry, metricRows: nextRows }));
+        return;
+      }
       if (draftHoverSyncOverview) {
         overviewSettings.applyMetricDraftPatch({ rows: nextRows });
         syncHoverSectionMeta();
         onLayoutChange?.();
+        const ov = overviewSettings.getMetricDraft();
         void persistStructurePatch(hoverSection, {
-          overviewMetricRows: overviewSettings.getMetricDraft().overviewMetricRows,
-          overviewMetricSizes: { ...overviewSettings.getMetricDraft().overviewMetricSizes },
+          overviewMetricRows: ov.overviewMetricRows,
+          overviewMetricSizes: { ...ov.overviewMetricSizes },
           overviewMetricStyle: deriveClientMetricCardStyle(
-            overviewSettings.getMetricDraft().overviewMetricRows,
-            overviewSettings.getMetricDraft().overviewMetrics,
-            overviewSettings.getMetricDraft().overviewMetricSizes
+            ov.overviewMetricRows,
+            ov.overviewMetrics,
+            ov.overviewMetricSizes
           ),
         });
       } else {
@@ -489,12 +755,16 @@ export function HoverSettingsSection({
 
   const hoverMetricTextModeSwitch = SegmentedControl({
     ariaLabel: t('settings.str.metricTextModeLabel'),
-    modelValue: getEffectiveHoverMetricTextMode(),
+    modelValue: getActiveMetricTextMode(),
     options: getMetricTextModeOptions(),
     onUpdateModelValue: (val) => {
       closeCanvasMenu();
       const nextMode = normalizeClientHoverMetricTextMode(val);
-      if (nextMode === getEffectiveHoverMetricTextMode()) return;
+      if (nextMode === getActiveMetricTextMode()) return;
+      if (!isEditingPanorama()) {
+        mutateActiveSlotLayout((entry) => ({ ...entry, metricTextMode: nextMode }));
+        return;
+      }
       if (draftHoverSyncOverview) {
         overviewSettings.applyMetricDraftPatch({ textMode: nextMode });
         syncHoverSectionMeta();
@@ -522,10 +792,11 @@ export function HoverSettingsSection({
       const nextSync = val !== 'off';
       if (nextSync === draftHoverSyncOverview) return;
       if (!nextSync) {
-        draftHoverMetricRows = overviewSettings.getMetricDraft().overviewMetricRows;
-        draftHoverMetricSizes = { ...overviewSettings.getMetricDraft().overviewMetricSizes };
-        draftHoverMetricTextMode = overviewSettings.getMetricDraft().overviewMetricTextMode;
-        draftHoverMetrics = [...overviewSettings.getMetricDraft().overviewMetrics];
+        const ov = overviewSettings.getMetricDraft();
+        draftHoverMetricRows = ov.overviewMetricRows;
+        draftHoverMetricSizes = { ...ov.overviewMetricSizes };
+        draftHoverMetricTextMode = ov.overviewMetricTextMode;
+        draftHoverMetrics = [...ov.overviewMetrics];
         draftHoverModuleConfigs = normalizeModuleConfigs(overviewSettings.getModuleConfigsDraft());
         draftHoverSyncOverview = false;
         syncHoverSectionMeta();
@@ -554,14 +825,51 @@ export function HoverSettingsSection({
     },
   });
 
+  const hoverMetricRowsRowEl = h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+    hoverMetricRowsLabelEl,
+    hoverMetricRowsSwitch.el,
+  ]);
+  const hoverMetricTextModeRowEl = h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
+    hoverMetricTextModeLabelEl,
+    hoverMetricTextModeSwitch.el,
+  ]);
+  const hoverSyncOverviewRowEl = h('div', { className: 'settings-inline-row' }, [
+    hoverSyncOverviewLabelEl,
+    hoverSyncOverviewToggle.el,
+  ]);
+  const hoverBottomDividerEl = h('div', { className: 'settings-divider' });
+  const hoverBottomFormEl = h('div', { className: 'form-row' }, [
+    hoverMetricRowsRowEl,
+    hoverMetricTextModeRowEl,
+    hoverSyncOverviewRowEl,
+    hoverMetricsInactiveHintEl,
+  ]);
+
   const hoverSection = CollapsibleSection({
     collapsible: false,
     icon: 'layers',
     title: t('settings.str.hoverSection'),
     badgeText: t('settings.str.hoverBadgeCount', { count: draftHoverModules.length }),
+    resetLabel: t('settings.str.hoverResetTargetBtn'),
     onReset: () => {
       closeCanvasMenu();
+      if (!isEditingPanorama()) {
+        if (!draftHoverSlotLayouts[selectedTarget]) return;
+        const nextLayouts = { ...draftHoverSlotLayouts };
+        delete nextLayouts[selectedTarget];
+        draftHoverSlotLayouts = nextLayouts;
+        syncHoverSectionMeta();
+        onLayoutChange?.();
+        void persistStructurePatch(
+          hoverSection,
+          { hoverSlotLayouts: { ...draftHoverSlotLayouts } },
+          'settings.resetDone'
+        );
+        return;
+      }
       draftHoverModules = [...DEFAULT_CLIENT_HOVER_MODULES];
+      draftHoverBlocks = DEFAULT_HOVER_BLOCKS;
+      draftHoverWidthMode = DEFAULT_HOVER_WIDTH_MODE;
       draftHoverSyncOverview = DEFAULT_CLIENT_HOVER_SYNC_OVERVIEW_METRICS;
       draftHoverMetricRows = DEFAULT_CLIENT_HOVER_METRIC_ROWS;
       draftHoverMetricSizes = { ...DEFAULT_CLIENT_HOVER_METRIC_SIZES };
@@ -574,6 +882,8 @@ export function HoverSettingsSection({
         hoverSection,
         {
           hoverModules: [...DEFAULT_CLIENT_HOVER_MODULES],
+          hoverBlocks: DEFAULT_HOVER_BLOCKS,
+          hoverWidthMode: DEFAULT_HOVER_WIDTH_MODE,
           hoverSyncOverviewMetrics: DEFAULT_CLIENT_HOVER_SYNC_OVERVIEW_METRICS,
           hoverMetricRows: DEFAULT_CLIENT_HOVER_METRIC_ROWS,
           hoverMetricSizes: { ...DEFAULT_CLIENT_HOVER_METRIC_SIZES },
@@ -590,29 +900,27 @@ export function HoverSettingsSection({
       );
     },
     children: [
+      hoverTargetToolbarEl,
       hoverPreviewCanvas,
-      h('div', { className: 'settings-divider' }),
-      h('div', { className: 'form-row' }, [
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          hoverMetricRowsLabelEl,
-          hoverMetricRowsSwitch.el,
-        ]),
-        h('div', { className: 'settings-inline-row is-wrap-narrow' }, [
-          hoverMetricTextModeLabelEl,
-          hoverMetricTextModeSwitch.el,
-        ]),
-        h('div', { className: 'settings-inline-row' }, [
-          hoverSyncOverviewLabelEl,
-          hoverSyncOverviewToggle.el,
-        ]),
-        hoverMetricsInactiveHintEl,
-      ]),
+      hoverBottomDividerEl,
+      hoverBottomFormEl,
     ],
   });
 
+  blockEditor = createHoverBlockEditor({
+    canvasMenu,
+    getBlocks: () => getActiveTargetLayout().blocks,
+    commitBlocks: commitActiveBlocks,
+    getMaxStatCols: () =>
+      getHoverWidthCapacity(resolveEffectiveHoverWidthMode(getActiveTargetLayout())).maxStatCols,
+    sharedStyleBus,
+    hostSection: hoverSection,
+  });
+
   function syncHoverOverflowStrip() {
-    const metricsEnabled = draftHoverModules.includes('metrics');
-    const layout = getEffectiveHoverLayout();
+    const active = getActiveTargetLayout();
+    const metricsEnabled = active.modules.includes('metrics');
+    const layout = getActiveBentoLayout();
     hoverMetricOverflowStrip.update({
       visible: metricsEnabled,
       overflowKeys: layout.overflowKeys,
@@ -622,74 +930,136 @@ export function HoverSettingsSection({
 
   function refreshHoverPreview() {
     if (!isStructureVisible() || !visible) return;
-    const hasModules = draftHoverModules.length > 0;
-    patchAttr(hoverPreviewTipEl, 'hidden', !hasModules);
+    const active = getActiveTargetLayout();
+    const hasBlocks = active.blocks.length > 0;
+    const effectiveWidth = resolveEffectiveHoverWidthMode(active);
+    patchAttr(hoverPreviewTipEl, 'hidden', !hasBlocks);
+    patchClasses(hoverPreviewTipEl, {
+      'is-hover-narrow': effectiveWidth === 'narrow',
+      'is-hover-medium': effectiveWidth === 'medium',
+      'is-hover-wide': effectiveWidth === 'wide',
+    });
+
+    const baseData = buildDraftTelemetry();
+    const scopedSettings = buildScopedHoverSettings(baseData.settings, active, {
+      isSlot: !active.isPanorama,
+    });
+    const scopedData = { ...baseData, settings: scopedSettings };
+    const filterPoolFamily = active.isPanorama
+      ? ''
+      : mapSlotKeyToDefaultQuotaFamily(selectedTarget);
+
     hoverPreviewHost.update({
-      moduleKeys: draftHoverModules,
-      data: buildDraftTelemetry(),
+      blocks: active.blocks,
+      data: scopedData,
+      filterPoolFamily,
+      widthMode: effectiveWidth,
     });
   }
 
   function syncHoverSectionMeta() {
-    const effectiveRows = getEffectiveHoverMetricRows();
-    const effectiveTextMode = getEffectiveHoverMetricTextMode();
-    const metricsEnabled = draftHoverModules.includes('metrics');
-    const moduleOpts = getOverviewModuleOptions();
-    const isEmptyHover = draftHoverModules.length === 0;
+    const targetOpts = buildTargetSelectOptions();
+    if (!targetOpts.some((o) => o.value === selectedTarget)) {
+      selectedTarget = PANORAMA_TARGET_KEY;
+    }
+    const active = getActiveTargetLayout();
+    const isPanorama = active.isPanorama;
+    const metricsEnabled = active.modules.includes('metrics');
+    const visibleBlockCount = active.blocks.filter((b) => b.type !== 'card_break').length;
+    const isEmptyHover = visibleBlockCount === 0;
+
+    hoverTargetSelect.setProps({
+      modelValue: selectedTarget,
+      options: targetOpts,
+      ariaLabel: t('settings.str.hoverTargetAria'),
+    });
+    hoverWidthSwitch.setProps({
+      modelValue: active.widthMode,
+      options: getHoverWidthModeOptions(),
+      ariaLabel: t('settings.str.hoverWidthLabel'),
+    });
 
     hoverMetricRowsSwitch.setProps({
-      modelValue: String(effectiveRows),
+      modelValue: String(active.metricRows),
       options: getMetricRowsOptions(),
       ariaLabel: t('settings.str.metricHeightLabel'),
     });
     hoverMetricTextModeSwitch.setProps({
-      modelValue: effectiveTextMode,
+      modelValue: active.metricTextMode,
       options: getMetricTextModeOptions(),
       ariaLabel: t('settings.str.metricTextModeLabel'),
     });
     hoverSyncOverviewToggle.setProps({
       modelValue: draftHoverSyncOverview ? 'on' : 'off',
     });
-    patchAttr(hoverMetricsInactiveHintEl, 'hidden', metricsEnabled);
+
+    patchAttr(hoverMetricRowsRowEl, 'hidden', !metricsEnabled);
+    patchAttr(hoverMetricTextModeRowEl, 'hidden', !metricsEnabled);
+    patchAttr(hoverSyncOverviewRowEl, 'hidden', !isPanorama);
+    patchAttr(hoverMetricsInactiveHintEl, 'hidden', !isPanorama || metricsEnabled);
     patchText(hoverMetricsInactiveHintEl, t('settings.str.hoverMetricsInactiveHint'));
+    const hasBottomControls = isPanorama || metricsEnabled;
+    patchAttr(hoverBottomDividerEl, 'hidden', !hasBottomControls);
+    patchAttr(hoverBottomFormEl, 'hidden', !hasBottomControls);
+
     syncHoverOverflowStrip();
     hoverModuleAddSlot.setState({
-      visible:
-        draftHoverModules.length < 4 && hasUnusedOption(draftHoverModules, moduleOpts),
+      visible: active.blocks.length < MAX_HOVER_BLOCKS,
       ariaLabel: t('settings.str.addHoverModule', {
-        count: draftHoverModules.length,
-        max: 4,
+        count: visibleBlockCount,
+        max: MAX_HOVER_BLOCKS,
       }),
-      label: isEmptyHover ? t('settings.str.hoverEmptyHint') : '',
+      label: isEmptyHover ? t('settings.str.hoverEmptyHint') : t('hoverBlock.addCardBtn'),
       emptyState: isEmptyHover,
     });
     hoverSection.refs.setBadge(
       isEmptyHover
         ? t('settings.str.hoverBadgeOff')
-        : t('settings.str.hoverBadgeCount', { count: draftHoverModules.length })
+        : t('settings.str.hoverBadgeCount', { count: visibleBlockCount })
     );
-    const isDefault =
-      isSameList(draftHoverModules, DEFAULT_CLIENT_HOVER_MODULES) &&
-      draftHoverSyncOverview === DEFAULT_CLIENT_HOVER_SYNC_OVERVIEW_METRICS &&
-      draftHoverMetricRows === DEFAULT_CLIENT_HOVER_METRIC_ROWS &&
-      isSameSizeMap(draftHoverMetricSizes, DEFAULT_CLIENT_HOVER_METRIC_SIZES) &&
-      draftHoverMetricTextMode === DEFAULT_CLIENT_HOVER_METRIC_TEXT_MODE &&
-      isSameList(draftHoverMetrics, DEFAULT_CLIENT_HOVER_METRICS) &&
-      JSON.stringify(draftHoverModuleConfigs) === JSON.stringify(DEFAULT_CLIENT_HOVER_MODULE_CONFIGS);
+
+    const isDefault = isPanorama
+      ? draftHoverBlocks === null &&
+        isSameList(draftHoverModules, DEFAULT_CLIENT_HOVER_MODULES) &&
+        draftHoverWidthMode === DEFAULT_HOVER_WIDTH_MODE &&
+        draftHoverSyncOverview === DEFAULT_CLIENT_HOVER_SYNC_OVERVIEW_METRICS &&
+        draftHoverMetricRows === DEFAULT_CLIENT_HOVER_METRIC_ROWS &&
+        isSameSizeMap(draftHoverMetricSizes, DEFAULT_CLIENT_HOVER_METRIC_SIZES) &&
+        draftHoverMetricTextMode === DEFAULT_CLIENT_HOVER_METRIC_TEXT_MODE &&
+        isSameList(draftHoverMetrics, DEFAULT_CLIENT_HOVER_METRICS) &&
+        JSON.stringify(draftHoverModuleConfigs) ===
+          JSON.stringify(DEFAULT_CLIENT_HOVER_MODULE_CONFIGS)
+      : !draftHoverSlotLayouts[selectedTarget];
+
     hoverSection.refs.setResetDisabled(isDefault);
     refreshHoverPreview();
   }
 
   function getDraftSettings() {
-    return { hoverModules: draftHoverModules, hoverSyncOverviewMetrics: draftHoverSyncOverview,
-      hoverMetricRows: draftHoverMetricRows, hoverMetricSizes: { ...draftHoverMetricSizes },
-      hoverMetricTextMode: draftHoverMetricTextMode, hoverMetrics: draftHoverMetrics,
+    return {
+      hoverModules: draftHoverModules,
+      hoverBlocks: draftHoverBlocks,
+      hoverWidthMode: draftHoverWidthMode,
+      hoverSlotLayouts: { ...draftHoverSlotLayouts },
+      hoverSyncOverviewMetrics: draftHoverSyncOverview,
+      hoverMetricRows: draftHoverMetricRows,
+      hoverMetricSizes: { ...draftHoverMetricSizes },
+      hoverMetricTextMode: draftHoverMetricTextMode,
+      hoverMetrics: draftHoverMetrics,
       hoverModuleConfigs: draftHoverModuleConfigs,
-      hoverMetricStyle: deriveClientMetricCardStyle(draftHoverMetricRows, draftHoverMetrics, draftHoverMetricSizes) };
+      hoverMetricStyle: deriveClientMetricCardStyle(
+        draftHoverMetricRows,
+        draftHoverMetrics,
+        draftHoverMetricSizes
+      ),
+    };
   }
 
   function renderSettings(settings) {
     draftHoverModules = normalizeClientHoverModules(settings.hoverModules);
+    draftHoverBlocks = normalizeHoverBlocks(settings.hoverBlocks);
+    draftHoverWidthMode = normalizeHoverWidthMode(settings.hoverWidthMode);
+    draftHoverSlotLayouts = normalizeHoverSlotLayouts(settings.hoverSlotLayouts);
     draftHoverSyncOverview = normalizeClientHoverSyncOverviewMetrics(
       settings.hoverSyncOverviewMetrics
     );
@@ -711,7 +1081,7 @@ export function HoverSettingsSection({
 
   function refreshLabels() {
     hoverSection.refs.setTitle(t('settings.str.hoverSection'));
-    hoverSection.refs.setResetLabel(t('settings.resetBtn'));
+    hoverSection.refs.setResetLabel(t('settings.str.hoverResetTargetBtn'));
     patchText(hoverMetricRowsLabelEl, t('settings.str.metricHeightLabel'));
     patchText(hoverMetricTextModeLabelEl, t('settings.str.metricTextModeLabel'));
     patchText(hoverSyncOverviewLabelEl, t('settings.str.hoverSyncOverviewLabel'));
@@ -727,16 +1097,48 @@ export function HoverSettingsSection({
     else hoverPreviewHost.pauseTickers();
   }
 
+  function setSelectedTarget(nextTarget) {
+    const clean = String(nextTarget || PANORAMA_TARGET_KEY);
+    if (clean === selectedTarget) return;
+    closeCanvasMenu();
+    selectedTarget = clean;
+    syncHoverSectionMeta();
+  }
+
   function destroy() {
     hoverPreviewHost.destroy();
+    hoverTargetSelect.destroy();
+    hoverWidthSwitch.destroy();
     hoverMetricRowsSwitch.destroy();
     hoverMetricTextModeSwitch.destroy();
     hoverSyncOverviewToggle.destroy();
     hoverSection.destroy();
   }
 
-  return { el: hoverSection.el, section: hoverSection, renderSettings, refreshLabels, getDraftSettings, setVisible, syncTickers, destroy,
-    isFollowing: () => draftHoverSyncOverview,
-    sync: syncHoverSectionMeta, syncOverflow: syncHoverOverflowStrip, refreshPreview: refreshHoverPreview,
-    refs: { hoverPreviewHost, hoverMetricOverflowStrip, hoverModuleAddSlot, hoverMetricRowsSwitch, hoverMetricTextModeSwitch, hoverSyncOverviewToggle } };
+  return {
+    el: hoverSection.el,
+    section: hoverSection,
+    renderSettings,
+    refreshLabels,
+    getDraftSettings,
+    setVisible,
+    syncTickers,
+    setSelectedTarget,
+    getSelectedTarget: () => selectedTarget,
+    destroy,
+    isFollowing: () => isEditingPanorama() && draftHoverSyncOverview,
+    sync: syncHoverSectionMeta,
+    syncOverflow: syncHoverOverflowStrip,
+    refreshPreview: refreshHoverPreview,
+    refs: {
+      hoverPreviewHost,
+      hoverTargetSelect,
+      hoverWidthSwitch,
+      hoverMetricOverflowStrip,
+      hoverModuleAddSlot,
+      hoverMetricRowsSwitch,
+      hoverMetricTextModeSwitch,
+      hoverSyncOverviewToggle,
+    },
+  };
 }

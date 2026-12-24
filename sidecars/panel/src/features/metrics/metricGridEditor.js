@@ -66,15 +66,16 @@ function buildNextSizesMap(baseSizes, key, nextSize) {
   return out;
 }
 
-function cycleMetricCardSize(currentEffSize, rows) {
+function cycleMetricCardSize(currentEffSize, rows, maxCols = CLIENT_METRIC_GRID_COLS) {
+  const allowThird = maxCols > 6;
   if (rows === 2) {
-    if (currentEffSize === 'sm') return 'third';
+    if (currentEffSize === 'sm') return allowThird ? 'third' : 'wide';
     if (currentEffSize === 'third') return 'wide';
     if (currentEffSize === 'wide') return 'narrow';
     if (currentEffSize === 'narrow') return 'tall';
     return 'sm';
   }
-  if (currentEffSize === 'sm') return 'third';
+  if (currentEffSize === 'sm') return allowThird ? 'third' : 'wide';
   if (currentEffSize === 'third') return 'wide';
   return 'sm';
 }
@@ -121,6 +122,7 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
   let currentLayoutRows = 1;
   let currentEffectiveRows = 1;
   let currentGridCols = 4;
+  let currentMaxCols = CLIENT_METRIC_GRID_COLS;
   let currentSizesMap = {};
   let currentPlacementsByKey = new Map();
   let draggingSizesOverride = null;
@@ -417,18 +419,19 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
         const nextIsWide = curIsWide ? spanCols > 4.25 : spanCols >= 4.65;
         return nextIsWide ? 'tall' : 'narrow';
       }
+      const allowThird = currentMaxCols > 6;
       if (workingSize === 'wide' || workingSize === 'tall') {
-        if (spanCols <= 3.35) return 'sm';
-        if (spanCols <= 4.75) return 'third';
+        if (spanCols <= (allowThird ? 3.35 : 4.25)) return 'sm';
+        if (allowThird && spanCols <= 4.75) return 'third';
         return 'wide';
       }
       if (workingSize === 'third') {
         if (spanCols >= 5.15) return 'wide';
         if (spanCols <= 3.35) return 'sm';
-        return 'third';
+        return allowThird ? 'third' : 'wide';
       }
-      if (spanCols >= 5.15) return 'wide';
-      if (spanCols >= 3.55) return 'third';
+      if (spanCols >= (allowThird ? 5.15 : 4.55)) return 'wide';
+      if (allowThird && spanCols >= 3.55) return 'third';
       return 'sm';
     }
 
@@ -735,6 +738,7 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
             metrics: candOrder,
             sizes: dragSizes,
             includeGhostCells: hasMetricResize,
+            maxCols: currentMaxCols,
           });
           if (candLayout.placements.length !== count) continue;
           const draggedPlacement = candLayout.placements.find((p) => p.key === dragKey);
@@ -897,12 +901,22 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
     activeDrag = { startVisible, overflowTail, getWorkingVisible: () => workingVisible, session };
   }
 
-  function syncLayout({ visibleKeys, overflowKeys, rows, effectiveRows, gridCols, sizes, placements }) {
+  function syncLayout({
+    visibleKeys,
+    overflowKeys,
+    rows,
+    effectiveRows,
+    gridCols,
+    maxCols = CLIENT_METRIC_GRID_COLS,
+    sizes,
+    placements,
+  }) {
     currentVisibleKeys = [...visibleKeys];
     currentOverflowKeys = [...overflowKeys];
     currentLayoutRows = rows;
     currentEffectiveRows = effectiveRows;
     currentGridCols = gridCols;
+    currentMaxCols = Math.max(6, Math.min(CLIENT_METRIC_GRID_COLS, Math.floor(Number(maxCols) || CLIENT_METRIC_GRID_COLS)));
     currentSizesMap = { ...sizes };
     currentPlacementsByKey = new Map(placements.map(p => [p.key, p]));
   }
@@ -938,7 +952,7 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
               if (!placement) return;
               commitMetricCardSizeImmediate(
                 getBoundKey(),
-                cycleMetricCardSize(placement.size, currentLayoutRows)
+                cycleMetricCardSize(placement.size, currentLayoutRows, currentMaxCols)
               );
             },
             onKeydown: (e) => {

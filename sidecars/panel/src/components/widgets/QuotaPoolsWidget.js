@@ -2029,6 +2029,7 @@ export const QuotaPoolsWidget = defineComponent({
 
     function matchesPoolFilter(item, familyFilter) {
       if (!familyFilter) return true;
+      if (familyFilter === 'current') return Boolean(item.isActivePool);
       const hay = `${item.key || ''} ${item.poolLabel || ''} ${item.poolData?.family || ''}`.toLowerCase();
       if (familyFilter === 'claude') return /claude|gpt|3p|oss|third/.test(hay);
       if (familyFilter === 'argon') return /argon/.test(hay);
@@ -2117,8 +2118,18 @@ export const QuotaPoolsWidget = defineComponent({
         quotaCfg,
         settings: data.settings,
       }));
+      const cfgPoolFamily = String(quotaCfg.poolFamily || 'auto').toLowerCase();
+      const effectivePoolFilter =
+        cfgPoolFamily === 'all'
+          ? ''
+          : cfgPoolFamily !== 'auto'
+            ? cfgPoolFamily
+            : filterPoolFamily;
+      const hasActiveMatch =
+        effectivePoolFilter !== 'current' || allPoolItems.some((item) => Boolean(item.isActivePool));
+      const resolvedPoolFilter = hasActiveMatch ? effectivePoolFilter : '';
       const poolItems = allPoolItems.filter((item) => {
-        if (!matchesPoolFilter(item, filterPoolFamily)) return false;
+        if (!matchesPoolFilter(item, resolvedPoolFilter)) return false;
         if (hiddenWinSet.has(item.key)) return false;
         const hide5h = hiddenWinSet.has(`${item.key}:5h`);
         const hideWk = hiddenWinSet.has(`${item.key}:weekly`);
@@ -2177,7 +2188,7 @@ export const QuotaPoolsWidget = defineComponent({
         createRow: createRowBound,
         updateRow: syncPoolQuotaRow,
       });
-      const extChannelItems = filterPoolFamily
+      const extChannelItems = effectivePoolFilter
         ? []
         : buildExternalChannelItems(quotas, {
             showUsage: quotaCfg.showUsage !== false,

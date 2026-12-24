@@ -21,6 +21,7 @@ import {
   normalizeHoverMetricStyle,
   normalizeHoverMetricTextMode,
   normalizeHoverSyncOverviewMetrics,
+  normalizeHoverWidthMode,
   normalizeMetricCardSizes,
   normalizeModelDisplayMode,
   normalizeMultiSessionCapsuleStyle,
@@ -372,6 +373,12 @@ export function isEquivalentTelemetry(prev, next) {
   if (!sameArr(pSet?.topbarCapsuleSlots, nSet?.topbarCapsuleSlots)) return false;
   if (!sameArr(pSet?.hoverModules, nSet?.hoverModules)) return false;
   if (
+    normalizeHoverWidthMode(pSet?.hoverWidthMode) !==
+    normalizeHoverWidthMode(nSet?.hoverWidthMode)
+  ) {
+    return false;
+  }
+  if (
     normalizeHoverSyncOverviewMetrics(pSet?.hoverSyncOverviewMetrics) !==
     normalizeHoverSyncOverviewMetrics(nSet?.hoverSyncOverviewMetrics)
   ) {
@@ -472,6 +479,8 @@ export function isEquivalentTelemetry(prev, next) {
     !sameJsonField(pSet?.cliSlotConfigs, nSet?.cliSlotConfigs) ||
     !sameJsonField(pSet?.overviewModuleConfigs, nSet?.overviewModuleConfigs) ||
     !sameJsonField(pSet?.hoverModuleConfigs, nSet?.hoverModuleConfigs) ||
+    !sameJsonField(pSet?.hoverBlocks, nSet?.hoverBlocks) ||
+    !sameJsonField(pSet?.hoverSlotLayouts, nSet?.hoverSlotLayouts) ||
     !sameJsonField(pSet?.consumptionModuleConfigs, nSet?.consumptionModuleConfigs) ||
     !sameJsonField(pSet?.stepColumnConfigs, nSet?.stepColumnConfigs) ||
     !sameJsonField(pSet?.structurePresets, nSet?.structurePresets) ||

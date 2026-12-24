@@ -1,0 +1,1197 @@
+/**
+ * @fileoverview Verification suite for Composable Hover Blocks & Per-Slot Hover Customization (v2):
+ * 1. Schema normalization: 35 atoms, 6 atomic block types, card_break cleanup, 4 starter presets,
+ *    legacy module migration, card grouping, width derivation, & strict lazy consumption gating;
+ * 2. Full settings schema (`hoverBlocks`), portable backup round-trip, structure presets, & cross-window equivalence;
+ * 3. `HoverComposedCard` & `HoverCanvasHost`: adjacent atomic block merging, `card_break` splitting,
+ *    all 4 starter presets rendering real telemetry, ContextSegmentMeter ratio bar, non-overlapping action buttons,
+ *    direct click editing, and mixed rich panel (`quotas.poolFamily`) rendering;
+ * 4. `HoverSettingsSection`: target selector order, categorized `+` Add menu expanding starter preset into
+ *    editable atomic blocks, per-target width/edits/reset;
+ * 5. Live `WindowOverlayShell`: 0 consumption calls when unused, `scope=consumption-presets` for scalar history
+ *    atoms only, `scope=consumption&range=...` ONLY when `top_models` ratio bar is present + cache reuse,
+ *    and empty `blocks: []` suppression.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { createMockDom } from './mock-dom.mjs';
+import {
+  DEFAULT_HOVER_MODULES,
+  HOVER_ATOM_KEYS,
+  HOVER_ATOMIC_BLOCK_TYPES,
+  HOVER_BLOCK_PRESET_KEYS,
+  OVERVIEW_MODULE_KEYS,
+  convertModulesToHoverBlocks,
+  createHoverPresetBlocks,
+  doesHoverLayoutNeedModelBreakdown,
+  getHoverWidthCapacity,
+  getRequiredHoverConsumptionRanges,
+  groupHoverBlocksForRender,
+  mapSlotKeyToDefaultQuotaFamily,
+  normalizeHoverBlocks,
+  normalizeHoverSlotLayouts,
+  normalizeHoverWidthMode,
+  normalizeModuleConfigs,
+  normalizeOverviewModules,
+  normalizeStructurePresetSnapshot,
+  packMetricBentoLayout,
+  resolveConsumptionComputeFlags,
+  resolveEffectiveHoverWidthMode,
+  resolveEffectivePanoramaHoverLayout,
+  resolveEffectiveSlotHoverLayout,
+} from '../shared/settings-normalization.mjs';
+import { normalizeFullSettings } from '../backend/settings/schema.mjs';
+import {
+  buildExportableSettingsJson,
+  parseImportedSettingsJson,
+} from '../src/core/settingsBackup.js';
+import { isEquivalentTelemetry } from '../src/store/telemetryReconcile.js';
+import { setI18nLanguage } from '../src/i18n/index.js';
+import { buildStructurePreviewTelemetry } from '../src/components/settings/structurePreviewMock.js';
+import { resolveHoverAtom } from '../src/registries/hoverAtomRegistry.js';
+import { createHoverCanvasHost } from '../src/components/widgets/HoverCanvasHost.js';
+import { SettingsStructureTab } from '../src/views/settings/SettingsStructureTab.js';
+import { mountWindowOverlay } from '../src/components/layout/WindowOverlayShell.js';
+import { telemetryStore } from '../src/store/telemetryState.js';
+import { stopAsyncTelemetryLoop } from '../src/store/telemetryActions.js';
+import { uiStore } from '../src/store/uiStore.js';
+import {
+  WINDOW_BRIDGE_KEY,
+  WINDOW_OVERLAY_KEY,
+  WINDOW_OVERLAY_METHODS,
+} from '../shared/window-bridge-protocol.mjs';
+
+function setupDomEnv(fetchImpl = null) {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  const { document, docListeners } = createMockDom();
+  const winListeners = new Map();
+  const win = {
+    document,
+    innerWidth: 1280,
+    innerHeight: 800,
+    location: { href: 'http://localhost:3999/', pathname: '/c/mock-cid' },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of winListeners.get(ev.type) || []) fn(ev);
+    },
+    getComputedStyle() {
+      return {
+        getPropertyValue: () => '',
+        paddingLeft: '0px',
+        paddingRight: '0px',
+      };
+    },
+  };
+  globalThis.document = document;
+  globalThis.window = win;
+  globalThis.fetch =
+    fetchImpl ||
+    (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, settings: {} }),
+    }));
+  return {
+    document,
+    window: win,
+    docListeners,
+    winListeners,
+    cleanup() {
+      stopAsyncTelemetryLoop();
+      globalThis.document = prevDoc;
+      globalThis.window = prevWin;
+      globalThis.fetch = prevFetch;
+    },
+  };
+}
+
+test('1. Composable hover block schema: 35 atoms, grouping, card_break cleanup, legacy migration & lazy consumption gating', () => {
+  assert.equal(OVERVIEW_MODULE_KEYS.length, 4);
+  assert.equal(HOVER_ATOM_KEYS.length, 35);
+  assert.equal(HOVER_ATOMIC_BLOCK_TYPES.length, 6);
+  assert.equal(HOVER_BLOCK_PRESET_KEYS.length, 4);
+
+  // Overview strictly rejects non-overview modules
+  assert.deepEqual(normalizeOverviewModules(['metrics', 'kv_list', 'speed_detail', 'context']), [
+    'metrics',
+    'context',
+  ]);
+
+  // Leading, trailing, and consecutive card_breaks are stripped; meaningful break between atomics is kept
+  const cleaned = normalizeHoverBlocks([
+    { id: 'b0', type: 'card_break' },
+    { id: 'h1', type: 'hero', metric: 'tps', accessory: 'sparkline' },
+    { id: 'b1', type: 'card_break' },
+    { id: 'b2', type: 'card_break' },
+    { id: 's1', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps', 'today_tokens', 'extra_dropped'] },
+    { id: 'q1', type: 'quotas' },
+    { id: 'q2', type: 'quotas' }, // duplicate singleton panel dropped
+    { id: 'b3', type: 'card_break' },
+  ]);
+  assert.deepEqual(
+    cleaned.map((b) => b.type),
+    ['hero', 'card_break', 'stat_row', 'quotas']
+  );
+  assert.deepEqual(cleaned[2].items, ['avg_tps', 'ttft', 'peak_tps', 'today_tokens']);
+
+  // Grouping merges adjacent atomics into 1 composed card and splits at card_break / rich panels
+  const mergedGroups = groupHoverBlocksForRender([
+    { id: 'hdr', type: 'card_header', icon: 'bolt' },
+    { id: 'h1', type: 'hero', metric: 'tps', accessory: 'sparkline' },
+    { id: 's1', type: 'stat_row', items: ['avg_tps', 'ttft'] },
+  ]);
+  assert.equal(mergedGroups.length, 1);
+  assert.equal(mergedGroups[0].kind, 'composed');
+  assert.equal(mergedGroups[0].blocks.length, 3);
+
+  const splitGroups = groupHoverBlocksForRender(cleaned);
+  assert.deepEqual(
+    splitGroups.map((g) => g.kind),
+    ['composed', 'break', 'composed']
+  );
+  assert.deepEqual(
+    splitGroups[2].blocks.map((b) => b.type),
+    ['stat_row', 'quotas'],
+    'atomic blocks and rich panels freely merge into ONE unified card unless split by card_break'
+  );
+
+  // Legacy v1 module list seamlessly converts into separate cards with card_breaks between them
+  const migrated = convertModulesToHoverBlocks(['speed_detail', 'token_summary', 'quotas']);
+  assert.ok(migrated.some((b) => b.type === 'hero' && b.metric === 'tps'));
+  assert.equal(migrated.filter((b) => b.type === 'card_break').length, 2);
+  assert.ok(migrated.some((b) => b.type === 'ratio_bar' && b.source === 'token_session'));
+  assert.ok(migrated.some((b) => b.type === 'quotas'));
+
+  // Width mode derivation from grouped cards
+  assert.equal(normalizeHoverWidthMode('MEDIUM'), 'medium');
+  assert.equal(normalizeHoverWidthMode('invalid'), 'auto');
+  assert.equal(
+    resolveEffectiveHoverWidthMode({
+      blocks: createHoverPresetBlocks('kv_list', 'k'),
+      widthMode: 'auto',
+    }),
+    'narrow'
+  );
+  assert.equal(
+    resolveEffectiveHoverWidthMode({
+      blocks: createHoverPresetBlocks('speed_detail', 's'),
+      widthMode: 'auto',
+    }),
+    'medium'
+  );
+  assert.equal(
+    resolveEffectiveHoverWidthMode({
+      blocks: [
+        ...createHoverPresetBlocks('speed_detail', 's'),
+        { id: 'brk_w', type: 'card_break' },
+        { id: 'q', type: 'quotas' },
+      ],
+      widthMode: 'auto',
+    }),
+    'wide'
+  );
+
+  // Width-tier capacity limits (narrow 2 cols, medium 3 cols, wide 4 cols) & non-destructive Bento overflow
+  assert.deepEqual(getHoverWidthCapacity('narrow'), { maxMetricCols: 6, maxStatCols: 2 });
+  assert.deepEqual(getHoverWidthCapacity('medium'), { maxMetricCols: 9, maxStatCols: 3 });
+  assert.deepEqual(getHoverWidthCapacity('wide'), { maxMetricCols: 12, maxStatCols: 4 });
+  const narrowBento = packMetricBentoLayout({
+    rows: 1,
+    metrics: ['tps', 'ttft', 'avg_tps'],
+    sizes: { tps: 'wide' },
+    maxCols: 6,
+  });
+  assert.deepEqual(narrowBento.placements.map((p) => p.key), ['tps']);
+  assert.deepEqual(narrowBento.overflowKeys, ['ttft', 'avg_tps']);
+  const mediumBento = packMetricBentoLayout({
+    rows: 1,
+    metrics: ['tps', 'ttft', 'avg_tps'],
+    sizes: { tps: 'wide' },
+    maxCols: 9,
+  });
+  assert.deepEqual(mediumBento.placements.map((p) => p.key), ['tps', 'ttft']);
+  assert.deepEqual(mediumBento.overflowKeys, ['avg_tps']);
+  const narrowTwoRowBento = packMetricBentoLayout({
+    rows: 2,
+    metrics: ['tps', 'ttft', 'avg_tps'],
+    sizes: { tps: 'wide' },
+    maxCols: 6,
+  });
+  assert.deepEqual(narrowTwoRowBento.placements.map((p) => p.key), ['tps', 'ttft', 'avg_tps']);
+  assert.deepEqual(narrowTwoRowBento.overflowKeys, []);
+  // Auto width picks 'wide' when 2 wide Bento tiles need 12 tracks
+  assert.equal(
+    resolveEffectiveHoverWidthMode({
+      blocks: [{ id: 'metrics', type: 'metrics' }],
+      metrics: ['tps', 'ttft'],
+      metricSizes: { tps: 'wide', ttft: 'wide' },
+      widthMode: 'auto',
+    }),
+    'wide'
+  );
+
+  // Strict on-demand consumption range & modelBreakdown gating
+  const speedLayout = { blocks: createHoverPresetBlocks('speed_detail', 's') };
+  assert.deepEqual(getRequiredHoverConsumptionRanges(speedLayout), []);
+  assert.equal(doesHoverLayoutNeedModelBreakdown(speedLayout), false);
+
+  const scalarHistoryLayout = {
+    blocks: [{ id: 's1', type: 'stat_row', items: ['today_tokens', 'month_cost'] }],
+  };
+  assert.deepEqual(getRequiredHoverConsumptionRanges(scalarHistoryLayout), ['today', '30d']);
+  assert.equal(doesHoverLayoutNeedModelBreakdown(scalarHistoryLayout), false);
+
+  const topModelsLayout = {
+    blocks: [{ id: 'r1', type: 'ratio_bar', source: 'top_models', range: '7d' }],
+  };
+  assert.deepEqual(getRequiredHoverConsumptionRanges(topModelsLayout), ['7d']);
+  assert.equal(doesHoverLayoutNeedModelBreakdown(topModelsLayout), true);
+
+  // Uncustomized context slot keeps decoupled hoverLegendMode
+  const uncustomizedCtx = resolveEffectiveSlotHoverLayout('context', {
+    capsuleSlotConfigs: { context: { hoverLegendMode: 'hidden' } },
+    hoverModuleConfigs: { context: { legendMode: 'detailed' } },
+  });
+  assert.equal(uncustomizedCtx.isCustom, false);
+  assert.equal(uncustomizedCtx.moduleConfigs.context.legendMode, 'hidden');
+});
+
+test('2. Full settings schema (`hoverBlocks`), portable backup round-trip, structure presets & cross-window equivalence', () => {
+  const customBlocks = [
+    { id: 'hdr1', type: 'card_header', icon: 'bolt', title: '我的速度卡', badgeMetric: 'active_model' },
+    { id: 'hero1', type: 'hero', metric: 'stream_tps', accessory: 'sparkline' },
+    { id: 'row1', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps', 'cache_hit'] },
+    { id: 'brk1', type: 'card_break' },
+    { id: 'row2', type: 'stat_row', items: ['today_tokens', 'month_tokens'] },
+  ];
+  const raw = {
+    hoverBlocks: customBlocks,
+    hoverWidthMode: 'medium',
+    hoverSlotLayouts: {
+      tps: {
+        blocks: createHoverPresetBlocks('speed_detail', 'tps'),
+        widthMode: 'wide',
+      },
+      quota_current: {
+        blocks: [{ id: 'quotas', type: 'quotas' }],
+        moduleConfigs: { quotas: { poolFamily: 'gemini' } },
+      },
+      context: {
+        blocks: [],
+      },
+    },
+  };
+  const full = normalizeFullSettings(raw);
+  assert.equal(full.hoverBlocks.length, 5);
+  assert.equal(full.hoverBlocks[0].title, '我的速度卡');
+  assert.equal(full.hoverBlocks[0].badgeMetric, 'active_model');
+  assert.equal(full.hoverSlotLayouts.tps.widthMode, 'wide');
+  assert.deepEqual(full.hoverSlotLayouts.context.blocks, []);
+  assert.equal(full.hoverSlotLayouts.quota_current.moduleConfigs.quotas.poolFamily, 'gemini');
+
+  // Portable backup round-trip preserves hoverBlocks and hoverSlotLayouts
+  const exportedJson = buildExportableSettingsJson(full);
+  const imported = parseImportedSettingsJson(exportedJson);
+  assert.equal(imported.ok, true);
+  assert.deepEqual(imported.patch.hoverBlocks, full.hoverBlocks);
+  assert.deepEqual(imported.patch.hoverSlotLayouts, full.hoverSlotLayouts);
+
+  // Structure preset snapshot includes hoverBlocks & hoverSlotLayouts
+  const snap = normalizeStructurePresetSnapshot(full);
+  assert.deepEqual(snap.hoverBlocks, full.hoverBlocks);
+  assert.deepEqual(snap.hoverSlotLayouts, full.hoverSlotLayouts);
+
+  // Cross-window reconciliation detects hoverBlocks changes
+  const baseTel = { settings: normalizeFullSettings({}) };
+  const changedBlocksTel = { settings: { ...baseTel.settings, hoverBlocks: full.hoverBlocks } };
+  assert.equal(isEquivalentTelemetry(baseTel, changedBlocksTel), false);
+  assert.equal(
+    isEquivalentTelemetry(changedBlocksTel, {
+      settings: { ...baseTel.settings, hoverBlocks: structuredClone(full.hoverBlocks) },
+    }),
+    true
+  );
+
+  // Panorama resolver uses hoverBlocks when present, falls back to hoverModules (3 cards separated by card_break) when null
+  const panCustom = resolveEffectivePanoramaHoverLayout(full);
+  assert.equal(panCustom.blocks.length, 5);
+  const panDefault = resolveEffectivePanoramaHoverLayout(normalizeFullSettings({}));
+  assert.deepEqual(
+    panDefault.blocks.filter((b) => b.type !== 'card_break').map((b) => b.type),
+    [...DEFAULT_HOVER_MODULES]
+  );
+  assert.equal(
+    groupHoverBlocksForRender(panDefault.blocks).filter((g) => g.kind === 'composed').length,
+    3
+  );
+});
+
+test('3. HoverCanvasHost & HoverComposedCard: merge atomics, split on card_break, render all 4 presets + context bar + quotas poolFamily', () => {
+  const env = setupDomEnv();
+  try {
+    setI18nLanguage('zh-CN');
+    const mockData = buildStructurePreviewTelemetry({}, {});
+    const container = env.document.createElement('div');
+    const editedParts = [];
+    const openedMenus = [];
+    let removedBreakId = '';
+
+    const host = createHoverCanvasHost({
+      containerEl: container,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+      onEditBlockPart: (blockId, partKey, _el, extra) => {
+        editedParts.push({ blockId, partKey, extra });
+      },
+      onClickBlockMenu: (blockId) => {
+        openedMenus.push(blockId);
+      },
+      onAddBlockIntoCard: () => {},
+      onReorderBlocks: () => {},
+      onRemoveCardBreak: (blockId) => {
+        removedBreakId = blockId;
+      },
+    });
+
+    // Combine Speed preset + card_break + Token preset + Consumption preset + Context ratio bar + Quotas panel
+    const blocks = normalizeHoverBlocks([
+      ...createHoverPresetBlocks('speed_detail', 'spd'),
+      { id: 'brk_mid', type: 'card_break' },
+      ...createHoverPresetBlocks('token_summary', 'tok'),
+      { id: 'bar_ctx', type: 'ratio_bar', source: 'context' },
+      { id: 'bar_top', type: 'ratio_bar', source: 'top_models', range: '7d' },
+      ...createHoverPresetBlocks('kv_list', 'kv'),
+      { id: 'quotas', type: 'quotas' },
+    ]);
+
+    const scopedData = {
+      ...mockData,
+      settings: {
+        ...mockData.settings,
+        hoverSyncOverviewMetrics: false,
+        hoverModuleConfigs: normalizeModuleConfigs({
+          quotas: { poolFamily: 'claude' },
+        }),
+      },
+    };
+    host.update({ blocks, data: scopedData, filterPoolFamily: 'gemini' });
+
+    // Exactly 2 unified cards (Card 1 = speed_detail; Card 2 = token_summary + context bar + top_models + kv_list + quotas all merged!)
+    const composedCards = container.querySelectorAll('.hover-composed-card');
+    assert.equal(composedCards.length, 2);
+    assert.equal(container.children.length, 2, 'container only mounts card nodes');
+    const visibleMergeBtns = Array.from(container.querySelectorAll('.hover-card-merge-btn')).filter(
+      (btn) => !btn.parentNode?.hasAttribute?.('hidden')
+    );
+    assert.equal(visibleMergeBtns.length, 1);
+
+    // Card 1: speed_detail renders sparkline polyline + 3 stat cells + dual meta line + drag grips + in-card + row button
+    assert.ok(composedCards[0].querySelector('.hover-speed-spark-line').getAttribute('points'));
+    assert.equal(composedCards[0].querySelectorAll('.hover-stat-cell').length, 3);
+    assert.ok(composedCards[0].querySelector('.hover-meta-line'));
+    assert.equal(composedCards[0].querySelectorAll('.hover-block-drag-grip').length, 4);
+    assert.ok(composedCards[0].querySelector('.hover-card-inline-add-btn'));
+
+    // Non-overlapping flex action button exists inside .hover-block-actions for every atomic row
+    const firstMenuBtn = composedCards[0].querySelector('.hover-block-actions .hover-block-menu-btn');
+    assert.ok(firstMenuBtn);
+    firstMenuBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(openedMenus.length, 1);
+
+    // Direct click on a stat_row cell reports (blockId, 'stat_item', { itemIndex, atomKey })
+    const secondStatCell = composedCards[0].querySelectorAll('.hover-stat-cell')[1];
+    secondStatCell.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(editedParts[0].partKey, 'stat_item');
+    assert.equal(editedParts[0].extra.atomKey, 'ttft');
+
+    // Card 2: token_summary + context 10-channel meter + top 3 models + kv rows + quotas panel ALL merged into Card 2!
+    assert.match(composedCards[1].querySelector('.hover-speed-hero-num').textContent, /1,754,800/);
+    assert.match(composedCards[1].querySelector('.hover-token-cache-badge').textContent, /94\.5%/);
+    assert.ok(composedCards[1].querySelector('.ctx-segment-meter'));
+    const topModelRows = composedCards[1].querySelectorAll('.hover-cons-model-row');
+    assert.equal(topModelRows.length, 3);
+    assert.equal(
+      topModelRows[0].querySelector('.hover-cons-model-name').textContent.includes('MODEL_PLACEHOLDER_'),
+      false,
+      'top_models renders formatted displayText rather than raw placeholder IDs'
+    );
+    assert.ok(composedCards[1].querySelectorAll('.hover-kv-row').length >= 5);
+    const poolRows = composedCards[1].querySelectorAll('.quota-pool-row');
+    assert.equal(poolRows.length, 1, 'quotas panel is merged inside Card 2');
+    assert.match(poolRows[0].textContent, /Claude/);
+
+    // Scalar history hero (`month_tokens`) with stale accessory:'sparkline' must NOT draw a fake TPS sparkline
+    const noSparkContainer = env.document.createElement('div');
+    const noSparkHost = createHoverCanvasHost({
+      containerEl: noSparkContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: false,
+    });
+    noSparkHost.update({
+      blocks: normalizeHoverBlocks([
+        { id: 'hdr_def', type: 'card_header', titleKey: 'hoverBlock.card_header' },
+        { id: 'hero_m', type: 'hero', metric: 'month_tokens', accessory: 'sparkline' },
+      ]),
+      data: scopedData,
+    });
+    assert.equal(
+      noSparkContainer.querySelector('.hover-speed-spark-wrap').hasAttribute('hidden'),
+      true,
+      'non-series atom suppresses fake TPS sparkline'
+    );
+    assert.notEqual(
+      noSparkContainer.querySelector('.hover-comp-header-text').textContent,
+      '卡片标题行',
+      'legacy hoverBlock.card_header titleKey migrates to live default title'
+    );
+    noSparkHost.destroy();
+
+    // Editable hero with accessory:'none' on sparkline-capable metric exposes 1-click '+ sparkline' affordance
+    const editHeroParts = [];
+    const editHeroContainer = env.document.createElement('div');
+    const editHeroHost = createHoverCanvasHost({
+      containerEl: editHeroContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+      onEditBlockPart: (blockId, partKey) => editHeroParts.push({ blockId, partKey }),
+    });
+    editHeroHost.update({
+      blocks: normalizeHoverBlocks([{ id: 'hero_tps', type: 'hero', metric: 'tps', accessory: 'none' }]),
+      data: scopedData,
+    });
+    const addAccBtn = editHeroContainer.querySelector('.hover-hero-add-acc-btn');
+    assert.ok(addAccBtn && !addAccBtn.hasAttribute('hidden'), 'editable hero shows 1-click + sparkline button when accessory is none');
+    addAccBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.deepEqual(editHeroParts, [{ blockId: 'hero_tps', partKey: 'hero_add_sparkline' }]);
+    editHeroHost.destroy();
+
+    // Width-tier capacity enforcement inside HoverCanvasHost (narrow=2, medium=3, wide=4)
+    const capContainer = env.document.createElement('div');
+    const capHost = createHoverCanvasHost({
+      containerEl: capContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+    });
+    const capBlocks = normalizeHoverBlocks([
+      { id: 'metrics', type: 'metrics' },
+      { id: 'st_cap', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps'] },
+    ]);
+    const capData = {
+      ...scopedData,
+      settings: {
+        ...scopedData.settings,
+        hoverSyncOverviewMetrics: false,
+        hoverMetrics: ['tps', 'ttft', 'avg_tps'],
+        hoverMetricRows: 1,
+        hoverMetricSizes: { tps: 'wide' },
+      },
+    };
+    capHost.update({ blocks: capBlocks, data: capData, widthMode: 'narrow' });
+    assert.equal(capContainer.querySelectorAll('.matrix-cell').length, 1, 'narrow caps 1-row wide metric to 1 tile');
+    assert.equal(capContainer.querySelector('.hover-stat-grid').getAttribute('data-cols'), '2', 'narrow caps stat_row grid to 2 columns');
+    assert.equal(capContainer.querySelectorAll('.hover-stat-cell').length, 2, 'narrow renders 2 stat cells with zero orphan second row');
+    assert.equal(capContainer.querySelector('.hover-stat-overflow-pill').textContent, '+1', 'edit preview shows +1 overflow pill');
+    assert.equal(capContainer.querySelector('.hover-stat-add-btn').hasAttribute('hidden'), true, 'narrow hides stat + once >= 2 items');
+
+    capHost.update({ blocks: capBlocks, data: capData, widthMode: 'medium' });
+    assert.equal(capContainer.querySelectorAll('.matrix-cell').length, 2, 'medium fits wide + sm (9 tracks)');
+    assert.equal(capContainer.querySelector('.hover-stat-grid').getAttribute('data-cols'), '3', 'medium fits 3 stat columns');
+    assert.equal(capContainer.querySelectorAll('.hover-stat-cell').length, 3, 'medium restores all 3 stat cells non-destructively');
+    assert.equal(capContainer.querySelector('.hover-stat-overflow-pill').hasAttribute('hidden'), true);
+    assert.equal(capContainer.querySelector('.hover-stat-add-btn').hasAttribute('hidden'), true, 'medium hides stat + at 3 items');
+
+    capHost.update({ blocks: capBlocks, data: capData, widthMode: 'wide' });
+    assert.equal(capContainer.querySelectorAll('.matrix-cell').length, 3, 'wide restores all 3 metric tiles (12 tracks)');
+    assert.equal(capContainer.querySelector('.hover-stat-add-btn').hasAttribute('hidden'), false, 'wide re-enables stat + for 4th column');
+    capHost.destroy();
+
+    // Clicking top merge button on Card 2 triggers onRemoveCardBreak('brk_mid')
+    visibleMergeBtns[0].dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(removedBreakId, 'brk_mid');
+
+    // Cross-card drag: dragging a rich panel (`metrics`) into an atomic card merges them into ONE card!
+    let draggedResultBlocks = null;
+    const dragContainer = env.document.createElement('div');
+    env.document.body.appendChild(dragContainer);
+    const dragHost = createHoverCanvasHost({
+      containerEl: dragContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+      onReorderBlocks: (next) => {
+        draggedResultBlocks = next;
+      },
+    });
+    const dragInitial = normalizeHoverBlocks([
+      { id: 'metrics', type: 'metrics' },
+      { id: 'brk_1', type: 'card_break' },
+      { id: 'hdr_1', type: 'card_header', title: 'Speed' },
+      { id: 'hero_1', type: 'hero', atom: 'tps' },
+    ]);
+    dragHost.update({ blocks: dragInitial, data: scopedData });
+    assert.equal(dragContainer.children.length, 2);
+    dragContainer.children[0].getBoundingClientRect = () => ({ left: 0, top: 0, right: 320, bottom: 90, width: 320, height: 90 });
+    dragContainer.children[1].getBoundingClientRect = () => ({ left: 0, top: 100, right: 320, bottom: 260, width: 320, height: 160 });
+    const metricsGrip = dragContainer.children[0].querySelector('.hover-block-drag-grip');
+    assert.ok(metricsGrip);
+    metricsGrip.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 20, clientY: 40, preventDefault() {}, stopPropagation() {} });
+    env.document.dispatchEvent({ type: 'pointermove', clientX: 20, clientY: 185, preventDefault() {} });
+    assert.equal(dragContainer.classList.contains('is-dragging-blocks'), true);
+    assert.equal(dragContainer.children.length, 1, 'live re-grouping merges metrics into Card 2 while dragging');
+    env.document.dispatchEvent({ type: 'pointerup', clientX: 20, clientY: 185, preventDefault() {} });
+    assert.ok(Array.isArray(draggedResultBlocks));
+    assert.equal(draggedResultBlocks.some((b) => b.type === 'card_break'), false, 'merged into single card with no card_break');
+    assert.deepEqual(
+      draggedResultBlocks.map((b) => b.id),
+      ['hdr_1', 'metrics', 'hero_1']
+    );
+    dragHost.destroy();
+    dragContainer.remove();
+
+    host.destroy();
+
+    // Verify live mode (`previewEditable: false`) renders NO merge pill & NO block menu buttons
+    const liveContainer = env.document.createElement('div');
+    const liveHost = createHoverCanvasHost({
+      containerEl: liveContainer,
+      mode: 'hover',
+      previewEditable: false,
+    });
+    liveHost.update({ blocks, data: scopedData, filterPoolFamily: 'gemini' });
+    assert.equal(liveContainer.querySelectorAll('.hover-composed-card').length, 2);
+    assert.equal(liveContainer.querySelectorAll('.hover-card-merge-btn').length, 0);
+    assert.equal(liveContainer.querySelectorAll('.hover-block-menu-btn').length, 0);
+    liveHost.destroy();
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('4. SettingsStructureTab Hover editor: target ordering, categorized + Add menu expands starter preset into editable blocks', async () => {
+  const savedPatches = [];
+  const env = setupDomEnv(async (url, opts) => {
+    if (String(url).includes('/api/settings') && opts?.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      savedPatches.push(body);
+      return { ok: true, status: 200, json: async () => ({ ok: true, settings: body }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, settings: {} }) };
+  });
+  try {
+    setI18nLanguage('zh-CN');
+    uiStore.setState({
+      activeView: 'settings',
+      settingsSubTab: 'structure',
+      settingsStructureTab: 'hover',
+      monitorVisible: true,
+    });
+    const tab = SettingsStructureTab({});
+    const initialSettings = normalizeFullSettings({
+      topbarCapsuleSlots: ['context', 'tps', 'gemini_5h'],
+      hoverModules: [...DEFAULT_HOVER_MODULES],
+      hoverSlotLayouts: {
+        tps: {
+          blocks: createHoverPresetBlocks('speed_detail', 'tps'),
+          widthMode: 'medium',
+        },
+      },
+    });
+    tab.refs.renderSettings(initialSettings);
+
+    const { hoverTargetSelect, hoverWidthSwitch, hoverSyncOverviewToggle, hoverPreviewHost, hoverModuleAddSlot } =
+      tab.refs;
+
+    // Verify dropdown order: Panorama #1 -> mounted slots -> divider -> unmounted
+    hoverTargetSelect.el.querySelector('.select-trigger').dispatchEvent({
+      type: 'click',
+      stopPropagation() {},
+    });
+    const optBtns = hoverTargetSelect.el.querySelectorAll('.select-option');
+    assert.ok(optBtns.length > 4);
+    assert.match(optBtns[0].textContent, /悬浮窗全景/);
+    assert.equal(optBtns[0].classList.contains('has-divider-after'), true);
+    assert.match(optBtns[1].textContent, /上下文/);
+    assert.match(optBtns[2].textContent, /速度|tok\/s/i);
+    assert.match(optBtns[3].textContent, /Gemini 5h/);
+    assert.equal(optBtns[3].classList.contains('has-divider-after'), true);
+
+    // Switch to uncustomized 'ttft' slot -> starts directly as composable [card_header, hero] in 1 card
+    const ttftDefault = resolveEffectiveSlotHoverLayout('ttft', {});
+    assert.deepEqual(
+      ttftDefault.blocks.map((b) => b.type),
+      ['card_header', 'hero']
+    );
+    assert.equal(resolveEffectiveHoverWidthMode(ttftDefault), 'narrow');
+
+    // Switch to 'tps' slot -> renders 4 expanded speed_detail atomic blocks inside 1 composed card
+    optBtns[2].dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.deepEqual(hoverPreviewHost.getActiveKeys(), ['card_header', 'hero', 'stat_row', 'meta_line']);
+    assert.equal(hoverWidthSwitch.el.querySelectorAll('.seg-btn')[2].classList.contains('is-active'), true);
+    assert.equal(hoverSyncOverviewToggle.el.parentNode.hasAttribute('hidden'), true);
+
+    // Click in-card `+ 往此卡片加一行` -> offers 6 atomic rows + 4 rich panels (10 items) and appends directly INTO Card 1!
+    const inCardAddBtn = tab.el.querySelector('.hover-card-inline-add-btn');
+    assert.ok(inCardAddBtn, 'composed card exposes inline add-row button');
+    inCardAddBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    const rowMenuItems = tab.el.querySelectorAll('.hover-add-menu-item');
+    assert.equal(rowMenuItems.length, 10, 'in-card add menu offers all 6 atomic rows + 4 rich panels');
+    // Pick rich panel 'quotas' (index 8: 6 atomic + metrics(6), context(7), quotas(8)) right into Card 1!
+    rowMenuItems[8].dispatchEvent({ type: 'click', stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(
+      hoverPreviewHost.getActiveBlocks().some((b) => b.type === 'card_break'),
+      false,
+      'in-card add merges rich panel directly inside the same unified card'
+    );
+    assert.equal(hoverPreviewHost.getActiveBlocks().length, 5);
+    assert.equal(hoverPreviewHost.getActiveBlocks()[4].type, 'quotas');
+
+    // Open bottom `+ 添加新卡片 / 组合 / 专业组件` menu and click 2nd starter kit ("Token 缓存组合")
+    const addBtn = hoverModuleAddSlot.el.querySelector('button') || hoverModuleAddSlot.el;
+    assert.match(addBtn.textContent, /添加新卡片/);
+    addBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    const addMenuItems = tab.el.querySelectorAll('.hover-add-menu-item');
+    assert.ok(addMenuItems.length >= 10, 'add menu should show presets, atomic blocks, and full panels');
+    // 2nd item is token_summary preset -> auto-prepends card_break because previous block is atomic!
+    addMenuItems[1].dispatchEvent({ type: 'click', stopPropagation() {} });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const updatedBlocks = hoverPreviewHost.getActiveBlocks();
+    assert.ok(updatedBlocks.some((b) => b.type === 'card_break'), 'adding 2nd starter kit inserts card_break');
+    assert.ok(updatedBlocks.some((b) => b.type === 'ratio_bar' && b.source === 'token_session'));
+    const persisted = savedPatches.find((p) => Array.isArray(p.hoverSlotLayouts?.tps?.blocks));
+    assert.ok(persisted, 'expanding preset should persist hoverSlotLayouts[tps].blocks');
+
+    tab.destroy();
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('5. Live WindowOverlayShell: 0 fetch when unused, consumption-presets for scalar history atoms, consumption&range ONLY for top_models, and empty suppression', async () => {
+  const consumptionCalls = [];
+  const mockConsResp = {
+    consumption: {
+      selectedRange: { key: '7d' },
+      account: {
+        totalTokens: 99500000,
+        inputTokens: 10000000,
+        cacheReadTokens: 86000000,
+        outputTokens: 3500000,
+        costUsd: 16.25,
+        calls: 210,
+        cacheHitPct: 89.6,
+      },
+      presets: {
+        today: { account: { totalTokens: 12300000, costUsd: 2.1, calls: 24 } },
+        '7d': { account: { totalTokens: 99500000, costUsd: 16.25, calls: 210 } },
+        '30d': { account: { totalTokens: 420000000, costUsd: 68.4, calls: 920 } },
+      },
+    },
+    modelBreakdown: [
+      {
+        modelKey: 'MODEL_PLACEHOLDER_M37',
+        modelLabel: 'Gemini 4 Carbon (High)',
+        totalTokens: 70000000,
+        costUsd: 11.4,
+        calls: 140,
+      },
+    ],
+  };
+
+  let liveBaseTel = null;
+  const env = setupDomEnv(async (url) => {
+    const u = String(url || '');
+    if (u.includes('scope=consumption')) {
+      consumptionCalls.push(u);
+      return { ok: true, status: 200, json: async () => mockConsResp };
+    }
+    return { ok: true, status: 200, json: async () => liveBaseTel || { ok: true } };
+  });
+
+  let ov = null;
+  try {
+    setI18nLanguage('zh-CN');
+    const baseTel = buildStructurePreviewTelemetry({}, {
+      capsuleHoverMode: 'slot',
+      hoverInteractive: true,
+      topbarCapsuleSlots: ['tps', 'context', 'ttft', 'cost'],
+      hoverSlotLayouts: {
+        // Scalar history atoms ONLY -> must trigger lightweight scope=consumption-presets
+        context: {
+          blocks: [
+            { id: 's1', type: 'stat_row', items: ['today_tokens', 'month_cost'] },
+          ],
+          widthMode: 'medium',
+        },
+        // top_models ratio_bar -> must trigger scope=consumption&range=7d
+        ttft: {
+          blocks: [
+            { id: 'r1', type: 'ratio_bar', source: 'top_models', range: '7d' },
+          ],
+        },
+        // Empty blocks -> suppresses hover tooltip
+        cost: {
+          blocks: [],
+        },
+      },
+    });
+    delete baseTel.hoverConsumptionByRange;
+    delete baseTel.consumption;
+    baseTel.usageRevision = 42;
+    baseTel.endpoint = { id: 'local' };
+    liveBaseTel = baseTel;
+
+    env.window[WINDOW_BRIDGE_KEY] = { baseUrl: 'http://127.0.0.1:3999', mode: 'window-overlay' };
+    telemetryStore.setState({ telemetry: baseTel, isLoading: false, minuteTick: 1 });
+    ov = mountWindowOverlay();
+    assert.ok(globalThis.window[WINDOW_OVERLAY_KEY]);
+
+    const portalHost = env.document.getElementById('ag-usage-monitor-portal');
+    const capsuleHost = env.document.getElementById('ag-usage-monitor-capsule');
+    assert.ok(portalHost && capsuleHost);
+    const hoverTip = portalHost.shadowRoot.querySelector('.wm-hover-tip');
+    const capsuleBtn = capsuleHost.shadowRoot.querySelector('.wm-capsule-btn');
+    const slotEls = Array.from(capsuleHost.shadowRoot.querySelectorAll('.wm-cap-slot')).filter(
+      (el) => !el.hasAttribute('hidden')
+    );
+    assert.equal(slotEls.length, 4);
+
+    // 5a. Hover default uncustomized 'tps' slot -> 0 consumption requests
+    slotEls[0].dispatchEvent({ type: 'mouseenter', clientX: 100, clientY: 16 });
+    capsuleBtn?.dispatchEvent({ type: 'mouseenter', clientX: 100, clientY: 16 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hoverTip.hasAttribute('hidden'), false);
+    assert.equal(consumptionCalls.length, 0, 'non-consumption slot makes zero consumption fetches');
+
+    // 5b. Hover 'context' slot (scalar today_tokens + month_cost) -> 1 lightweight consumption-presets fetch
+    slotEls[1].dispatchEvent({ type: 'mouseenter', clientX: 150, clientY: 16 });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(consumptionCalls.length, 1);
+    assert.match(consumptionCalls[0], /scope=consumption-presets/);
+    assert.match(hoverTip.textContent, /12\.30M/);
+    assert.match(hoverTip.textContent, /\$68\.40/);
+
+    // 5c. Hover 'ttft' slot (top_models range='7d') -> fetches scope=consumption&range=7d
+    slotEls[2].dispatchEvent({ type: 'mouseenter', clientX: 200, clientY: 16 });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(consumptionCalls.length, 2);
+    assert.match(consumptionCalls[1], /scope=consumption&range=7d/);
+    assert.match(hoverTip.textContent, /Carbon/);
+
+    // 5d. Re-hovering 'ttft' under same usageRevision reuses cache with 0 new fetches
+    slotEls[0].dispatchEvent({ type: 'mouseenter', clientX: 100, clientY: 16 });
+    slotEls[2].dispatchEvent({ type: 'mouseenter', clientX: 200, clientY: 16 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(consumptionCalls.length, 2, 'cached 7d slice should not re-fetch');
+
+    // 5e. Hovering empty 'cost' slot (blocks: []) hides tooltip
+    slotEls[3].dispatchEvent({ type: 'mouseenter', clientX: 250, clientY: 16 });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(hoverTip.hasAttribute('hidden'), true);
+  } finally {
+    ov?.dispose?.();
+    ov?.[WINDOW_OVERLAY_METHODS.dispose]?.();
+    env.cleanup();
+  }
+});
+
+test('6. v1.6.5 compatibility & polish: quota_current active pool filter, tokenUnitMode CJK reactivity, clean dividers & narrow stat_row UX', async () => {
+  const env = setupDomEnv();
+  try {
+    setI18nLanguage('zh-CN');
+    assert.equal(mapSlotKeyToDefaultQuotaFamily('quota_current'), 'current');
+
+    // Preset & meta_line default to clean spacing (no hairline divider unless opted in)
+    const speedPreset = createHoverPresetBlocks('speed_detail', 'clean');
+    assert.equal(speedPreset.some((b) => b.dividerTop === true), false);
+
+    // hoverAtomRegistry honors quotas.activePool and settings.tokenUnitMode ('cjk' -> 万/亿)
+    const mockData = buildStructurePreviewTelemetry({}, { tokenUnitMode: 'cjk' });
+    mockData.quotas.activePool = {
+      poolKey: 'claude',
+      family: 'Claude',
+      poolLabel: 'Claude',
+      isActive: true,
+      has5h: true,
+      hasWeekly: true,
+      usedPct: 72,
+      remainingPct: 28,
+      weeklyUsedPct: 44,
+      weeklyRemainingPct: 56,
+    };
+    const cur5h = resolveHoverAtom('quota_current_5h', {
+      data: mockData,
+      settings: mockData.settings,
+    });
+    assert.match(cur5h.text, /72|28/);
+    const tokAtom = resolveHoverAtom('today_tokens', {
+      data: mockData,
+      settings: { ...mockData.settings, tokenUnitMode: 'cjk' },
+    });
+    assert.match(tokAtom.text, /万|亿/, 'today_tokens formats with CJK units when tokenUnitMode is cjk');
+
+    // QuotaPoolsWidget filters to ONLY active pool for filterPoolFamily:'current' and falls back cleanly when idle
+    const qContainer = env.document.createElement('div');
+    const qHost = createHoverCanvasHost({
+      containerEl: qContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: false,
+    });
+    qHost.update({
+      blocks: normalizeHoverBlocks([
+        { id: 'bar_top', type: 'ratio_bar', source: 'top_models', range: 'today' },
+        { id: 'quotas', type: 'quotas' },
+      ]),
+      data: mockData,
+      filterPoolFamily: 'current',
+    });
+    const topValText = qContainer.querySelector('.hover-cons-model-val')?.textContent || '';
+    assert.match(topValText, /万|亿/, 'top_models ratio_bar reflects tokenUnitMode: cjk');
+    assert.equal(
+      qContainer.querySelectorAll('.quota-pool-row').length,
+      1,
+      'quota_current default filter shows only the active model pool'
+    );
+
+    // When no pool is marked active, filterPoolFamily:'current' falls back to all pools instead of blank card
+    const idleData = structuredClone(mockData);
+    delete idleData.quotas.activePool;
+    idleData.quotas.pools = idleData.quotas.pools.map((p) => ({ ...p, isActive: false }));
+    qHost.update({
+      blocks: normalizeHoverBlocks([{ id: 'quotas', type: 'quotas' }]),
+      data: idleData,
+      filterPoolFamily: 'current',
+    });
+    assert.ok(
+      qContainer.querySelectorAll('.quota-pool-row').length >= 2,
+      'idle current-pool filter falls back to all pools instead of empty card'
+    );
+    qHost.destroy();
+
+    // Clicking +1 overflow pill in narrow mode opens dedicated stat_overflow menu with hidden items
+    const overflowEvents = [];
+    const ovContainer = env.document.createElement('div');
+    const ovHost = createHoverCanvasHost({
+      containerEl: ovContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+      onEditBlockPart: (blockId, partKey, _el, extra) => overflowEvents.push({ blockId, partKey, extra }),
+    });
+    ovHost.update({
+      blocks: normalizeHoverBlocks([
+        { id: 'st1', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps'] },
+      ]),
+      data: mockData,
+      widthMode: 'narrow',
+    });
+    const pill = ovContainer.querySelector('.hover-stat-overflow-pill');
+    assert.ok(pill && !pill.hasAttribute('hidden'));
+    pill.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.deepEqual(overflowEvents, [
+      { blockId: 'st1', partKey: 'stat_overflow', extra: { overflowItems: ['peak_tps'] } },
+    ]);
+    ovHost.destroy();
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('7. Live stepsOmitted slim payload, activePool/weekly fallbacks, real consumption-presets ranges shape & hover-aware compute flags', async () => {
+  const env = setupDomEnv();
+  try {
+    setI18nLanguage('zh-CN');
+
+    // 7a. Real live overlay payload has stepsOmitted:true, recentSteps:undefined, and numeric-only sparklineSteps
+    const slimData = buildStructurePreviewTelemetry({}, {});
+    slimData.stepsOmitted = true;
+    slimData.activeConversation.recentSteps = undefined;
+    slimData.activeConversation.turnCount = 6;
+    slimData.activeConversation.latestDurationSec = 14.2;
+    slimData.activeConversation.latestStreamSec = null;
+    slimData.activeConversation.activeModelKey = 'MODEL_PLACEHOLDER_M429';
+    slimData.activeConversation.activeModelLabel = 'Gemini 4 Carbon (High)';
+    slimData.activeConversation.activeModelShort = 'carbon-4-high';
+    slimData.activeConversation.hasKnownModel = true;
+    slimData.activeConversation.latestTokPerSec = 79.2;
+    slimData.activeConversation.latestOutputTokens = 1420;
+    slimData.activeConversation.latestThinkingTokens = 860;
+    slimData.activeConversation.latestPromptTokens = 141380;
+    slimData.activeConversation.latestCacheHitPct = 94.5;
+    slimData.activeConversation.agents = (slimData.activeConversation.agents || []).map((ag) => ({
+      ...ag,
+      recentSteps: undefined,
+      turnCount: 6,
+      latestDurationSec: 14.2,
+      latestStreamSec: null,
+      activeModelKey: 'MODEL_PLACEHOLDER_M429',
+      activeModelLabel: 'Gemini 4 Carbon (High)',
+      activeModelShort: 'carbon-4-high',
+      hasKnownModel: true,
+    }));
+    if (slimData.activeConversation.aggregated) {
+      slimData.activeConversation.aggregated = {
+        ...slimData.activeConversation.aggregated,
+        recentSteps: undefined,
+        turnCount: 6,
+        latestDurationSec: 14.2,
+        latestStreamSec: null,
+        activeModelKey: 'MODEL_PLACEHOLDER_M429',
+        activeModelLabel: 'Gemini 4 Carbon (High)',
+        activeModelShort: 'carbon-4-high',
+        hasKnownModel: true,
+        latestTokPerSec: 79.2,
+        latestOutputTokens: 1420,
+        latestThinkingTokens: 860,
+        latestPromptTokens: 141380,
+        latestCacheHitPct: 94.5,
+      };
+    }
+    // Exact numeric-only sparklineSteps produced by projectSparklineStep (NO modelLabel/totalDurationSec/rootTurnIndex)
+    slimData.activeConversation.sparklineSteps = [
+      { tokPerSec: 79.2, streamTokPerSec: 120.5, ttftSec: 1.3, contextTokens: 142800 },
+      { tokPerSec: 65.4, streamTokPerSec: 108.0, ttftSec: 1.6, contextTokens: 138000 },
+      { tokPerSec: 72.1, streamTokPerSec: 112.0, ttftSec: 1.1, contextTokens: 131000 },
+    ];
+
+    // Default 'tps' single-metric hover card must show real model name in badge pill (never '—')
+    const defaultTpsLayout = resolveEffectiveSlotHoverLayout('tps', slimData.settings);
+    const tpsContainer = env.document.createElement('div');
+    const tpsHost = createHoverCanvasHost({
+      containerEl: tpsContainer,
+      mode: 'hover',
+      preview: false,
+      previewEditable: false,
+    });
+    tpsHost.update({ blocks: defaultTpsLayout.blocks, data: slimData });
+    const badgeText = tpsContainer.querySelector('.hover-card-badge')?.textContent || '';
+    assert.match(badgeText, /Carbon/, 'default tps hover badge must resolve active model under stepsOmitted');
+    assert.notEqual(badgeText.trim(), '—');
+    assert.match(tpsContainer.querySelector('.hover-speed-hero-num')?.textContent || '', /79\.2/);
+    assert.ok(tpsContainer.querySelector('.hover-speed-spark-line')?.getAttribute('points'));
+    tpsHost.destroy();
+
+    // speed_detail + step_tokens + response_tps + token_step ratio_bar all resolve cleanly under slim steps
+    const detailContainer = env.document.createElement('div');
+    const detailHost = createHoverCanvasHost({
+      containerEl: detailContainer,
+      mode: 'hover',
+      preview: false,
+      previewEditable: false,
+    });
+    detailHost.update({
+      blocks: normalizeHoverBlocks([
+        ...createHoverPresetBlocks('speed_detail', 'slim'),
+        { id: 'st_extra', type: 'stat_row', items: ['response_tps', 'step_tokens'] },
+        { id: 'rb_step', type: 'ratio_bar', source: 'token_step' },
+      ]),
+      data: slimData,
+    });
+    const detailText = detailContainer.textContent || '';
+    assert.match(detailText, /14s/, 'latest_duration_output uses active.latestDurationSec under omitSteps');
+    assert.match(detailText, /6\s*轮/, 'session_turns_steps uses active.turnCount under omitSteps');
+    assert.match(detailText, /31\.2\s*tok\/s/, 'response_tps computes cleanly from active output/thinking split');
+    assert.match(detailText, /142\.8k\s*toks/i, 'step_tokens falls back to active.latestPromptTokens + latestOutputTokens');
+    const segCached = detailContainer.querySelector('.progress-seg.seg-cached');
+    assert.notEqual(
+      segCached?.style?.getPropertyValue?.('--seg-w') || segCached?.style?.['--seg-w'] || '0%',
+      '0%',
+      'token_step ratio_bar falls back to active prompt/cache/output scalars when slim step lacks token fields'
+    );
+    detailHost.destroy();
+
+    // 7b. Unknown/unavailable activePool stub falls back to available pool; custom weekly uses quotas.weekly
+    const fallbackQuotaData = structuredClone(slimData);
+    fallbackQuotaData.quotas = {
+      activePool: {
+        poolKey: 'Unknown',
+        family: 'Unknown',
+        isAvailable: false,
+        has5h: false,
+        hasWeekly: false,
+        usedPct: null,
+        remainingPct: null,
+        weeklyUsedPct: null,
+        weeklyRemainingPct: null,
+      },
+      pools: [
+        {
+          poolKey: 'Gemini',
+          family: 'Gemini',
+          poolLabel: 'Gemini',
+          has5h: true,
+          hasWeekly: true,
+          usedPct: 38.5,
+          remainingPct: 61.5,
+          weeklyUsedPct: 22,
+          weeklyRemainingPct: 78,
+        },
+      ],
+      weekly: {
+        isOfficial: false,
+        usedPct: 64.2,
+        remainingPct: 35.8,
+        resetTime: new Date(Date.now() + 7200_000).toISOString(),
+      },
+    };
+    const q5h = resolveHoverAtom('quota_current_5h', {
+      data: fallbackQuotaData,
+      settings: fallbackQuotaData.settings,
+    });
+    assert.match(q5h.text, /38\.5%/, 'unavailable Unknown activePool falls back to first available pool');
+    const qWk = resolveHoverAtom('quota_current_weekly', {
+      data: fallbackQuotaData,
+      settings: fallbackQuotaData.settings,
+    });
+    assert.match(qWk.text, /64\.2%/, 'custom weekly mode resolves from quotas.weekly');
+
+    // 7c. resolveConsumptionComputeFlags stays zero-overhead for default hover, and preserves hover consumption demand when Consumption tab is hidden
+    const emptyConsDefaultHover = resolveConsumptionComputeFlags({
+      consumptionModules: [],
+      capsuleHoverMode: 'slot',
+    });
+    assert.equal(emptyConsDefaultHover.any, false);
+    assert.equal(emptyConsDefaultHover.modelBreakdown, false);
+
+    const emptyConsCustomHover = resolveConsumptionComputeFlags({
+      consumptionModules: [],
+      capsuleHoverMode: 'slot',
+      hoverSlotLayouts: {
+        tps: {
+          blocks: [
+            { id: 's1', type: 'stat_row', items: ['today_tokens'] },
+            { id: 'r1', type: 'ratio_bar', source: 'top_models', range: '7d' },
+          ],
+        },
+      },
+    });
+    assert.equal(emptyConsCustomHover.any, true);
+    assert.equal(emptyConsCustomHover.modelBreakdown, true);
+    assert.ok(emptyConsCustomHover.presetRanges.includes('today'));
+    assert.ok(emptyConsCustomHover.presetRanges.includes('7d'));
+
+    const disabledHoverFlags = resolveConsumptionComputeFlags({
+      consumptionModules: [],
+      capsuleHoverMode: 'off',
+      hoverSlotLayouts: {
+        tps: {
+          blocks: [{ id: 'r1', type: 'ratio_bar', source: 'top_models', range: '7d' }],
+        },
+      },
+    });
+    assert.equal(disabledHoverFlags.any, false);
+  } finally {
+    env.cleanup();
+  }
+
+  // 7d. Live WindowOverlayShell parses real scope=consumption-presets `{ ranges }` payload and invalidates cache on `consumption.revision` bump
+  let revisionCounter = 101;
+  const presetCalls = [];
+  let liveTel = null;
+  const ovEnv = setupDomEnv(async (url) => {
+    const u = String(url || '');
+    if (u.includes('scope=consumption-presets')) {
+      presetCalls.push(u);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          scope: 'consumption-presets',
+          usageRevision: revisionCounter,
+          ranges: {
+            today: {
+              account: {
+                totalTokens: revisionCounter === 101 ? 8_400_000 : 9_600_000,
+                costUsd: 1.5,
+                calls: 18,
+              },
+              modelBreakdown: [
+                {
+                  modelKey: 'MODEL_PLACEHOLDER_M429',
+                  modelLabel: 'Gemini 4 Carbon (High)',
+                  totalTokens: 8_400_000,
+                  calls: 18,
+                },
+              ],
+            },
+            '30d': {
+              account: { totalTokens: 120_000_000, costUsd: 24.5, calls: 300 },
+              modelBreakdown: [],
+            },
+            'cycle:Carbon': {
+              account: { totalTokens: 1, costUsd: 0.01, calls: 1 },
+              modelBreakdown: [],
+            },
+          },
+        }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => liveTel || { ok: true } };
+  });
+
+  let ov = null;
+  try {
+    setI18nLanguage('zh-CN');
+    const tel = buildStructurePreviewTelemetry({}, {
+      capsuleHoverMode: 'slot',
+      hoverInteractive: true,
+      topbarCapsuleSlots: ['tps'],
+      hoverSlotLayouts: {
+        tps: {
+          blocks: [{ id: 's1', type: 'stat_row', items: ['today_tokens', 'month_cost'] }],
+        },
+      },
+    });
+    delete tel.hoverConsumptionByRange;
+    delete tel.usageRevision;
+    tel.consumption = { revision: 101 };
+    tel.endpoint = { id: 'local' };
+    liveTel = tel;
+
+    ovEnv.window[WINDOW_BRIDGE_KEY] = { baseUrl: 'http://127.0.0.1:3999', mode: 'window-overlay' };
+    telemetryStore.setState({ telemetry: tel, isLoading: false, minuteTick: 1 });
+    ov = mountWindowOverlay();
+
+    const portalHost = ovEnv.document.getElementById('ag-usage-monitor-portal');
+    const capsuleHost = ovEnv.document.getElementById('ag-usage-monitor-capsule');
+    const hoverTip = portalHost.shadowRoot.querySelector('.wm-hover-tip');
+    const capsuleBtn = capsuleHost.shadowRoot.querySelector('.wm-capsule-btn');
+    const slotEl = capsuleHost.shadowRoot.querySelector('.wm-cap-slot');
+
+    slotEl.dispatchEvent({ type: 'mouseenter', clientX: 80, clientY: 16 });
+    capsuleBtn?.dispatchEvent({ type: 'mouseenter', clientX: 80, clientY: 16 });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(presetCalls.length, 1);
+    assert.match(hoverTip.textContent, /8\.40M/, 'real ranges.today payload populates today_tokens');
+    assert.match(hoverTip.textContent, /\$24\.50/, 'real ranges.30d payload populates month_cost');
+
+    // Bumping consumption.revision invalidates cache and refreshes value
+    revisionCounter = 102;
+    const nextTel = { ...tel, consumption: { revision: 102 } };
+    liveTel = nextTel;
+    telemetryStore.setState({ telemetry: nextTel, isLoading: false, minuteTick: 2 });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(presetCalls.length, 2, 'consumption.revision change invalidates hover consumption cache');
+    assert.match(hoverTip.textContent, /9\.60M/);
+  } finally {
+    ov?.dispose?.();
+    ov?.[WINDOW_OVERLAY_METHODS.dispose]?.();
+    ovEnv.cleanup();
+  }
+});

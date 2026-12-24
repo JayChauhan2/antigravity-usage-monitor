@@ -960,7 +960,27 @@
   width: min(calc(244px * var(--ui-panel-scale, 1)), calc(100vw - 24px));
 }
 
-.wm-hover-tip.is-single-slot .wm-hover-widgets {
+.wm-hover-tip:not(.is-preview).is-hover-narrow {
+  width: min(calc(264px * var(--ui-panel-scale, 1)), calc(100vw - 24px));
+  padding: var(--space-3);
+  gap: var(--space-2);
+}
+
+.wm-hover-tip:not(.is-preview).is-hover-medium {
+  width: min(calc(352px * var(--ui-panel-scale, 1)), calc(100vw - 24px));
+  padding: var(--space-3);
+  gap: var(--space-2);
+}
+
+.wm-hover-tip:not(.is-preview).is-hover-wide {
+  width: min(calc(468px * var(--ui-panel-scale, 1)), calc(100vw - 24px));
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-3);
+}
+
+.wm-hover-tip.is-single-slot .wm-hover-widgets,
+.wm-hover-tip.is-hover-narrow .wm-hover-widgets,
+.wm-hover-tip.is-hover-medium .wm-hover-widgets {
   gap: var(--space-2);
 }
 

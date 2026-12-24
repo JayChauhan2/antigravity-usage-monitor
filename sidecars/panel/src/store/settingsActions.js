@@ -24,13 +24,16 @@ import {
   normalizeDeveloperModeEnabled,
   normalizeEnableRemoteSshTelemetry,
   normalizeExperimentalQuotaReservation,
+  normalizeHoverBlocks,
   normalizeHoverMetricRows,
   normalizeHoverMetricSizes,
   normalizeHoverMetricStyle,
   normalizeHoverMetricTextMode,
   normalizeHoverMetrics,
   normalizeHoverModules,
+  normalizeHoverSlotLayouts,
   normalizeHoverSyncOverviewMetrics,
+  normalizeHoverWidthMode,
   normalizeModelDisplayMode,
   normalizeModelHideEffortSuffix,
   normalizeModelHideVendorPrefix,
@@ -515,6 +518,15 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'hoverModules')) {
     safePatch.hoverModules = normalizeHoverModules(safePatch.hoverModules);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'hoverBlocks')) {
+    safePatch.hoverBlocks = normalizeHoverBlocks(safePatch.hoverBlocks);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'hoverWidthMode')) {
+    safePatch.hoverWidthMode = normalizeHoverWidthMode(safePatch.hoverWidthMode);
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'hoverSlotLayouts')) {
+    safePatch.hoverSlotLayouts = normalizeHoverSlotLayouts(safePatch.hoverSlotLayouts);
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'hoverSyncOverviewMetrics')) {
     safePatch.hoverSyncOverviewMetrics = normalizeHoverSyncOverviewMetrics(
