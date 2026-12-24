@@ -824,6 +824,7 @@
   "remainingLegacyFiles": [],
   "expectedLegacyImports": [],
   "vmFiles": [
+    "shared/scan-root-patterns.mjs",
     "shared/settings-normalization.mjs",
     "shared/currency-catalog.mjs",
     "shared/telemetry-display-rules.mjs",
@@ -1199,6 +1200,7 @@
     "cli-usage-hook.mjs": 2
   },
   "sharedFiles": [
+    "shared/scan-root-patterns.mjs",
     "shared/settings-normalization.mjs",
     "shared/currency-catalog.mjs",
     "shared/telemetry-display-rules.mjs",

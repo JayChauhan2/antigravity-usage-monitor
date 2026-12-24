@@ -39,6 +39,7 @@ import { BridgeStatusNotice } from '../../components/settings/BridgeStatusNotice
 import { ModelDisplayCard } from '../../components/settings/ModelDisplayCard.js';
 import { NetworkProxyCard } from '../../components/settings/NetworkProxyCard.js';
 import { PromptCacheAlertConfig } from '../../components/settings/PromptCacheAlertConfig.js';
+import { ScanRootsConfig } from '../../components/settings/ScanRootsConfig.js';
 import { lockDeepDeveloperMode } from '../../store/uiStore.js';
 
 function formatQuotaReservationLogForClipboard(snapshot) {
@@ -247,6 +248,11 @@ export const SettingsOtherTab = defineComponent({
       onSavePatch: (patch) => savePreferencePatch(patch, showHostFeedback),
     });
 
+    const scanRootsConfig = ScanRootsConfig({
+      onLayoutChange: () => getProps().onLayoutChange?.(),
+      onSavePatch: (patch) => savePreferencePatch(patch, showHostFeedback),
+    });
+
     const cliUsageHookLabelEl = h('span', {
       className: 'settings-action-title',
       text: t('settings.str.cliUsageHookToggle'),
@@ -392,6 +398,7 @@ export const SettingsOtherTab = defineComponent({
           detectExternalQuotaToggle.el,
         ]),
         promptCacheConfig.el,
+        scanRootsConfig.el,
         cliUsageHookRow,
         macWrapperCleanRow,
       ],
@@ -1562,7 +1569,8 @@ export const SettingsOtherTab = defineComponent({
       cliStatusLine = latestCliStatusLine,
       cliUsageHook = latestCliUsageHook,
       activePromptCache = undefined,
-      endpoint = undefined
+      endpoint = undefined,
+      extraScanRootsStatus = undefined
     ) {
       if (!settings) return;
       latestSettings = settings;
@@ -1632,6 +1640,12 @@ export const SettingsOtherTab = defineComponent({
         ...(activePromptCache !== undefined ? { promptCache: activePromptCache } : {}),
         ...(endpoint !== undefined ? { endpoint } : {}),
       });
+      scanRootsConfig.refs.update({
+        settings,
+        hostPlatform: latestHostPlatform,
+        ...(extraScanRootsStatus !== undefined ? { extraScanRootsStatus } : {}),
+        ...(endpoint !== undefined ? { endpoint } : {}),
+      });
       syncHostIntegrationRows();
       quotaReserveToggle.setProps({
         modelValue: draftExperimentalQuotaReservation ? 'on' : 'off',
@@ -1675,6 +1689,7 @@ export const SettingsOtherTab = defineComponent({
         modelValue: draftEnableCliUsageHook ? 'on' : 'off',
       });
       promptCacheConfig.refs.refreshLabels();
+      scanRootsConfig.refs.refreshLabels();
       syncHostIntegrationRows();
       patchText(expTitleEl, t('settings.oth.expTitle'));
       patchText(quotaReserveLabelEl, t('settings.oth.quotaReserveLabel'));
@@ -1728,6 +1743,7 @@ export const SettingsOtherTab = defineComponent({
       remoteSshToggle.destroy();
       detectExternalQuotaToggle.destroy();
       promptCacheConfig.destroy();
+      scanRootsConfig.destroy();
       cliUsageHookToggle.destroy();
       quotaReserveToggle.destroy();
       developerModeToggle.destroy();
@@ -1753,6 +1769,7 @@ export const SettingsOtherTab = defineComponent({
         remoteSshToggle,
         detectExternalQuotaToggle,
         promptCacheConfig,
+        scanRootsConfig,
         promptCacheAutoCompactCard: promptCacheConfig.refs.autoCompactSection,
         cliUsageHookRow,
         cliUsageHookToggle,

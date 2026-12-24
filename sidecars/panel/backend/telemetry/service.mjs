@@ -9,7 +9,7 @@
  * 5. 调用 `aggregateMultiWindowUsage` 完成全量多窗口聚合，并组装精简的前端遥测 JSON。
  */
 
-import { CLI_STATUS_SNAPSHOT_FILE, lsRuntimeEndpoint } from '../core/environment.mjs';
+import { CLI_STATUS_SNAPSHOT_FILE, getDynamicDataRootsStatus, lsRuntimeEndpoint } from '../core/environment.mjs';
 import {
   isAccountSwitchFeatureActive,
   normalizeAccountAutoSwitchThreshold,
@@ -898,6 +898,7 @@ export async function buildTelemetryPayloadInternal(
     }),
     cliStatusLine: getCliStatusLineRuntimeStatus(),
     cliUsageHook: getCliUsageHookRuntimeStatus(),
+    extraScanRootsStatus: isRemote ? null : getDynamicDataRootsStatus(),
     ...(hasSafetyMonitorData
       ? {
           safetyMonitor: {

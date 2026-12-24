@@ -10,7 +10,7 @@
 
 
 import { CACHE_SCHEMA_VERSION } from '../storage/cache/local-store.mjs';
-import { CONVERSATIONS_DIR, CONVERSATION_DIRS } from '../core/environment.mjs';
+import { CONVERSATIONS_DIR, CONVERSATION_DIRS, getActiveConversationDirs } from '../core/environment.mjs';
 import {
   FAILED_RPC_COOLDOWN_MS,
   MAX_CONCURRENT_RPC,
@@ -113,11 +113,10 @@ export function collectAuthoritativeLiveCascadeIds(endpoint = null) {
       ? new Set(endpoint.lastKnownLiveCascadeIds)
       : null;
   }
-  const convDirs =
-    Array.isArray(CONVERSATION_DIRS) && CONVERSATION_DIRS.length > 0
-      ? CONVERSATION_DIRS
-      : [CONVERSATIONS_DIR];
-  const hasAnyLocalConvDir = convDirs.some((d) => Boolean(d && existsSync(d)));
+  const convDirs = getActiveConversationDirs();
+  const hasAnyLocalConvDir = (convDirs.length > 0 ? convDirs : CONVERSATION_DIRS).some((d) =>
+    Boolean(d && existsSync(d))
+  );
   localSummaryMemo.sig = '';
   localSummaryMemo.byRootsKey.clear();
   localSummaryMemo.byDbPath.clear();
@@ -297,7 +296,7 @@ export async function enumerateAndSyncConversations({
     : scanLocalConversationFiles();
   if (!isRemote) {
     const hasActiveWatchers = localConversationFileSnapshot.updateDirectories(
-      diskScan.readableConversationDirs
+      diskScan.watchableConversationDirs || diskScan.readableConversationDirs
     );
     // 先处理已就绪的文件监听事件，再使用历史会话的文件元数据。
     if (!forceRefresh && hasActiveWatchers) await lsScanYieldMacrotask();

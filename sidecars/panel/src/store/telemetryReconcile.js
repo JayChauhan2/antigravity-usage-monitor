@@ -381,6 +381,19 @@ export function isEquivalentTelemetry(prev, next) {
   ) {
     return false;
   }
+  if (!sameArr(pSet?.extraScanRoots, nSet?.extraScanRoots)) return false;
+  if (
+    Number(prev.extraScanRootsStatus?.builtInCount || 0) !==
+      Number(next.extraScanRootsStatus?.builtInCount || 0) ||
+    Number(prev.extraScanRootsStatus?.customCount || 0) !==
+      Number(next.extraScanRootsStatus?.customCount || 0) ||
+    !sameArr(
+      prev.extraScanRootsStatus?.ruleMatchCounts || [],
+      next.extraScanRootsStatus?.ruleMatchCounts || []
+    )
+  ) {
+    return false;
+  }
   if (Boolean(pSet?.detectExternalQuotaUsage) !== Boolean(nSet?.detectExternalQuotaUsage)) {
     return false;
   }

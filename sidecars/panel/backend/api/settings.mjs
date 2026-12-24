@@ -1,7 +1,14 @@
 /** @fileoverview 偏好、上下文、启动配置、CLI、多语言动作和独立端口监听器。 */
 
 import { resolveConsumptionComputeFlags } from '../../shared/settings-normalization.mjs';
-import { SETTINGS_FILE, detectRemoteHostEnvironment } from '../core/environment.mjs';
+import {
+  SETTINGS_FILE,
+  clearDynamicDataRootsMemo,
+  detectRemoteHostEnvironment,
+  setConfiguredExtraScanRoots,
+} from '../core/environment.mjs';
+import { clearLocalDirListingMemos } from '../scanner/local-sources.mjs';
+import { localSummaryMemo } from '../storage/sqlite/native-summary.mjs';
 import {
   buildEndpointErrorResponse,
   resolveActionEndpoint,
@@ -268,12 +275,22 @@ export function executeSettingsAction(data) {
     String(updated.networkProxyBypass || '') !== String(current.networkProxyBypass || '');
   const consumptionComputeChanged =
     resolveConsumptionComputeFlags(updated).sig !== resolveConsumptionComputeFlags(current).sig;
+  const extraScanRootsChanged =
+    JSON.stringify(updated.extraScanRoots || []) !== JSON.stringify(current.extraScanRoots || []);
+  if (extraScanRootsChanged) {
+    setConfiguredExtraScanRoots(updated.extraScanRoots);
+    clearDynamicDataRootsMemo();
+    clearLocalDirListingMemos();
+    localSummaryMemo.sig = '';
+    localSummaryMemo.byDbPath.clear();
+  }
   const affectsBackendTelemetry =
     updated.weeklyLimitMode !== current.weeklyLimitMode ||
     updated.weeklyTokenBudget !== current.weeklyTokenBudget ||
     updated.weeklyCostBudget !== current.weeklyCostBudget ||
     (updated.detectExternalQuotaUsage === true) !== (current.detectExternalQuotaUsage === true) ||
     consumptionComputeChanged ||
+    extraScanRootsChanged ||
     riskyGateChanged ||
     contextWindowScopeChanged ||
     networkProxyChanged ||
@@ -429,6 +446,11 @@ export function executeResetSettingsAction() {
     };
   }
   inFlightRequests.clear();
+  setConfiguredExtraScanRoots(updated.extraScanRoots);
+  clearDynamicDataRootsMemo();
+  clearLocalDirListingMemos();
+  localSummaryMemo.sig = '';
+  localSummaryMemo.byDbPath.clear();
   invalidateDefaultCloudCodeProxyUpstreamCache();
   clearOsSystemProxyCache();
   clearTelemetryBuilderMemo();

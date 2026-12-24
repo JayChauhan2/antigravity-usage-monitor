@@ -6,6 +6,10 @@ import {
   BRAIN_DIRS,
   CONVERSATIONS_DIR,
   CONVERSATION_DIRS,
+  clearDynamicDataRootsMemo,
+  getActiveAnnotationDirs,
+  getActiveBrainDirs,
+  getActiveConversationDirs,
 } from '../core/environment.mjs';
 import {
   closeSync,
@@ -34,11 +38,13 @@ export const knownExistingTranscriptPaths = new Set();
 export const localConversationFileSnapshot = createLocalConversationFileSnapshot();
 const localSummaryIndexes = new WeakMap();
 const DIR_LISTING_SETTLE_MS = 2500;
+const MAX_DYNAMIC_WATCHED_CONV_DIRS = 16;
 
 export function clearLocalDirListingMemos() {
   brainDirListingMemo.clear();
   convDirListingMemo.clear();
   annDirListingMemo.clear();
+  clearDynamicDataRootsMemo();
 }
 
 function readSettledDirEntries(dir, memo, nowScanMs, parseEntry, buildExtra = null) {
@@ -75,12 +81,18 @@ export function scanLocalConversationFiles() {
   const map = new Map();
   const readableDirs = new Set();
   const readableConversationDirs = new Set();
+  const staticConvDirSet = new Set(Array.isArray(CONVERSATION_DIRS) ? CONVERSATION_DIRS : [CONVERSATIONS_DIR]);
+  const watchableConversationDirs = new Set();
+  const dynamicReadableConvDirs = [];
   let complete = true;
   const nowScanMs = Date.now();
+  const activeConvDirs = getActiveConversationDirs();
   const convDirs =
-    Array.isArray(CONVERSATION_DIRS) && CONVERSATION_DIRS.length > 0
-      ? CONVERSATION_DIRS
-      : [CONVERSATIONS_DIR];
+    Array.isArray(activeConvDirs) && activeConvDirs.length > 0
+      ? activeConvDirs
+      : Array.isArray(CONVERSATION_DIRS) && CONVERSATION_DIRS.length > 0
+        ? CONVERSATION_DIRS
+        : [CONVERSATIONS_DIR];
   for (const dir of convDirs) {
     if (!dir) continue;
     try {
@@ -92,6 +104,11 @@ export function scanLocalConversationFiles() {
       const { items } = cachedConv;
       readableDirs.add(dir);
       readableConversationDirs.add(dir);
+      if (staticConvDirSet.has(dir)) {
+        watchableConversationDirs.add(dir);
+      } else {
+        dynamicReadableConvDirs.push({ dir, mtimeMs: cachedConv.mtimeMs || 0 });
+      }
       for (let i = 0; i < items.length; i++) {
         const [cascadeId, fullPath] = items[i];
         let list = map.get(cascadeId);
@@ -107,9 +124,21 @@ export function scanLocalConversationFiles() {
       }
     }
   }
+  if (dynamicReadableConvDirs.length > 0) {
+    dynamicReadableConvDirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const limit = Math.min(MAX_DYNAMIC_WATCHED_CONV_DIRS, dynamicReadableConvDirs.length);
+    for (let i = 0; i < limit; i++) {
+      watchableConversationDirs.add(dynamicReadableConvDirs[i].dir);
+    }
+  }
 
+  const activeBrainDirs = getActiveBrainDirs();
   const brainDirs =
-    Array.isArray(BRAIN_DIRS) && BRAIN_DIRS.length > 0 ? BRAIN_DIRS : [BRAIN_DIR];
+    Array.isArray(activeBrainDirs) && activeBrainDirs.length > 0
+      ? activeBrainDirs
+      : Array.isArray(BRAIN_DIRS) && BRAIN_DIRS.length > 0
+        ? BRAIN_DIRS
+        : [BRAIN_DIR];
   const brainCascadeIdsByDir = new Map();
   for (const dir of brainDirs) {
     if (!dir) continue;
@@ -149,7 +178,12 @@ export function scanLocalConversationFiles() {
     }
   }
 
-  const annotationDirs = Array.isArray(ANNOTATION_DIRS) ? ANNOTATION_DIRS : [];
+  const activeAnnDirs = getActiveAnnotationDirs();
+  const annotationDirs = Array.isArray(activeAnnDirs)
+    ? activeAnnDirs
+    : Array.isArray(ANNOTATION_DIRS)
+      ? ANNOTATION_DIRS
+      : [];
   if (annotationDirs.length > 0 && map.size > 0) {
     for (const annDir of annotationDirs) {
       if (!annDir) continue;
@@ -171,7 +205,14 @@ export function scanLocalConversationFiles() {
       }
     }
   }
-  return { map, complete, readableDirs, readableConversationDirs, brainCascadeIdsByDir };
+  return {
+    map,
+    complete,
+    readableDirs,
+    readableConversationDirs,
+    watchableConversationDirs,
+    brainCascadeIdsByDir,
+  };
 }
 
 export function discoverLocalConversationFiles() {
@@ -203,7 +244,13 @@ export const swarmManifestMemo = new Map();
 export let lastKnownLocalLiveCascadeIds = null;
 
 function findSwarmMembersPath(normId, brainCascadeIdsByDir) {
-  const dirs = Array.isArray(BRAIN_DIRS) && BRAIN_DIRS.length > 0 ? BRAIN_DIRS : [BRAIN_DIR];
+  const activeBrainDirs = getActiveBrainDirs();
+  const dirs =
+    Array.isArray(activeBrainDirs) && activeBrainDirs.length > 0
+      ? activeBrainDirs
+      : Array.isArray(BRAIN_DIRS) && BRAIN_DIRS.length > 0
+        ? BRAIN_DIRS
+        : [BRAIN_DIR];
   let bestPath = '';
   let bestMtime = -1;
   for (const dir of dirs) {
@@ -327,7 +374,13 @@ export function findTranscriptPath(cascadeId) {
   if (!cascadeId) return '';
   const normId = String(cascadeId).trim().toLowerCase();
   if (!UUID_RE.test(normId)) return '';
-  const dirs = Array.isArray(BRAIN_DIRS) && BRAIN_DIRS.length > 0 ? BRAIN_DIRS : [BRAIN_DIR];
+  const activeBrainDirs = getActiveBrainDirs();
+  const dirs =
+    Array.isArray(activeBrainDirs) && activeBrainDirs.length > 0
+      ? activeBrainDirs
+      : Array.isArray(BRAIN_DIRS) && BRAIN_DIRS.length > 0
+        ? BRAIN_DIRS
+        : [BRAIN_DIR];
   let bestPath = '';
   let bestMtime = -1;
   for (const dir of dirs) {
@@ -357,6 +410,7 @@ export function inferConversationAppSource(diskFiles = [], extMatch = null) {
   for (const filePath of Array.isArray(diskFiles) ? diskFiles : []) {
     const s = String(filePath || '');
     if (/[\\/]antigravity-cli(?:[\\/]|$)/i.test(s)) return 'cli';
+    if (/[\\/]agy-sessions(?:[\\/]|$)/i.test(s)) return 'cli';
     if (/[\\/]antigravity-ide(?:[\\/]|$)/i.test(s)) return 'ide';
   }
   return '';

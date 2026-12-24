@@ -12,7 +12,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { DATA_DIR } from '../core/environment.mjs';
+import { DATA_DIR, resolveActiveProductDataRoots } from '../core/environment.mjs';
 import { normalizeCachedStep, parseIsoMs } from '../metrics/measurement.mjs';
 import { inferCompactionStepModels } from '../metrics/model-evidence.mjs';
 import { extractModelSteps } from '../metrics/model-steps.mjs';
@@ -618,6 +618,38 @@ export function loadCliUsageDataset({
       annotationDir: join(root, 'annotations'),
     };
   });
+  const seenCliRootKeys = new Set(
+    productRoots.map((r) =>
+      process.platform === 'win32'
+        ? r.root.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+        : r.root.replace(/\/+$/, '') || '/'
+    )
+  );
+  const dynamicResolution = resolveActiveProductDataRoots({
+    env,
+    homeDir,
+    geminiBase: effectiveGeminiBase,
+    extraScanRoots: settings.extraScanRoots,
+    nowMs,
+  });
+  for (const dynRoot of [
+    ...dynamicResolution.builtInDynamicRoots,
+    ...dynamicResolution.customRoots,
+  ]) {
+    const key =
+      process.platform === 'win32'
+        ? dynRoot.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+        : dynRoot.replace(/\/+$/, '') || '/';
+    if (seenCliRootKeys.has(key)) continue;
+    seenCliRootKeys.add(key);
+    productRoots.push({
+      root: dynRoot,
+      appSource: /[\\/]agy-sessions(?:[\\/]|$)/i.test(dynRoot) ? 'cli' : 'standalone',
+      convDir: join(dynRoot, 'conversations'),
+      brainDir: join(dynRoot, 'brain'),
+      annotationDir: join(dynRoot, 'annotations'),
+    });
+  }
   const existingRoots = productRoots.filter((r) => existsSync(r.root));
   const annotationDirs = existingRoots.map((r) => r.annotationDir).filter((d) => existsSync(d));
 

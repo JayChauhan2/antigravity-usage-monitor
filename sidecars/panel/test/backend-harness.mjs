@@ -123,6 +123,7 @@ const DEFAULT_BUNDLED_CATALOG = {
 };
 
 export const BACKEND_MODULE_FILES = [
+  '../shared/scan-root-patterns.mjs',
   '../shared/settings-normalization.mjs',
   '../shared/currency-catalog.mjs',
   '../shared/telemetry-display-rules.mjs',

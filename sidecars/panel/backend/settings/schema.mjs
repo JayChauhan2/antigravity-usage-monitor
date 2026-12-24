@@ -15,6 +15,7 @@ import {
   CONTEXT_AGENT_MODES, CONTEXT_UI_CHANNEL_KEYS, DEFAULT_ACCOUNT_AUTO_SWITCH_THRESHOLD,
   DEFAULT_ACCOUNT_QUOTA_REFRESH_MINUTES, DEFAULT_CAPSULE_CLICK_ACTION, DEFAULT_CAPSULE_HOVER_MODE,
   DEFAULT_CLI_STATUSLINE_SLOTS, DEFAULT_COMPOSER_MOUNT_ZONE, DEFAULT_CONTEXT_AGENT_MODE,
+  DEFAULT_EXTRA_SCAN_ROOTS,
   DEFAULT_HOVER_INTERACTIVE, DEFAULT_HOVER_METRICS, DEFAULT_HOVER_METRIC_ROWS,
   DEFAULT_HOVER_METRIC_SIZES, DEFAULT_HOVER_METRIC_STYLE, DEFAULT_HOVER_METRIC_TEXT_MODE,
   DEFAULT_HOVER_MODULES, DEFAULT_HOVER_MODULE_CONFIGS, DEFAULT_HOVER_SYNC_OVERVIEW_METRICS,
@@ -31,7 +32,7 @@ import {
   DEFAULT_QUOTA_RESET_TIME_FORMAT, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT,
   DEFAULT_TOKEN_UNIT_MODE, DEFAULT_TOPBAR_MULTI_SESSION_MODE, DEFAULT_TOPBAR_SLOTS, DEFAULT_VSCODE_MOUNT_MODE,
   DEVELOPER_EXPERIMENT_VALUE_TYPES, FONT_SCALE_KEYS, HOVER_METRIC_STYLES, MAX_CLI_STATUSLINE_SLOTS,
-  MAX_CUSTOM_STRUCTURE_PRESETS, MAX_LARGE_METRIC_SLOTS, MAX_OVERVIEW_METRICS, MAX_POPOVER_WIDTH,
+  MAX_CUSTOM_STRUCTURE_PRESETS, MAX_EXTRA_SCAN_ROOTS, MAX_EXTRA_SCAN_ROOT_LEN, MAX_LARGE_METRIC_SLOTS, MAX_OVERVIEW_METRICS, MAX_POPOVER_WIDTH,
   MAX_TOPBAR_SLOTS, METRIC_CARD_SIZES, METRIC_CARD_STYLES, METRIC_GRID_COLS, METRIC_GRID_ROWS,
   METRIC_STAGE_FAMILY_DEFS, METRIC_STAGE_FAMILY_KEYS, METRIC_TEXT_MODES, MIN_CLI_STATUSLINE_SLOTS,
   MIN_POPOVER_WIDTH, MIN_TOPBAR_SLOTS, MODEL_DISPLAY_MODES, MODEL_PLACEHOLDER_CODE_MODES,
@@ -56,7 +57,7 @@ import {
   normalizeCliSlotConfigs, normalizeCliStatusLineSlots, normalizeContextAgentMode,
   normalizeContextChannelColors, normalizeDeveloperExperimentOverrides, normalizeDeveloperModeEnabled,
   normalizeEnableCliUsageHook, normalizeEnableRemoteSshTelemetry, normalizeEnableVsCodeIntegration, normalizeExperimentalModernUi,
-  normalizeExperimentalQuotaReservation, normalizeFontScale, normalizeHoverInteractive,
+  normalizeExperimentalQuotaReservation, normalizeExtraScanRoots, normalizeFontScale, normalizeHoverInteractive,
   normalizeHoverMetricRows, normalizeHoverMetricSizes, normalizeHoverMetricStyle,
   normalizeHoverMetricTextMode, normalizeHoverMetrics, normalizeHoverModules,
   normalizeHoverModuleConfigs, normalizeHoverSyncOverviewMetrics, normalizeLanguageSetting,
@@ -91,6 +92,7 @@ import {
   normalizeConsumptionDefaultRange, normalizeConsumptionModuleConfigs, normalizeConsumptionModules,
   normalizeConsumptionOverviewMetrics, normalizeConsumptionTimeRanges,
   resolveEffectiveConsumptionModuleConfigs, resolveMetricStageFamilyForKey, resolveMetricStageRule,
+  validateScanRootPattern,
 } from "../../shared/settings-normalization.mjs";
 
 export {
@@ -101,6 +103,7 @@ export {
   DEFAULT_ACCOUNT_AUTO_SWITCH_THRESHOLD, DEFAULT_ACCOUNT_QUOTA_REFRESH_MINUTES,
   DEFAULT_CAPSULE_CLICK_ACTION, DEFAULT_CAPSULE_HOVER_MODE, DEFAULT_CLI_STATUSLINE_SLOTS,
   DEFAULT_COMPOSER_MOUNT_ZONE, DEFAULT_CONTEXT_AGENT_MODE, DEFAULT_DISPLAY_CURRENCY,
+  DEFAULT_EXTRA_SCAN_ROOTS,
   DEFAULT_HOVER_INTERACTIVE, DEFAULT_HOVER_METRICS, DEFAULT_HOVER_METRIC_ROWS,
   DEFAULT_HOVER_METRIC_SIZES, DEFAULT_HOVER_METRIC_STYLE, DEFAULT_HOVER_METRIC_TEXT_MODE,
   DEFAULT_HOVER_MODULES, DEFAULT_HOVER_MODULE_CONFIGS, DEFAULT_HOVER_SYNC_OVERVIEW_METRICS,
@@ -117,7 +120,7 @@ export {
   DEFAULT_QUOTA_RESET_TIME_FORMAT, DEFAULT_STEP_TABLE_COLUMNS, DEFAULT_STEP_TOKEN_COMBO_FORMAT,
   DEFAULT_TOKEN_UNIT_MODE, DEFAULT_TOPBAR_MULTI_SESSION_MODE, DEFAULT_TOPBAR_SLOTS, DEFAULT_VSCODE_MOUNT_MODE,
   DEVELOPER_EXPERIMENT_VALUE_TYPES, FONT_SCALE_KEYS, HOVER_METRIC_STYLES, MAX_CLI_STATUSLINE_SLOTS,
-  MAX_CUSTOM_STRUCTURE_PRESETS, MAX_LARGE_METRIC_SLOTS, MAX_OVERVIEW_METRICS, MAX_POPOVER_WIDTH,
+  MAX_CUSTOM_STRUCTURE_PRESETS, MAX_EXTRA_SCAN_ROOTS, MAX_EXTRA_SCAN_ROOT_LEN, MAX_LARGE_METRIC_SLOTS, MAX_OVERVIEW_METRICS, MAX_POPOVER_WIDTH,
   MAX_TOPBAR_SLOTS, METRIC_CARD_SIZES, METRIC_CARD_STYLES, METRIC_GRID_COLS, METRIC_GRID_ROWS,
   METRIC_STAGE_FAMILY_DEFS, METRIC_STAGE_FAMILY_KEYS, METRIC_TEXT_MODES, MIN_CLI_STATUSLINE_SLOTS,
   MIN_POPOVER_WIDTH, MIN_TOPBAR_SLOTS, MODEL_DISPLAY_MODES, MODEL_PLACEHOLDER_CODE_MODES,
@@ -142,7 +145,7 @@ export {
   normalizeCliSlotConfigs, normalizeCliStatusLineSlots, normalizeContextAgentMode,
   normalizeContextChannelColors, normalizeDeveloperExperimentOverrides, normalizeDeveloperModeEnabled,
   normalizeDisplayCurrency, normalizeEnableCliUsageHook, normalizeEnableRemoteSshTelemetry, normalizeEnableVsCodeIntegration,
-  normalizeExperimentalModernUi, normalizeExperimentalQuotaReservation, normalizeFontScale,
+  normalizeExperimentalModernUi, normalizeExperimentalQuotaReservation, normalizeExtraScanRoots, normalizeFontScale,
   normalizeHoverInteractive, normalizeHoverMetricRows, normalizeHoverMetricSizes,
   normalizeHoverMetricStyle, normalizeHoverMetricTextMode, normalizeHoverMetrics, normalizeHoverModules,
   normalizeHoverModuleConfigs, normalizeHoverSyncOverviewMetrics, normalizeLanguageSetting,
@@ -177,6 +180,7 @@ export {
   normalizeConsumptionDefaultRange, normalizeConsumptionModuleConfigs, normalizeConsumptionModules,
   normalizeConsumptionOverviewMetrics, normalizeConsumptionTimeRanges,
   resolveEffectiveConsumptionModuleConfigs, resolveMetricStageFamilyForKey, resolveMetricStageRule,
+  validateScanRootPattern,
 };
 
 function isSchemaPlainObject(v) {
@@ -227,6 +231,7 @@ export const DEFAULT_SETTINGS_SCHEMA = Object.freeze({
   autoConfigureLaunch: true,
   enableVsCodeIntegration: true,
   enableRemoteSshTelemetry: true,
+  extraScanRoots: DEFAULT_EXTRA_SCAN_ROOTS,
   detectExternalQuotaUsage: false,
   promptCacheAlertEnabled: DEFAULT_PROMPT_CACHE_ALERT_ENABLED,
   promptCacheMinContextPct: DEFAULT_PROMPT_CACHE_MIN_CONTEXT_PCT,
@@ -333,6 +338,7 @@ export function createDefaultSettingsObject() {
     metricStageRules: {},
     contextChannelColors: {},
     structurePresets: [],
+    extraScanRoots: [],
     promptCacheFamilyTtlSec: { ...DEFAULT_PROMPT_CACHE_FAMILY_TTL_SEC },
     promptCacheModelTtlSec: {},
     modelContextWindows: {},
@@ -471,6 +477,7 @@ export function normalizeFullSettings(rawInput) {
     autoConfigureLaunch: normalizeAutoConfigureLaunch(safeRaw.autoConfigureLaunch),
     enableVsCodeIntegration: normalizeEnableVsCodeIntegration(safeRaw.enableVsCodeIntegration),
     enableRemoteSshTelemetry: normalizeEnableRemoteSshTelemetry(safeRaw.enableRemoteSshTelemetry),
+    extraScanRoots: normalizeExtraScanRoots(safeRaw.extraScanRoots),
     detectExternalQuotaUsage: safeRaw.detectExternalQuotaUsage === true,
     promptCacheAlertEnabled: normalizePromptCacheAlertEnabled(safeRaw.promptCacheAlertEnabled),
     promptCacheMinContextPct: normalizePromptCacheMinContextPct(

@@ -25,6 +25,7 @@ import {
   normalizeEnableRemoteSshTelemetry,
   normalizeEnableVsCodeIntegration,
   normalizeExperimentalQuotaReservation,
+  normalizeExtraScanRoots,
   normalizeHoverMetricRows,
   normalizeHoverMetricSizes,
   normalizeHoverMetricStyle,
@@ -107,6 +108,7 @@ const TELEMETRY_RECOMPUTE_SETTING_KEYS = new Set([
   'autoConfigureLaunch',
   'enableVsCodeIntegration',
   'enableRemoteSshTelemetry',
+  'extraScanRoots',
   'detectExternalQuotaUsage',
   'showStepSafetyReview',
   'networkProxyMode',
@@ -251,7 +253,8 @@ function finalizeCommittedBatch(batch, res) {
   if (
     Object.prototype.hasOwnProperty.call(batch.patch, 'weeklyLimitMode') ||
     Object.prototype.hasOwnProperty.call(batch.patch, 'weeklyTokenBudget') ||
-    Object.prototype.hasOwnProperty.call(batch.patch, 'weeklyCostBudget')
+    Object.prototype.hasOwnProperty.call(batch.patch, 'weeklyCostBudget') ||
+    Object.prototype.hasOwnProperty.call(batch.patch, 'extraScanRoots')
   ) {
     clearConsumptionRangeCache();
     clearConversationViewCache();
@@ -760,6 +763,9 @@ export async function saveSettingsPatch(patch, { debounceMs = 0, immediate = fal
     safePatch.enableRemoteSshTelemetry = normalizeEnableRemoteSshTelemetry(
       safePatch.enableRemoteSshTelemetry
     );
+  }
+  if (Object.prototype.hasOwnProperty.call(safePatch, 'extraScanRoots')) {
+    safePatch.extraScanRoots = normalizeExtraScanRoots(safePatch.extraScanRoots);
   }
   if (Object.prototype.hasOwnProperty.call(safePatch, 'detectExternalQuotaUsage')) {
     safePatch.detectExternalQuotaUsage = Boolean(safePatch.detectExternalQuotaUsage);

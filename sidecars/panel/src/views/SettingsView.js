@@ -300,7 +300,8 @@ export const SettingsView = defineComponent({
             telemetry?.cliStatusLine,
             telemetry?.cliUsageHook,
             telemetry?.activeConversation?.promptCache || null,
-            telemetry?.endpoint || null
+            telemetry?.endpoint || null,
+            telemetry?.extraScanRootsStatus || null
           );
         }
       } else if (settingsSubTab !== 'account') {
@@ -328,6 +329,7 @@ export const SettingsView = defineComponent({
         developerRadar: st.telemetry?.developerRadar,
         cliStatusLine: st.telemetry?.cliStatusLine,
         cliUsageHook: st.telemetry?.cliUsageHook,
+        extraScanRootsStatus: st.telemetry?.extraScanRootsStatus,
         promptCacheAutoCompactSig: buildPromptCacheAutoCompactSig(
           st.telemetry?.activeConversation?.promptCache
         ),

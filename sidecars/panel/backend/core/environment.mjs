@@ -1,22 +1,23 @@
 /** @fileoverview 原数据目录、LS 端点和配额摘要状态；保留原解析与初始化顺序。 */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { compileScanRootPattern, normalizeExtraScanRoots } from '../../shared/scan-root-patterns.mjs';
 import { HERE, resolveBridgeLeaseFilePath, resolveSharedGeminiBaseDir, resolveSharedSidecarDataDir } from './paths.mjs';
 
 function resolveGeminiBaseDir(env = process.env, homeDir = homedir()) {
   return resolveSharedGeminiBaseDir(env, homeDir);
 }
 
-function dedupeDirCandidates(list) {
+function dedupeDirCandidates(list, platform = process.platform) {
   const seen = new Set();
   const out = [];
   for (const item of list) {
     const clean = String(item || '').trim();
     if (!clean) continue;
     const key =
-      process.platform === 'win32'
+      platform === 'win32'
         ? clean.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
         : clean.replace(/\/+$/, '') || '/';
     if (seen.has(key)) continue;
@@ -26,23 +27,336 @@ function dedupeDirCandidates(list) {
   return out;
 }
 
-function resolveProductDataRoots() {
-  const geminiBase = resolveGeminiBaseDir();
+const DYNAMIC_SCAN_PATTERN_META_RE = /[*?[\]{}~%$]|\b(?:re|regex):/i;
+const DYNAMIC_SCAN_DIR_SETTLE_MS = 2500;
+const DYNAMIC_SCAN_MAX_ROOTS_PER_RULE = 256;
+const DYNAMIC_SCAN_MAX_TOTAL_ROOTS = 512;
+const DYNAMIC_SCAN_MAX_DIRS_VISITED_PER_RULE = 512;
+const DYNAMIC_SCAN_SKIP_GLOBSTAR_NAMES = new Set(['.git', 'node_modules']);
+
+function envScanRootsListFromEnv(env = process.env, platform = process.platform) {
+  const raw = String(env?.USAGE_MONITOR_EXTRA_SCAN_DIRS || '').trim();
+  if (!raw) return [];
+  if (raw.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(raw);
+      return normalizeExtraScanRoots(parsed);
+    } catch {
+      return [];
+    }
+  }
+  const sep = platform === 'win32' ? ';' : ':';
+  return normalizeExtraScanRoots(raw.split(sep));
+}
+
+function resolveProductDataRoots(env = process.env, homeDir = homedir(), platform = process.platform) {
+  const geminiBase = resolveGeminiBaseDir(env, homeDir);
   const explicitAppDir = String(
-    process.env.USAGE_MONITOR_APP_DATA_DIR || process.env.ANTIGRAVITY_APP_DATA_DIR || ''
+    env?.USAGE_MONITOR_APP_DATA_DIR || env?.ANTIGRAVITY_APP_DATA_DIR || ''
   ).trim();
-  const customRoot = explicitAppDir
-    ? /[\\/]|^[a-zA-Z]:/.test(explicitAppDir)
-      ? explicitAppDir
-      : join(geminiBase, explicitAppDir)
-    : '';
-  return dedupeDirCandidates([
-    customRoot,
-    join(geminiBase, 'antigravity'),
-    join(geminiBase, 'antigravity-cli'),
-    join(geminiBase, 'antigravity-ide'),
-    join(geminiBase, 'antigravity-idea'),
-  ]);
+  const customRoot =
+    explicitAppDir && !DYNAMIC_SCAN_PATTERN_META_RE.test(explicitAppDir)
+      ? /[\\/]|^[a-zA-Z]:/.test(explicitAppDir)
+        ? explicitAppDir
+        : join(geminiBase, explicitAppDir)
+      : '';
+  return dedupeDirCandidates(
+    [
+      customRoot,
+      join(geminiBase, 'antigravity'),
+      join(geminiBase, 'antigravity-cli'),
+      join(geminiBase, 'antigravity-ide'),
+      join(geminiBase, 'antigravity-idea'),
+    ],
+    platform
+  );
+}
+
+/**
+ * 解析内置的外部宿主（如 Orca `agy-sessions/*`）多会话动态扫描模式。
+ * 仅描述目录模板，零磁盘 I/O；未安装对应宿主时后续仅执行单次 `statSync` 短路。
+ */
+export function resolveBuiltInDynamicScanPatterns({
+  env = process.env,
+  homeDir = homedir(),
+  geminiBase = '',
+  platform = process.platform,
+  includeHostExternalRoots = String(env?.ANTIGRAVITY_LS_ADDRESS || '').trim() !== 'test.invalid',
+} = {}) {
+  const out = [];
+  const effectiveGemini = String(geminiBase || '').trim() || resolveGeminiBaseDir(env, homeDir);
+  const explicitAppDir = String(
+    env?.USAGE_MONITOR_APP_DATA_DIR || env?.ANTIGRAVITY_APP_DATA_DIR || ''
+  ).trim();
+  if (explicitAppDir && DYNAMIC_SCAN_PATTERN_META_RE.test(explicitAppDir)) {
+    out.push(explicitAppDir);
+  }
+  for (const envRule of envScanRootsListFromEnv(env, platform)) {
+    out.push(envRule);
+  }
+  const orcaUserData = String(env?.ORCA_USER_DATA_PATH || '').trim();
+  if (orcaUserData) {
+    out.push(join(orcaUserData, 'agy-sessions', '*'));
+  }
+  if (!includeHostExternalRoots) {
+    return normalizeExtraScanRoots(out);
+  }
+  const cleanHome = String(homeDir || '').trim();
+  if (effectiveGemini) {
+    out.push(join(effectiveGemini, 'sessions', '*'));
+  }
+  if (cleanHome) {
+    out.push(join(cleanHome, '.orca', 'agy-sessions', '*'));
+  }
+  if (platform === 'win32') {
+    const appData =
+      String(env?.APPDATA || '').trim() ||
+      (cleanHome ? join(cleanHome, 'AppData', 'Roaming') : '');
+    if (appData) {
+      out.push(join(appData, 'orca', 'agy-sessions', '*'));
+    }
+  } else if (platform === 'darwin') {
+    if (cleanHome) {
+      out.push(join(cleanHome, 'Library', 'Application Support', 'orca', 'agy-sessions', '*'));
+    }
+  } else {
+    const xdgConfig =
+      String(env?.XDG_CONFIG_HOME || '').trim() || (cleanHome ? join(cleanHome, '.config') : '');
+    if (xdgConfig) {
+      out.push(join(xdgConfig, 'orca', 'agy-sessions', '*'));
+    }
+    const defaultConfig = cleanHome ? join(cleanHome, '.config') : '';
+    if (defaultConfig && defaultConfig !== xdgConfig) {
+      out.push(join(defaultConfig, 'orca', 'agy-sessions', '*'));
+    }
+  }
+  return normalizeExtraScanRoots(out);
+}
+
+function readSettledChildDirs(dirPath, dirMemo, nowMs, statSyncFn, readdirSyncFn) {
+  let dirSt = null;
+  try {
+    dirSt = statSyncFn(dirPath, { throwIfNoEntry: false });
+  } catch {
+    dirMemo?.delete(dirPath);
+    return null;
+  }
+  if (!dirSt || (typeof dirSt.isDirectory === 'function' && !dirSt.isDirectory())) {
+    dirMemo?.delete(dirPath);
+    return null;
+  }
+  const mtimeMs = Number(dirSt.mtimeMs || 0);
+  const ctimeMs = Number(dirSt.ctimeMs || 0);
+  const size = Number(dirSt.size || 0);
+  const isSettled = mtimeMs > 0 && nowMs - mtimeMs > DYNAMIC_SCAN_DIR_SETTLE_MS;
+  const cached = isSettled ? dirMemo?.get(dirPath) : null;
+  if (
+    cached &&
+    cached.mtimeMs === mtimeMs &&
+    cached.ctimeMs === ctimeMs &&
+    cached.size === size
+  ) {
+    return cached.entries;
+  }
+  dirMemo?.delete(dirPath);
+  let rawEntries = [];
+  try {
+    rawEntries = readdirSyncFn(dirPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const entries = [];
+  for (const raw of rawEntries || []) {
+    if (typeof raw === 'string') {
+      const name = raw.trim();
+      if (!name) continue;
+      const full = join(dirPath, name);
+      try {
+        const st = statSyncFn(full, { throwIfNoEntry: false });
+        if (st && (typeof st.isDirectory !== 'function' || st.isDirectory())) {
+          entries.push({ name, fullPath: full });
+        }
+      } catch {
+        // 忽略单个无法访问的子目录
+      }
+      continue;
+    }
+    const name = String(raw?.name || '').trim();
+    if (!name) continue;
+    const isDir = typeof raw.isDirectory === 'function' && raw.isDirectory();
+    const isSymlink = typeof raw.isSymbolicLink === 'function' && raw.isSymbolicLink();
+    if (!isDir && !isSymlink) continue;
+    const full = join(dirPath, name);
+    if (isSymlink) {
+      try {
+        const st = statSyncFn(full, { throwIfNoEntry: false });
+        if (!st || (typeof st.isDirectory === 'function' && !st.isDirectory())) continue;
+      } catch {
+        continue;
+      }
+    }
+    entries.push({ name, fullPath: full });
+  }
+  if (isSettled && dirMemo) {
+    if (!dirMemo.has(dirPath) && dirMemo.size >= 256) {
+      dirMemo.delete(dirMemo.keys().next().value);
+    }
+    dirMemo.set(dirPath, { mtimeMs, ctimeMs, size, entries });
+  }
+  return entries;
+}
+
+/**
+ * 按编译后的变量/通配/正则模式动态展开实际存在的目录根列表（带父目录沉降缓存和严格安全上限）。
+ */
+export function expandScanRootPatterns(
+  patterns = [],
+  {
+    env = process.env,
+    homeDir = homedir(),
+    geminiDir = '',
+    platform = process.platform,
+    nowMs = Date.now(),
+    dirMemo = null,
+    statSyncFn = statSync,
+    readdirSyncFn = readdirSync,
+    maxRootsPerRule = DYNAMIC_SCAN_MAX_ROOTS_PER_RULE,
+    maxTotalRoots = DYNAMIC_SCAN_MAX_TOTAL_ROOTS,
+  } = {}
+) {
+  const cleanPatterns = normalizeExtraScanRoots(patterns);
+  const effectiveGemini = String(geminiDir || '').trim() || resolveGeminiBaseDir(env, homeDir);
+  const allMatches = [];
+  const allSeen = new Set();
+  const ruleMatchCounts = [];
+  const normKey = (p) =>
+    platform === 'win32'
+      ? String(p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+      : String(p || '').replace(/\/+$/, '') || '/';
+
+  const isExistingDir = (dirPath) => {
+    try {
+      const st = statSyncFn(dirPath, { throwIfNoEntry: false });
+      return Boolean(st && (typeof st.isDirectory !== 'function' || st.isDirectory()));
+    } catch {
+      return false;
+    }
+  };
+
+  for (const rawRule of cleanPatterns) {
+    const plan = compileScanRootPattern(rawRule, {
+      env,
+      homeDir,
+      geminiDir: effectiveGemini,
+      platform,
+    });
+    if (!plan.ok || plan.unresolved || !plan.baseDir) {
+      ruleMatchCounts.push(0);
+      continue;
+    }
+
+    const ruleMatches = [];
+    const ruleSeen = new Set();
+    let visitedDirs = 0;
+
+    const pushMatch = (dirPath) => {
+      if (ruleMatches.length >= maxRootsPerRule) return false;
+      const key = normKey(dirPath);
+      if (ruleSeen.has(key)) return true;
+      ruleSeen.add(key);
+      ruleMatches.push(dirPath);
+      return true;
+    };
+
+    if (plan.fullPathRegex) {
+      if (isExistingDir(plan.baseDir)) {
+        const testFull = (candidate) => {
+          const slashPath = String(candidate || '').replace(/\\/g, '/');
+          return plan.fullPathRegex.test(slashPath) || plan.rawRegex?.test(candidate);
+        };
+        if (testFull(plan.baseDir)) pushMatch(plan.baseDir);
+        const queue = [{ dir: plan.baseDir, depth: 0 }];
+        const visitedSet = new Set([normKey(plan.baseDir)]);
+        while (queue.length > 0 && visitedDirs < DYNAMIC_SCAN_MAX_DIRS_VISITED_PER_RULE && ruleMatches.length < maxRootsPerRule) {
+          const { dir, depth } = queue.shift();
+          if (depth >= (plan.maxDepth || 1)) continue;
+          visitedDirs += 1;
+          const children = readSettledChildDirs(dir, dirMemo, nowMs, statSyncFn, readdirSyncFn);
+          if (!children) continue;
+          for (const child of children) {
+            if (DYNAMIC_SCAN_SKIP_GLOBSTAR_NAMES.has(child.name)) continue;
+            const ck = normKey(child.fullPath);
+            if (visitedSet.has(ck)) continue;
+            visitedSet.add(ck);
+            if (testFull(child.fullPath)) {
+              if (!pushMatch(child.fullPath)) break;
+            }
+            if (depth + 1 < (plan.maxDepth || 1)) {
+              queue.push({ dir: child.fullPath, depth: depth + 1 });
+            }
+          }
+        }
+      }
+    } else if (plan.matchers.length === 0) {
+      if (isExistingDir(plan.baseDir)) {
+        pushMatch(plan.baseDir);
+      }
+    } else if (isExistingDir(plan.baseDir)) {
+      const matchers = plan.matchers;
+      const walk = (currentDir, mIdx, globstarDepthLeft) => {
+        if (ruleMatches.length >= maxRootsPerRule || visitedDirs >= DYNAMIC_SCAN_MAX_DIRS_VISITED_PER_RULE) {
+          return;
+        }
+        if (mIdx >= matchers.length) {
+          pushMatch(currentDir);
+          return;
+        }
+        const m = matchers[mIdx];
+        if (m.type === 'literal') {
+          const nextDir = join(currentDir, m.value);
+          if (isExistingDir(nextDir)) {
+            walk(nextDir, mIdx + 1, globstarDepthLeft);
+          }
+          return;
+        }
+        if (m.type === 'globstar') {
+          // 零层匹配
+          walk(currentDir, mIdx + 1, globstarDepthLeft);
+          if (globstarDepthLeft <= 0) return;
+          visitedDirs += 1;
+          const children = readSettledChildDirs(currentDir, dirMemo, nowMs, statSyncFn, readdirSyncFn);
+          if (!children) return;
+          for (const child of children) {
+            if (DYNAMIC_SCAN_SKIP_GLOBSTAR_NAMES.has(child.name)) continue;
+            walk(child.fullPath, mIdx, globstarDepthLeft - 1);
+            if (ruleMatches.length >= maxRootsPerRule) break;
+          }
+          return;
+        }
+        visitedDirs += 1;
+        const children = readSettledChildDirs(currentDir, dirMemo, nowMs, statSyncFn, readdirSyncFn);
+        if (!children) return;
+        for (const child of children) {
+          if (m.regex && m.regex.test(child.name)) {
+            walk(child.fullPath, mIdx + 1, globstarDepthLeft);
+            if (ruleMatches.length >= maxRootsPerRule) break;
+          }
+        }
+      };
+      walk(plan.baseDir, 0, 3);
+    }
+
+    ruleMatchCounts.push(ruleMatches.length);
+    for (const dirPath of ruleMatches) {
+      if (allMatches.length >= maxTotalRoots) break;
+      const key = normKey(dirPath);
+      if (allSeen.has(key)) continue;
+      allSeen.add(key);
+      allMatches.push(dirPath);
+    }
+  }
+
+  return { roots: allMatches, ruleMatchCounts };
 }
 
 /**
@@ -141,6 +455,147 @@ export const DEEP_STATS_CACHE_CANDIDATES = dedupeDirCandidates([
   join(resolveGeminiBaseDir(), 'antigravity-idea', 'brain', '.deep_stats_cache.json'),
   ...BRAIN_DIRS.map((dir) => join(dir, '.deep_stats_cache.json')),
 ]);
+
+const dynamicScanDirListingMemo = new Map();
+let configuredExtraScanRoots = [];
+let configuredExtraScanRootsSig = '[]';
+let lastDynamicRootsStatus = {
+  builtInCount: 0,
+  customCount: 0,
+  ruleMatchCounts: [],
+};
+
+export function setConfiguredExtraScanRoots(roots) {
+  const normalized = normalizeExtraScanRoots(roots);
+  const nextSig = JSON.stringify(normalized);
+  if (nextSig !== configuredExtraScanRootsSig) {
+    configuredExtraScanRoots = normalized;
+    configuredExtraScanRootsSig = nextSig;
+    dynamicScanDirListingMemo.clear();
+  }
+  return configuredExtraScanRoots;
+}
+
+export function getConfiguredExtraScanRoots() {
+  return configuredExtraScanRoots;
+}
+
+export function clearDynamicDataRootsMemo() {
+  dynamicScanDirListingMemo.clear();
+}
+
+/**
+ * 综合静态标准目录、内置 Orca 多会话目录和用户自定义 `extraScanRoots`，动态解析当前有效产品根目录列表。
+ */
+export function resolveActiveProductDataRoots({
+  env = process.env,
+  homeDir = homedir(),
+  geminiBase = '',
+  platform = process.platform,
+  extraScanRoots = configuredExtraScanRoots,
+  includeHostExternalRoots = String(env?.ANTIGRAVITY_LS_ADDRESS || '').trim() !== 'test.invalid',
+  nowMs = Date.now(),
+  dirMemo = dynamicScanDirListingMemo,
+  statSyncFn = statSync,
+  readdirSyncFn = readdirSync,
+} = {}) {
+  const effectiveGemini = String(geminiBase || '').trim() || resolveGeminiBaseDir(env, homeDir);
+  const isDefaultRuntime =
+    env === process.env &&
+    platform === process.platform &&
+    !geminiBase &&
+    statSyncFn === statSync &&
+    readdirSyncFn === readdirSync;
+  const staticRoots = isDefaultRuntime
+    ? PRODUCT_DATA_ROOTS
+    : resolveProductDataRoots(env, homeDir, platform);
+
+  const builtInPatterns = resolveBuiltInDynamicScanPatterns({
+    env,
+    homeDir,
+    geminiBase: effectiveGemini,
+    platform,
+    includeHostExternalRoots,
+  });
+  const builtInExpanded = expandScanRootPatterns(builtInPatterns, {
+    env,
+    homeDir,
+    geminiDir: effectiveGemini,
+    platform,
+    nowMs,
+    dirMemo,
+    statSyncFn,
+    readdirSyncFn,
+  });
+  const customExpanded = expandScanRootPatterns(extraScanRoots, {
+    env,
+    homeDir,
+    geminiDir: effectiveGemini,
+    platform,
+    nowMs,
+    dirMemo,
+    statSyncFn,
+    readdirSyncFn,
+  });
+  const roots = dedupeDirCandidates(
+    [...staticRoots, ...builtInExpanded.roots, ...customExpanded.roots],
+    platform
+  );
+  return {
+    roots,
+    staticRoots,
+    builtInDynamicRoots: builtInExpanded.roots,
+    customRoots: customExpanded.roots,
+    ruleMatchCounts: customExpanded.ruleMatchCounts,
+  };
+}
+
+export function getActiveProductDataRoots() {
+  const resolved = resolveActiveProductDataRoots();
+  lastDynamicRootsStatus = {
+    builtInCount: resolved.builtInDynamicRoots.length,
+    customCount: resolved.customRoots.length,
+    ruleMatchCounts: resolved.ruleMatchCounts,
+  };
+  return resolved.roots;
+}
+
+export function getDynamicDataRootsStatus() {
+  if (lastDynamicRootsStatus.ruleMatchCounts.length !== configuredExtraScanRoots.length) {
+    getActiveProductDataRoots();
+  }
+  return {
+    builtInCount: lastDynamicRootsStatus.builtInCount,
+    customCount: lastDynamicRootsStatus.customCount,
+    ruleMatchCounts: [...lastDynamicRootsStatus.ruleMatchCounts],
+  };
+}
+
+export function getActiveConversationDirs() {
+  return getActiveProductDataRoots().map((root) => join(root, 'conversations'));
+}
+
+export function getActiveBrainDirs() {
+  return getActiveProductDataRoots().map((root) => join(root, 'brain'));
+}
+
+export function getActiveAnnotationDirs() {
+  return getActiveProductDataRoots().map((root) => join(root, 'annotations'));
+}
+
+export function getActiveDaemonDirs() {
+  return dedupeDirCandidates([
+    ...DAEMON_DIRS,
+    ...getActiveProductDataRoots().map((root) => join(root, 'daemon')),
+  ]);
+}
+
+export function getActiveDeepStatsCacheCandidates() {
+  return dedupeDirCandidates([
+    ...DEEP_STATS_CACHE_CANDIDATES,
+    ...getActiveBrainDirs().map((dir) => join(dir, '.deep_stats_cache.json')),
+  ]);
+}
 
 /**
  * Antigravity 本地 Language Server Connect RPC 端点与鉴权 Token（支持环境变量静态注入与进程/守护文件动态发现）。

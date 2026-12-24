@@ -166,6 +166,65 @@
   display: none !important;
 }
 
+/* --- 公共标题旁圆形帮助问号按钮与说明浮层 (createHelpTip) --- */
+.ui-help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: help;
+  flex-shrink: 0;
+  transition:
+    color var(--dur-instant) var(--ease-fast),
+    background-color var(--dur-instant) var(--ease-fast);
+}
+
+.ui-help-btn:hover,
+.ui-help-btn:focus-visible,
+.ui-help-btn.is-open {
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  outline: none;
+}
+
+.ui-help-btn > .svg-icon {
+  display: block;
+}
+
+.ui-help-popover {
+  width: max-content;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  user-select: text;
+}
+
+.ui-help-popover-line {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.ui-help-popover-line.is-lead {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.ui-help-popover-line.is-meta {
+  color: var(--text-muted);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ui-hover-popover,
   .ui-hover-popover.is-open.is-tracking,

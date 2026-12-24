@@ -635,6 +635,7 @@ export const cssOrder = [
 ];
 
 export const jsOrder = [
+  'shared/scan-root-patterns.mjs',
   'shared/settings-normalization.mjs',
   'shared/currency-catalog.mjs',
   'shared/telemetry-display-rules.mjs',
@@ -751,6 +752,7 @@ export const jsOrder = [
   'src/components/settings/NetworkProxyCard.js',
   'src/components/settings/PromptCacheAutoCompactCard.js',
   'src/components/settings/PromptCacheAlertConfig.js',
+  'src/components/settings/ScanRootsConfig.js',
   'src/features/sessions/sessionManagerController.js',
   'src/components/settings/SessionManagerCard.js',
   'src/components/settings/SessionMigrationCard.js',

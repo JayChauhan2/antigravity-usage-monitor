@@ -12,7 +12,14 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, posix as posixPath, win32 as winPath } from 'node:path';
-import { CSRF_TOKEN, DAEMON_DIRS, LS_ADDR, lsRuntimeEndpoint, setLsRuntimeEndpoint } from '../core/environment.mjs';
+import {
+  CSRF_TOKEN,
+  DAEMON_DIRS,
+  LS_ADDR,
+  getActiveDaemonDirs,
+  lsRuntimeEndpoint,
+  setLsRuntimeEndpoint,
+} from '../core/environment.mjs';
 import { resolveSharedGeminiBaseDir } from '../core/paths.mjs';
 
 const LS_DISC_COOLDOWN_MS = 4000;
@@ -459,7 +466,7 @@ export async function discoverAntigravityLsEndpoint(options = {}) {
     ancestorPids = [],
     preferredEndpoints = [],
     platform = process?.platform || 'win32',
-    daemonDirs = options.execCmdFn ? [] : DAEMON_DIRS,
+    daemonDirs = options.execCmdFn ? [] : getActiveDaemonDirs(),
     isPidAliveFn = defaultIsLsPidAlive,
     procFs = null,
     execCmdFn = execLsDiscoveryCmd,

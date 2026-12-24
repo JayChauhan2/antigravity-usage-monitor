@@ -2,6 +2,14 @@
  * @fileoverview 前后端与 CLI 共用的偏好设置枚举常量、默认值与无状态纯函数归一化规则。
  */
 
+export {
+  DEFAULT_EXTRA_SCAN_ROOTS,
+  MAX_EXTRA_SCAN_ROOTS,
+  MAX_EXTRA_SCAN_ROOT_LEN,
+  normalizeExtraScanRoots,
+  validateScanRootPattern,
+} from './scan-root-patterns.mjs';
+
 export const SUPPORTED_LOCALE_ENTRIES = Object.freeze([
   Object.freeze({
     locale: 'zh-CN',

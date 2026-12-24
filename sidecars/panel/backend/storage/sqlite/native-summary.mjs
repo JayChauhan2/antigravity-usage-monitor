@@ -1,7 +1,12 @@
 /** @fileoverview 本地会话摘要读取与唯一摘要 Memo。 */
 
 import { unescapePbtxtString } from '../proto-wire.mjs';
-import { ANNOTATION_DIRS, PRODUCT_DATA_ROOTS } from '../../core/environment.mjs';
+import {
+  ANNOTATION_DIRS,
+  PRODUCT_DATA_ROOTS,
+  getActiveAnnotationDirs,
+  getActiveProductDataRoots,
+} from '../../core/environment.mjs';
 import { basename, join } from 'node:path';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { computeSqliteWalSig, getNodeSqliteDatabaseSync, normalizeSqliteIsoTime, withReadOnlySqliteDb } from './client.mjs';
@@ -42,10 +47,13 @@ export function parseAnnotationPbtxtTitle(rawText) {
  * @param {string[]} [annotationDirs=ANNOTATION_DIRS]
  * @returns {string}
  */
-export function readAnnotationTitleForCascade(cascadeId, annotationDirs = ANNOTATION_DIRS) {
+export function readAnnotationTitleForCascade(cascadeId, annotationDirs = null) {
   const normId = String(cascadeId || '').trim().toLowerCase();
   if (!normId) return '';
-  const dirs = Array.isArray(annotationDirs) ? annotationDirs : [];
+  const resolvedDirs = Array.isArray(annotationDirs)
+    ? annotationDirs
+    : getActiveAnnotationDirs();
+  const dirs = Array.isArray(resolvedDirs) ? resolvedDirs : ANNOTATION_DIRS;
   for (const dir of dirs) {
     if (!dir) continue;
     const filePath = join(dir, `${normId}.pbtxt`);
@@ -165,7 +173,10 @@ function readLocalSummaryDb({ rootName, dbPath, summarySig }, sqliteOpts = undef
       }
 
       const appDataDir = String(row?.app_data_dir || '').trim().toLowerCase();
-      const isNativeRootRow = Boolean(appDataDir && appDataDir === rootName);
+      const appDataDirBase = appDataDir ? basename(appDataDir.replace(/\\/g, '/')) : '';
+      const isNativeRootRow = Boolean(
+        appDataDir && (appDataDir === rootName || appDataDirBase === rootName)
+      );
       const sqlLastMod = normalizeSqliteIsoTime(row?.last_modified_time);
       const createdTime = String(
         decoded?.createdTime || decoded?.trajectoryMetadata?.createdAt || ''
@@ -280,7 +291,7 @@ function readLocalSummaryDb({ rootName, dbPath, summarySig }, sqliteOpts = undef
  * @param {{ forceRefresh?: boolean, busyTimeoutMs?: number, maxAttempts?: number }} [options={}]
  */
 export function readLocalSummarySnapshot(
-  productRoots = PRODUCT_DATA_ROOTS,
+  productRoots = null,
   { forceRefresh = false, busyTimeoutMs, maxAttempts } = {}
 ) {
   const sqliteOpts = pickReadOnlySqliteOpts({ busyTimeoutMs, maxAttempts });
@@ -288,8 +299,9 @@ export function readLocalSummarySnapshot(
   if (!DatabaseSync) {
     return { available: false, sig: '', byId: new Map(), summariesObj: {}, sideQuestionParents: {} };
   }
-  const useDefaultRoots = productRoots === PRODUCT_DATA_ROOTS;
-  const roots = Array.isArray(productRoots) ? productRoots : [];
+  const useDefaultRoots = productRoots == null || productRoots === PRODUCT_DATA_ROOTS;
+  const effectiveRoots = useDefaultRoots ? getActiveProductDataRoots() : productRoots;
+  const roots = Array.isArray(effectiveRoots) ? effectiveRoots : [];
   const sigParts = [];
   const targets = [];
 
