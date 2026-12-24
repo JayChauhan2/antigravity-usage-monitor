@@ -10,6 +10,7 @@
  */
 
 import { createMetricGridEditor } from '../../features/metrics/metricGridEditor.js';
+import { createHoverEditMotionController } from './hoverEditMotion.js';
 import { extractToneClass, formatMetricSizeBadge } from '../../features/metrics/metricGridLayout.js';
 import { defineComponent } from '../../core/component.js';
 
@@ -126,12 +127,17 @@ export const MetricMatrixWidget = defineComponent({
     let canAddMoreGhostMetrics = false;
     let lastLayoutGeomSig = '';
     let lastSparkGeomSig = '';
+    let lastRenderedMetricKeys = [];
     let pendingSparkResizeRafId = 0;
     let pendingSparkResizeMicrotask = false;
     let disposed = false;
     const measuredWrapSizeByKey = new Map();
     const observedWrapToKey = new Map();
     const ghostElPool = [];
+    const matrixMotion =
+      props?.previewEditable || props?.onClickMetric
+        ? createHoverEditMotionController()
+        : null;
     const editor = createMetricGridEditor({
       props, widgetMode, matrixEl, getPayload: () => lastUpdatePayload,
       setPayload: payload => { lastUpdatePayload = payload; },
@@ -463,7 +469,7 @@ export const MetricMatrixWidget = defineComponent({
       };
     }
 
-    function applyUpdatePayload({ data, maxCols } = {}) {
+    function applyUpdatePayload({ data, maxCols, resetMotion = false, suppressFlip = false } = {}) {
       if (maxCols != null && Number.isFinite(Number(maxCols)) && Number(maxCols) > 0) {
         currentMaxCols = Math.max(6, Math.min(CLIENT_METRIC_GRID_COLS, Math.floor(Number(maxCols))));
       }
@@ -572,11 +578,48 @@ export const MetricMatrixWidget = defineComponent({
         })
         .join(',');
       const sparkGeomSig = `${geomSig}:${textMode}:${cellTextSig}`;
-      const shouldFlip = editor.shouldAnimateLayout(lastLayoutGeomSig, geomSig);
-      const beforeFlipRects = shouldFlip ? editor.captureFlipRects() : null;
+      const suppressMotion = Boolean(resetMotion);
+      if (suppressMotion) {
+        matrixMotion?.clear();
+      }
+      const nextMetricKeys = placements.map((p) => p.key);
+      const prevMetricLen = lastRenderedMetricKeys.length;
+      const shouldFlip = !suppressMotion && editor.shouldAnimateLayout(lastLayoutGeomSig, geomSig);
+      const canPulseMetricDelta = Boolean(
+        matrixMotion && shouldFlip && prevMetricLen > 0 && !isSingleFocus
+      );
+      let addedMetricKeys = [];
+      let removedMetricKeys = [];
+      let shiftedMetricKeys = null;
+      if (shouldFlip && prevMetricLen > 0 && !isSingleFocus) {
+        const prevIndexMap = new Map(lastRenderedMetricKeys.map((k, idx) => [k, idx]));
+        const nextSet = new Set(nextMetricKeys);
+        addedMetricKeys = nextMetricKeys.filter((k) => !prevIndexMap.has(k));
+        removedMetricKeys = lastRenderedMetricKeys.filter((k) => !nextSet.has(k));
+        if (widgetMode === 'hover' && removedMetricKeys.length > 0 && addedMetricKeys.length === 0) {
+          shiftedMetricKeys = nextMetricKeys.filter((k, idx) => {
+            const oldIdx = prevIndexMap.get(k);
+            return oldIdx !== undefined && oldIdx !== idx;
+          });
+        }
+      }
+      // In hover mode, adding/replacing a metric or auto-switching hover width must never
+      // stretch/scale untouched sibling cells (a1, a2) via Bento scale FLIP.
+      const hoverSkipSiblingFlip = Boolean(
+        widgetMode === 'hover' &&
+          (suppressFlip ||
+            addedMetricKeys.length > 0 ||
+            (removedMetricKeys.length > 0 && (!shiftedMetricKeys || shiftedMetricKeys.length === 0)))
+      );
+      const hoverTranslateOnlyFlip = Boolean(
+        widgetMode === 'hover' && removedMetricKeys.length > 0 && addedMetricKeys.length === 0
+      );
+      const beforeFlipRects =
+        shouldFlip && !hoverSkipSiblingFlip ? editor.captureFlipRects() : null;
       readLiveSparklineSizes(sparkGeomSig, trendKeys);
       lastLayoutGeomSig = geomSig;
       lastSparkGeomSig = sparkGeomSig;
+      lastRenderedMetricKeys = [...nextMetricKeys];
 
       const isCompactSingleHover =
         !isSingleFocus &&
@@ -847,7 +890,26 @@ export const MetricMatrixWidget = defineComponent({
       );
       editor.hideIdleDropPreview();
       if (beforeFlipRects && beforeFlipRects.size > 0) {
-        editor.playFlipFrom(beforeFlipRects);
+        editor.playFlipFrom(
+          beforeFlipRects,
+          hoverTranslateOnlyFlip
+            ? { translateOnly: true, onlyKeys: shiftedMetricKeys }
+            : undefined
+        );
+      }
+      if (canPulseMetricDelta && addedMetricKeys.length > 0) {
+        const addedSet = new Set(addedMetricKeys);
+        const isMetricAdd = nextMetricKeys.length > prevMetricLen;
+        for (const cellEl of getMetricCellEls()) {
+          const mk = cellEl?.getAttribute?.('data-metric-key') || '';
+          if (addedSet.has(mk)) {
+            matrixMotion.pulseClass(
+              cellEl,
+              isMetricAdd ? 'is-hover-card-entering' : 'is-hover-edited',
+              isMetricAdd ? 190 : 210
+            );
+          }
+        }
       }
       syncObservedSparklineWraps(trendKeys);
     }
@@ -866,6 +928,7 @@ export const MetricMatrixWidget = defineComponent({
 
     onCleanup(() => {
       disposed = true;
+      matrixMotion?.clear();
       editor.destroy();
       if (pendingSparkResizeRafId && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(pendingSparkResizeRafId);

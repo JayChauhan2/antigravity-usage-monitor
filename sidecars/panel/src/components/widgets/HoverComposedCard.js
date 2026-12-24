@@ -145,7 +145,10 @@ function hoverCompBindSubClick(el, enabled, onActivate, shouldSuppressClick) {
   });
 }
 
-function hoverCompCreateHeaderBlock(blockId, { previewEditable, onEditBlockPart, shouldSuppressClick }) {
+function hoverCompCreateHeaderBlock(
+  blockId,
+  { previewEditable, onEditBlockPart, shouldSuppressClick, editMotion }
+) {
   const iconSlotEl = h('span', { className: 'hover-comp-header-icon' });
   const titleTextEl = h('span', { className: 'hover-comp-header-text' });
   const titleWrapEl = h('span', { className: 'panel-title hover-comp-title' }, [
@@ -159,6 +162,9 @@ function hoverCompCreateHeaderBlock(blockId, { previewEditable, onEditBlockPart,
   ]);
 
   let currentIcon = '';
+  let initialized = false;
+  let prevTitleSig = '';
+  let prevBadgeMetric = '';
 
   if (previewEditable && onEditBlockPart) {
     hoverCompBindSubClick(
@@ -177,7 +183,7 @@ function hoverCompCreateHeaderBlock(blockId, { previewEditable, onEditBlockPart,
 
   return {
     bodyEl,
-    update(block, atomCtx) {
+    update(block, atomCtx, { animateEdits = false } = {}) {
       const iconName = String(block.icon || 'bolt');
       if (iconName !== currentIcon) {
         currentIcon = iconName;
@@ -199,6 +205,8 @@ function hoverCompCreateHeaderBlock(blockId, { previewEditable, onEditBlockPart,
           : t('hoverCard.defaultTitle');
       patchText(titleTextEl, titleText);
 
+      const nextTitleSig = `${iconName}|${titleText}`;
+      const nextBadgeMetric = String(block.badgeMetric || '');
       if (block.badgeMetric) {
         const atom = resolveHoverAtom(block.badgeMetric, atomCtx);
         patchText(badgeEl, atom.text);
@@ -216,12 +224,29 @@ function hoverCompCreateHeaderBlock(blockId, { previewEditable, onEditBlockPart,
       } else {
         patchAttr(badgeEl, 'hidden', true);
       }
+
+      if (initialized && animateEdits && editMotion) {
+        if (prevTitleSig !== nextTitleSig) {
+          editMotion.pulseClass(titleWrapEl, 'is-hover-edited', 210);
+        }
+        if (!prevBadgeMetric && nextBadgeMetric) {
+          editMotion.pulseClass(badgeEl, 'is-hover-item-entering', 175);
+        } else if (prevBadgeMetric !== nextBadgeMetric && nextBadgeMetric) {
+          editMotion.pulseClass(badgeEl, 'is-hover-edited', 210);
+        }
+      }
+      prevTitleSig = nextTitleSig;
+      prevBadgeMetric = nextBadgeMetric;
+      initialized = true;
     },
     destroy() {},
   };
 }
 
-function hoverCompCreateHeroBlock(blockId, { previewEditable, onEditBlockPart, shouldSuppressClick }) {
+function hoverCompCreateHeroBlock(
+  blockId,
+  { previewEditable, onEditBlockPart, shouldSuppressClick, editMotion }
+) {
   const numEl = h('span', { className: 'hover-speed-hero-num text-mono', text: '—' });
   const unitEl = h('span', { className: 'hover-speed-hero-unit text-muted', text: '' });
   const readoutEl = h('div', { className: 'hover-speed-hero-readout' }, [numEl, unitEl]);
@@ -232,6 +257,10 @@ function hoverCompCreateHeroBlock(blockId, { previewEditable, onEditBlockPart, s
   const accBadgeEl = h('span', { className: 'hover-token-cache-badge text-mono', hidden: true });
   const addAccLabelEl = h('span', { text: t('hoverBlock.accSparkline') });
   let lastCanSpark = false;
+  let initialized = false;
+  let prevMetric = '';
+  let prevAccMode = '';
+  let prevBadgeMetric = '';
   const addAccBtn =
     previewEditable && onEditBlockPart
       ? h(
@@ -288,8 +317,9 @@ function hoverCompCreateHeroBlock(blockId, { previewEditable, onEditBlockPart, s
 
   return {
     bodyEl,
-    update(block, atomCtx) {
-      const atom = resolveHoverAtom(block.metric || 'tps', atomCtx);
+    update(block, atomCtx, { animateEdits = false } = {}) {
+      const nextMetric = String(block.metric || 'tps');
+      const atom = resolveHoverAtom(nextMetric, atomCtx);
       patchText(numEl, atom.heroMain);
       patchText(unitEl, atom.heroUnit);
       patchAttr(unitEl, 'hidden', !atom.heroUnit);
@@ -368,6 +398,27 @@ function hoverCompCreateHeroBlock(blockId, { previewEditable, onEditBlockPart, s
         );
         applyStageColorVars(accBadgeEl, badgeAtom.stage);
       }
+
+      const nextAccMode = showSpark ? 'spark' : showBadge ? 'badge' : 'none';
+      const nextBadgeMetric = String(block.badgeMetric || 'cache_hit');
+      if (initialized && animateEdits && editMotion) {
+        if (prevMetric !== nextMetric) {
+          editMotion.pulseClass(readoutEl, 'is-hover-edited', 210);
+        }
+        if (prevAccMode !== nextAccMode) {
+          if (nextAccMode === 'spark') {
+            editMotion.pulseClass(sparkWrapEl, 'is-hover-item-entering', 175);
+          } else if (nextAccMode === 'badge') {
+            editMotion.pulseClass(accBadgeEl, 'is-hover-item-entering', 175);
+          }
+        } else if (nextAccMode === 'badge' && prevBadgeMetric !== nextBadgeMetric) {
+          editMotion.pulseClass(accBadgeEl, 'is-hover-edited', 210);
+        }
+      }
+      prevMetric = nextMetric;
+      prevAccMode = nextAccMode;
+      prevBadgeMetric = nextBadgeMetric;
+      initialized = true;
     },
     destroy() {},
   };
@@ -375,7 +426,7 @@ function hoverCompCreateHeroBlock(blockId, { previewEditable, onEditBlockPart, s
 
 function hoverCompCreateStatRowBlock(
   blockId,
-  { previewEditable, onEditBlockPart, onReorderBlockItems }
+  { previewEditable, onEditBlockPart, onReorderBlockItems, editMotion }
 ) {
   const cellsEl = h('div', { className: 'hover-stat-cells' });
   const addCellBtn = previewEditable
@@ -428,6 +479,10 @@ function hoverCompCreateStatRowBlock(
   let currentVisibleItems = [];
   let currentOverflowItems = [];
   let activeDrag = null;
+  let initialized = false;
+  let prevVisibleItems = [];
+  let prevDividerTop = false;
+  let skipNextMotionOnce = false;
   const cellElsByKey = new Map();
 
   function resetDragVisuals() {
@@ -485,6 +540,7 @@ function hoverCompCreateStatRowBlock(
           const merged = [...finalItems, ...overflowTail];
           currentVisibleItems = [...finalItems];
           currentItems = merged;
+          skipNextMotionOnce = true;
           onReorderBlockItems(blockId, merged);
           const landedEl = cellElsByKey.get(atomKey);
           if (landedEl) settleAnimator.trigger(landedEl, residualX, residualY);
@@ -579,7 +635,7 @@ function hoverCompCreateStatRowBlock(
 
   return {
     bodyEl,
-    update(block, atomCtx, { maxStatCols = MAX_HOVER_STAT_ROW_ITEMS } = {}) {
+    update(block, atomCtx, { maxStatCols = MAX_HOVER_STAT_ROW_ITEMS, animateEdits = false } = {}) {
       if (activeDrag) return;
       const items = Array.isArray(block.items) && block.items.length > 0 ? block.items : ['avg_tps'];
       currentItems = [...items];
@@ -596,7 +652,35 @@ function hoverCompCreateStatRowBlock(
         1,
         Math.min(MAX_HOVER_STAT_ROW_ITEMS, visibleItems.length + (showAddSlot ? 1 : 0))
       );
-      patchClasses(bodyEl, { 'has-divider-top': block.dividerTop === true });
+      const nextDividerTop = block.dividerTop === true;
+      const shouldMotion = Boolean(initialized && animateEdits && editMotion && !skipNextMotionOnce);
+      skipNextMotionOnce = false;
+      const itemsChanged = shouldMotion && !areSlotListsEqual(prevVisibleItems, visibleItems);
+      let beforeCellRects = null;
+      let addedKeys = [];
+      let shiftedKeys = [];
+      const prevLen = prevVisibleItems.length;
+      if (itemsChanged) {
+        const prevIndexMap = new Map(prevVisibleItems.map((k, idx) => [k, idx]));
+        addedKeys = visibleItems.filter((k) => !prevIndexMap.has(k));
+        // Only FLIP surviving items that actually shifted index on remove or pure reorder;
+        // never disturb untouched siblings (a1, a2) when adding or replacing a cell.
+        const shouldFlipShifted = addedKeys.length === 0;
+        if (shouldFlipShifted) {
+          shiftedKeys = visibleItems.filter((k, idx) => {
+            const oldIdx = prevIndexMap.get(k);
+            return oldIdx !== undefined && oldIdx !== idx;
+          });
+          if (shiftedKeys.length > 0) {
+            const shiftedEntries = shiftedKeys
+              .map((k) => ({ key: k, el: cellElsByKey.get(k) }))
+              .filter((e) => Boolean(e.el));
+            beforeCellRects = editMotion.captureRects(shiftedEntries);
+          }
+        }
+      }
+
+      patchClasses(bodyEl, { 'has-divider-top': nextDividerTop });
       patchAttr(gridEl, 'data-cols', String(gridCols));
       if (overflowBtn) {
         const hasOverflow = overflowItems.length > 0;
@@ -626,6 +710,36 @@ function hoverCompCreateStatRowBlock(
         createRow: createCell,
         updateRow: updateCell,
       });
+
+      if (itemsChanged) {
+        if (beforeCellRects && beforeCellRects.size > 0 && shiftedKeys.length > 0) {
+          const shiftedEntries = shiftedKeys
+            .filter((k) => beforeCellRects.has(k))
+            .map((k) => ({ key: k, el: cellElsByKey.get(k) }))
+            .filter((e) => Boolean(e.el));
+          editMotion.playFlip(beforeCellRects, shiftedEntries, {
+            durationMs: 180,
+            flipClass: 'is-hover-item-flipping',
+            lockY: true,
+          });
+        }
+        const isAdd = visibleItems.length > prevLen;
+        for (const ak of addedKeys) {
+          const el = cellElsByKey.get(ak);
+          if (el) {
+            editMotion.pulseClass(
+              el,
+              isAdd ? 'is-hover-item-entering' : 'is-hover-edited',
+              isAdd ? 175 : 210
+            );
+          }
+        }
+      } else if (shouldMotion && prevDividerTop !== nextDividerTop) {
+        editMotion.pulseClass(bodyEl, 'is-hover-edited', 210);
+      }
+      prevVisibleItems = [...visibleItems];
+      prevDividerTop = nextDividerTop;
+      initialized = true;
     },
     destroy() {
       activeDrag?.cancel?.(true);
@@ -637,7 +751,10 @@ function hoverCompCreateStatRowBlock(
   };
 }
 
-function hoverCompCreateRatioBarBlock(blockId, { previewEditable, onEditBlockPart, shouldSuppressClick }) {
+function hoverCompCreateRatioBarBlock(
+  blockId,
+  { previewEditable, onEditBlockPart, shouldSuppressClick, editMotion }
+) {
   const segCachedEl = h('div', { className: 'progress-seg seg-cached' });
   const segInputEl = h('div', { className: 'progress-seg seg-input' });
   const segOutputEl = h('div', { className: 'progress-seg seg-output' });
@@ -687,13 +804,26 @@ function hoverCompCreateRatioBarBlock(blockId, { previewEditable, onEditBlockPar
     patchStyleVar(refs.barFillEl, '--bar-w', `${item.pct.toFixed(1)}%`);
   }
 
+  let initialized = false;
+  let prevSource = '';
+  let prevRange = '';
+
   return {
     bodyEl,
-    update(block, atomCtx) {
+    update(block, atomCtx, { animateEdits = false } = {}) {
       const source = block.source || 'token_session';
+      const range = HOVER_CONSUMPTION_RANGES.includes(block.range) ? block.range : 'today';
       const isTokenBar = source === 'token_session' || source === 'token_step';
       const isCtxBar = source === 'context';
       const isTopModels = source === 'top_models';
+      const prevWasTokenBar = prevSource === 'token_session' || prevSource === 'token_step';
+      const sourceChanged = Boolean(initialized && animateEdits && editMotion && prevSource !== source);
+      const rangeChanged = Boolean(
+        initialized && animateEdits && editMotion && !sourceChanged && isTopModels && prevRange !== range
+      );
+      prevSource = source;
+      prevRange = range;
+      initialized = true;
 
       patchAttr(tokenTrackEl, 'hidden', !isTokenBar);
       patchAttr(ctxWrapEl, 'hidden', !isCtxBar);
@@ -726,6 +856,13 @@ function hoverCompCreateRatioBarBlock(blockId, { previewEditable, onEditBlockPar
           patchStyleVar(segInputEl, '--seg-w', '0%');
           patchStyleVar(segOutputEl, '--seg-w', '0%');
         }
+        if (sourceChanged) {
+          if (prevWasTokenBar) {
+            editMotion.pulseClass(bodyEl, 'is-hover-edited', 210);
+          } else {
+            editMotion.pulseClass(tokenTrackEl, 'is-hover-ratio-entering', 210);
+          }
+        }
         return;
       }
 
@@ -742,11 +879,13 @@ function hoverCompCreateRatioBarBlock(blockId, { previewEditable, onEditBlockPar
             channelColors: atomCtx.settings?.contextChannelColors || {},
           });
         }
+        if (sourceChanged) {
+          editMotion.pulseClass(ctxWrapEl, 'is-hover-ratio-entering', 210);
+        }
         return;
       }
 
       if (isTopModels) {
-        const range = HOVER_CONSUMPTION_RANGES.includes(block.range) ? block.range : 'today';
         const slice = resolveHoverConsumptionSlice(atomCtx.data, range);
         const isLoading = Boolean(atomCtx.data?.hoverConsumptionLoading?.[range]) && !slice.ready;
         const settings = atomCtx.settings || {};
@@ -806,6 +945,10 @@ function hoverCompCreateRatioBarBlock(blockId, { previewEditable, onEditBlockPar
           createRow: createModelRow,
           updateRow: updateModelRow,
         });
+        if (sourceChanged || rangeChanged) {
+          const targetEl = rows.length > 0 ? modelsListEl : emptyHintEl;
+          editMotion.pulseClass(targetEl, 'is-hover-ratio-entering', 280);
+        }
       }
     },
     destroy() {
@@ -817,7 +960,7 @@ function hoverCompCreateRatioBarBlock(blockId, { previewEditable, onEditBlockPar
 
 function hoverCompCreateKvListBlock(
   blockId,
-  { previewEditable, onEditBlockPart, onReorderBlockItems }
+  { previewEditable, onEditBlockPart, onReorderBlockItems, editMotion }
 ) {
   const rowsEl = h('div', { className: 'hover-kv-rows' });
   const addTextEl = h('span', { text: t('hoverCard.kvAddRow') });
@@ -842,6 +985,10 @@ function hoverCompCreateKvListBlock(
   const clickSuppressor = createClickSuppressor();
   let currentItems = [];
   let activeDrag = null;
+  let initialized = false;
+  let prevItems = [];
+  let prevShowResetTime = true;
+  let skipNextMotionOnce = false;
   const rowElsByKey = new Map();
 
   function resetDragVisuals() {
@@ -896,6 +1043,7 @@ function hoverCompCreateKvListBlock(
         if (moved) clickSuppressor.arm();
         if (changed) {
           currentItems = [...finalItems];
+          skipNextMotionOnce = true;
           onReorderBlockItems(blockId, [...finalItems]);
           const landedEl = rowElsByKey.get(itemKey);
           if (landedEl) settleAnimator.trigger(landedEl, residualX, residualY);
@@ -979,11 +1127,38 @@ function hoverCompCreateKvListBlock(
 
   return {
     bodyEl,
-    update(block, atomCtx) {
+    update(block, atomCtx, { animateEdits = false } = {}) {
       if (activeDrag) return;
       const items = Array.isArray(block.items) && block.items.length > 0 ? block.items : [];
       currentItems = [...items];
       const showResetTime = block.showResetTime !== false;
+      const shouldMotion = Boolean(initialized && animateEdits && editMotion && !skipNextMotionOnce);
+      skipNextMotionOnce = false;
+      const itemsChanged = shouldMotion && !areSlotListsEqual(prevItems, items);
+      let beforeRowRects = null;
+      let addedKeys = [];
+      let shiftedKeys = [];
+      const prevLen = prevItems.length;
+      if (itemsChanged) {
+        const prevIndexMap = new Map(prevItems.map((k, idx) => [k, idx]));
+        addedKeys = items.filter((k) => !prevIndexMap.has(k));
+        // Only FLIP surviving rows that shifted index on remove or pure reorder;
+        // never disturb untouched rows (a1, a2) when adding or replacing an item.
+        const shouldFlipShifted = addedKeys.length === 0;
+        if (shouldFlipShifted) {
+          shiftedKeys = items.filter((k, idx) => {
+            const oldIdx = prevIndexMap.get(k);
+            return oldIdx !== undefined && oldIdx !== idx;
+          });
+          if (shiftedKeys.length > 0) {
+            const shiftedEntries = shiftedKeys
+              .map((k) => ({ key: k, el: rowElsByKey.get(k) }))
+              .filter((e) => Boolean(e.el));
+            beforeRowRects = editMotion.captureRects(shiftedEntries);
+          }
+        }
+      }
+
       const kvCtx = showResetTime === atomCtx.showResetTime ? atomCtx : { ...atomCtx, showResetTime };
       const rows = items.map((key) => ({
         key,
@@ -1004,6 +1179,36 @@ function hoverCompCreateKvListBlock(
         patchText(addTextEl, t('hoverCard.kvAddRow'));
         patchAttr(addBtn, 'hidden', items.length >= MAX_HOVER_KV_ITEMS);
       }
+
+      if (itemsChanged) {
+        if (beforeRowRects && beforeRowRects.size > 0 && shiftedKeys.length > 0) {
+          const shiftedEntries = shiftedKeys
+            .filter((k) => beforeRowRects.has(k))
+            .map((k) => ({ key: k, el: rowElsByKey.get(k) }))
+            .filter((e) => Boolean(e.el));
+          editMotion.playFlip(beforeRowRects, shiftedEntries, {
+            durationMs: 180,
+            flipClass: 'is-hover-item-flipping',
+            lockX: true,
+          });
+        }
+        const isAdd = items.length > prevLen;
+        for (const ak of addedKeys) {
+          const el = rowElsByKey.get(ak);
+          if (el) {
+            editMotion.pulseClass(
+              el,
+              isAdd ? 'is-hover-item-entering' : 'is-hover-edited',
+              isAdd ? 175 : 210
+            );
+          }
+        }
+      } else if (shouldMotion && prevShowResetTime !== showResetTime) {
+        editMotion.pulseClass(rowsEl, 'is-hover-edited', 210);
+      }
+      prevItems = [...items];
+      prevShowResetTime = showResetTime;
+      initialized = true;
     },
     destroy() {
       activeDrag?.cancel?.(true);
@@ -1015,10 +1220,17 @@ function hoverCompCreateKvListBlock(
   };
 }
 
-function hoverCompCreateMetaLineBlock(blockId, { previewEditable, onEditBlockPart, shouldSuppressClick }) {
+function hoverCompCreateMetaLineBlock(
+  blockId,
+  { previewEditable, onEditBlockPart, shouldSuppressClick, editMotion }
+) {
   const leftEl = h('span', { className: 'hover-speed-footer-left text-mono text-muted' });
   const rightEl = h('span', { className: 'hover-speed-footer-right text-mono text-muted' });
   const bodyEl = h('div', { className: 'hover-meta-line' }, [leftEl, rightEl]);
+  let initialized = false;
+  let prevLeft = '';
+  let prevRight = '';
+  let prevDividerTop = false;
 
   if (previewEditable && onEditBlockPart) {
     hoverCompBindSubClick(
@@ -1037,14 +1249,27 @@ function hoverCompCreateMetaLineBlock(blockId, { previewEditable, onEditBlockPar
 
   return {
     bodyEl,
-    update(block, atomCtx) {
-      patchClasses(bodyEl, { 'has-divider-top': block.dividerTop === true });
-      const leftAtom = resolveHoverAtom(block.left || 'latest_duration_output', atomCtx);
-      const rightAtom = resolveHoverAtom(block.right || 'session_turns_steps', atomCtx);
+    update(block, atomCtx, { animateEdits = false } = {}) {
+      const nextDividerTop = block.dividerTop === true;
+      const nextLeft = String(block.left || 'latest_duration_output');
+      const nextRight = String(block.right || 'session_turns_steps');
+      patchClasses(bodyEl, { 'has-divider-top': nextDividerTop });
+      const leftAtom = resolveHoverAtom(nextLeft, atomCtx);
+      const rightAtom = resolveHoverAtom(nextRight, atomCtx);
       patchText(leftEl, leftAtom.text);
       patchAttr(leftEl, 'title', leftAtom.title || leftAtom.label);
       patchText(rightEl, rightAtom.text);
       patchAttr(rightEl, 'title', rightAtom.title || rightAtom.label);
+
+      if (initialized && animateEdits && editMotion) {
+        if (prevLeft !== nextLeft) editMotion.pulseClass(leftEl, 'is-hover-edited', 210);
+        if (prevRight !== nextRight) editMotion.pulseClass(rightEl, 'is-hover-edited', 210);
+        if (prevDividerTop !== nextDividerTop) editMotion.pulseClass(bodyEl, 'is-hover-edited', 210);
+      }
+      prevLeft = nextLeft;
+      prevRight = nextRight;
+      prevDividerTop = nextDividerTop;
+      initialized = true;
     },
     destroy() {},
   };
@@ -1107,6 +1332,7 @@ export const HoverComposedCard = defineComponent({
       typeof props?.getPanelElement === 'function' ? props.getPanelElement : null;
     const shouldSuppressClick =
       typeof props?.shouldSuppressClick === 'function' ? props.shouldSuppressClick : null;
+    const editMotion = props?.editMotion || null;
 
     let currentBreakBeforeId = '';
     const mergeLabelEl = h('span', { text: t('hoverBlock.mergeWithAbove') });
@@ -1194,6 +1420,7 @@ export const HoverComposedCard = defineComponent({
         onReorderBlockItems,
         getPanelElement,
         shouldSuppressClick,
+        editMotion,
       });
       if (!inner) return null;
 
@@ -1327,6 +1554,7 @@ export const HoverComposedCard = defineComponent({
       maxStatCols = MAX_HOVER_STAT_ROW_ITEMS,
       breakBeforeId = '',
       draggingBlockId = '',
+      animateEdits = false,
     } = {}) {
       const safeBlocks = Array.isArray(blocks) ? blocks : [];
       currentBreakBeforeId = String(breakBeforeId || '');
@@ -1397,7 +1625,10 @@ export const HoverComposedCard = defineComponent({
           'is-block-drag-placeholder': Boolean(draggingBlockId && blk.id === draggingBlockId),
           'has-section-gap': needSectionGap,
         });
-        rec.inner.update(blk, atomCtx, { maxStatCols });
+        rec.inner.update(blk, atomCtx, {
+          maxStatCols,
+          animateEdits: Boolean(animateEdits && !draggingBlockId),
+        });
       }
 
       if (mergeBarEl) {

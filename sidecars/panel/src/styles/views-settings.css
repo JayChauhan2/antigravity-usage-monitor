@@ -264,6 +264,16 @@
   width: 100%;
 }
 
+.wm-hover-tip.is-preview.is-hover-width-swapping {
+  animation: anim-hover-width-swap 165ms var(--ease-modern);
+  will-change: opacity;
+}
+
+.wm-hover-tip.is-preview.is-hover-stage-swapping {
+  animation: anim-hover-stage-swap 180ms var(--ease-modern);
+  will-change: opacity, transform;
+}
+
 .hover-overflow-menu-hint {
   padding: 2px 8px 6px;
   line-height: 1.4;
@@ -1256,6 +1266,11 @@
   .step-table-preview-host.is-col-reorderable .steps-data-table .is-col-drag-sibling,
   .step-table-preview-host.is-col-reorderable .steps-data-table .is-col-settling {
     transition: none !important;
+  }
+
+  .wm-hover-tip.is-preview.is-hover-width-swapping,
+  .wm-hover-tip.is-preview.is-hover-stage-swapping {
+    animation: none !important;
   }
 }
 

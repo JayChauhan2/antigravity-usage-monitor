@@ -2875,6 +2875,77 @@
   z-index: 6;
 }
 
+.hover-composed-card.is-hover-card-entering,
+.matrix-cell.is-hover-card-entering {
+  animation: anim-hover-card-in 190ms var(--ease-modern);
+  will-change: opacity, transform;
+}
+
+.hover-composed-card.is-hover-flipping {
+  transition: transform 195ms var(--ease-modern);
+  will-change: transform;
+}
+
+.hover-block-row.is-hover-row-entering {
+  animation: anim-hover-row-in 180ms var(--ease-modern);
+  will-change: opacity, transform;
+}
+
+.hover-stat-cell.is-hover-item-entering,
+.hover-kv-row.is-hover-item-entering,
+.hover-speed-spark-wrap.is-hover-item-entering,
+.hover-token-cache-badge.is-hover-item-entering,
+.hover-card-badge.is-hover-item-entering,
+.hover-cons-empty.is-hover-ratio-entering {
+  animation: anim-hover-item-in 175ms var(--ease-modern) both;
+  will-change: opacity, transform;
+}
+
+.hover-token-bar.is-hover-ratio-entering,
+.hover-comp-ctx-bar.is-hover-ratio-entering {
+  transform-origin: left center;
+  animation: anim-hover-bar-grow 210ms var(--ease-modern) both;
+  will-change: opacity, transform;
+}
+
+.hover-cons-models.is-hover-ratio-entering > .hover-cons-model-row {
+  animation: anim-hover-item-in 185ms var(--ease-modern) both;
+  will-change: opacity, transform;
+}
+
+.hover-cons-models.is-hover-ratio-entering > .hover-cons-model-row:nth-child(2) {
+  animation-delay: 28ms;
+}
+
+.hover-cons-models.is-hover-ratio-entering > .hover-cons-model-row:nth-child(3) {
+  animation-delay: 56ms;
+}
+
+.hover-cons-models.is-hover-ratio-entering .hover-cons-model-fill {
+  transform-origin: left center;
+  animation: anim-hover-bar-grow 220ms var(--ease-modern) both;
+  will-change: opacity, transform;
+}
+
+.hover-cons-models.is-hover-ratio-entering > .hover-cons-model-row:nth-child(2) .hover-cons-model-fill {
+  animation-delay: 28ms;
+}
+
+.hover-cons-models.is-hover-ratio-entering > .hover-cons-model-row:nth-child(3) .hover-cons-model-fill {
+  animation-delay: 56ms;
+}
+
+.hover-stat-cell.is-hover-item-flipping,
+.hover-kv-row.is-hover-item-flipping {
+  transition: transform 180ms var(--ease-modern);
+  will-change: transform;
+}
+
+.is-hover-edited {
+  animation: anim-hover-edit-pulse 210ms var(--ease-modern);
+  border-radius: var(--radius-xs);
+}
+
 .hover-block-panel-body {
   min-width: 0;
 }
@@ -3265,8 +3336,28 @@
 
 @media (prefers-reduced-motion: reduce) {
   .hover-block-row.is-block-flipping,
-  .hover-block-row.is-block-settling {
+  .hover-block-row.is-block-settling,
+  .hover-composed-card.is-hover-flipping,
+  .hover-stat-cell.is-hover-item-flipping,
+  .hover-kv-row.is-hover-item-flipping {
     transition: none;
+  }
+
+  .hover-composed-card.is-hover-card-entering,
+  .matrix-cell.is-hover-card-entering,
+  .hover-block-row.is-hover-row-entering,
+  .hover-stat-cell.is-hover-item-entering,
+  .hover-kv-row.is-hover-item-entering,
+  .hover-speed-spark-wrap.is-hover-item-entering,
+  .hover-token-cache-badge.is-hover-item-entering,
+  .hover-card-badge.is-hover-item-entering,
+  .hover-cons-empty.is-hover-ratio-entering,
+  .hover-token-bar.is-hover-ratio-entering,
+  .hover-comp-ctx-bar.is-hover-ratio-entering,
+  .hover-cons-models.is-hover-ratio-entering > .hover-cons-model-row,
+  .hover-cons-models.is-hover-ratio-entering .hover-cons-model-fill,
+  .is-hover-edited {
+    animation: none;
   }
 }
 

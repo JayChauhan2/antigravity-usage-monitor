@@ -718,6 +718,7 @@ export const jsOrder = [
   'src/registries/hoverAtomRegistry.js',
   'src/features/metrics/metricGridLayout.js',
   'src/features/metrics/metricGridEditor.js',
+  'src/components/widgets/hoverEditMotion.js',
   'src/components/widgets/MetricMatrixWidget.js',
   'src/components/widgets/ContextWindowWidget.js',
   'src/components/widgets/QuotaPoolsWidget.js',

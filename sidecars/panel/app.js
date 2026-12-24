@@ -51667,13 +51667,16 @@ clearFlipAnimation();
 clearResizePullVisual();
 return map;
 }
-function playFlipFrom(beforeRects){
+function playFlipFrom(beforeRects,{translateOnly = false,onlyKeys = null} ={}){
 if(!beforeRects || beforeRects.size === 0)return;
 if(prefersReducedMotion()|| typeof requestAnimationFrame !== 'function')return;
+const allowedSet =
+onlyKeys instanceof Set ? onlyKeys : Array.isArray(onlyKeys)? new Set(onlyKeys): null;
 const animated =[];
 for(const el of getMetricCellEls()){
 const key = el?.getAttribute?.('data-metric-key');
 if(!key || !beforeRects.has(key))continue;
+if(allowedSet && !allowedSet.has(key))continue;
 const prev = beforeRects.get(key);
 const next = el?.getBoundingClientRect?.();
 if(!next || !Number.isFinite(next.width)|| next.width <= 0 || !Number.isFinite(next.height)|| next.height <= 0){
@@ -51681,13 +51684,12 @@ continue;
 }
 const dx = prev.left - next.left;
 const dy = prev.top - next.top;
-const sx = prev.width / next.width;
-const sy = prev.height / next.height;
+const sx = translateOnly ? 1 : prev.width / next.width;
+const sy = translateOnly ? 1 : prev.height / next.height;
 if(
 Math.abs(dx)> 0.5 ||
 Math.abs(dy)> 0.5 ||
-Math.abs(sx - 1)> 0.015 ||
-Math.abs(sy - 1)> 0.015
+(!translateOnly &&(Math.abs(sx - 1)> 0.015 || Math.abs(sy - 1)> 0.015))
 ){
 animated.push({el,dx,dy,sx,sy});
 }
@@ -51700,7 +51702,9 @@ for(const item of animated){
 if(!item.el?.style)continue;
 item.el.style.transition = 'none';
 item.el.style.transformOrigin = '0 0';
-item.el.style.transform = `translate3d(${item.dx.toFixed(2)}px, ${item.dy.toFixed(2)}px, 0) scale(${item.sx.toFixed(4)}, ${item.sy.toFixed(4)})`;
+item.el.style.transform = translateOnly
+? `translate3d(${item.dx.toFixed(2)}px, ${item.dy.toFixed(2)}px, 0)`
+: `translate3d(${item.dx.toFixed(2)}px, ${item.dy.toFixed(2)}px, 0) scale(${item.sx.toFixed(4)}, ${item.sy.toFixed(4)})`;
 patchClasses(item.el,{'is-bento-flipping': true});
 }
 void matrixEl.offsetWidth;
@@ -51711,7 +51715,9 @@ if(activeFlipEls !== batchEls)return;
 for(const item of animated){
 if(!item.el?.style)continue;
 item.el.style.transition = '';
-item.el.style.transform = 'translate3d(0px, 0px, 0) scale(1, 1)';
+item.el.style.transform = translateOnly
+? 'translate3d(0px, 0px, 0)'
+: 'translate3d(0px, 0px, 0) scale(1, 1)';
 }
 });
 flipCleanupTimer = setTimeout(()=>{
@@ -52452,6 +52458,175 @@ return{hasMetricReorder,hasMetricResize,hasMetricClick,canParentDragModule,syncL
 return { createMetricGridEditor };
 })();
 
+// --- src/components/widgets/hoverEditMotion.js ---
+const { prefersReducedHoverMotion, createHoverEditMotionController } = (() => {
+function prefersReducedHoverMotion(){
+if(typeof window === 'undefined')return true;
+if(typeof window.requestAnimationFrame !== 'function')return true;
+if(typeof window.matchMedia === 'function'){
+if(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches)return true;
+}
+return false;
+}
+function readValidRect(el){
+const r = el?.getBoundingClientRect?.();
+if(
+!r ||
+!Number.isFinite(r.left)||
+!Number.isFinite(r.top)||
+!Number.isFinite(r.width)||
+!Number.isFinite(r.height)||
+r.width < 2 ||
+r.height < 2
+){
+return null;
+}
+return{left: r.left,top: r.top,width: r.width,height: r.height};
+}
+function createHoverEditMotionController(){
+
+const activePulses = new Map();
+
+const activeFlips = new Set();
+function cancelRaf(id){
+if(id && typeof cancelAnimationFrame === 'function'){
+cancelAnimationFrame(id);
+}
+}
+function pulseClass(el,className,durationMs = 200){
+if(!el || !className || prefersReducedHoverMotion())return false;
+const prev = activePulses.get(el);
+if(prev){
+clearTimeout(prev.timer);
+patchClasses(el,{[prev.className]: false});
+activePulses.delete(el);
+}
+patchClasses(el,{[className]: false});
+void el.offsetWidth;
+patchClasses(el,{[className]: true});
+const timer = setTimeout(()=>{
+const cur = activePulses.get(el);
+if(cur && cur.timer === timer){
+activePulses.delete(el);
+patchClasses(el,{[className]: false});
+}
+},durationMs + 35);
+activePulses.set(el,{className,timer});
+return true;
+}
+function captureRects(entries){
+const map = new Map();
+if(!Array.isArray(entries)|| prefersReducedHoverMotion())return map;
+for(let i = 0;i < entries.length;i += 1){
+const{key,el} = entries[i]||{};
+if(!key || !el)continue;
+const box = readValidRect(el);
+if(box)map.set(key,box);
+}
+return map;
+}
+function finishFlipBatch(batch){
+if(!activeFlips.has(batch))return;
+activeFlips.delete(batch);
+cancelRaf(batch.rafId);
+clearTimeout(batch.timer);
+for(let i = 0;i < batch.els.length;i += 1){
+const el = batch.els[i];
+if(!el)continue;
+patchClasses(el,{[batch.flipClass]: false});
+if(el.style){
+el.style.transition = '';
+el.style.transform = '';
+}
+}
+}
+function playFlip(
+beforeMap,
+entries,
+{
+afterMap = null,
+durationMs = 190,
+flipClass = 'is-hover-flipping',
+getParentDelta = null,
+lockX = false,
+lockY = false,
+onlyPositiveY = false,
+} ={}
+){
+if(!beforeMap || beforeMap.size === 0 || !Array.isArray(entries)|| prefersReducedHoverMotion()){
+return false;
+}
+const animated =[];
+for(let i = 0;i < entries.length;i += 1){
+const item = entries[i];
+if(!item || !item.key || !item.el)continue;
+const prev = beforeMap.get(item.key);
+if(!prev)continue;
+const next = afterMap ? afterMap.get(item.key): readValidRect(item.el);
+if(!next)continue;
+const parentDelta = typeof getParentDelta === 'function' ? getParentDelta(item): null;
+const dx = lockX ? 0 : prev.left - next.left - Number(parentDelta?.dx || 0);
+const dy = lockY ? 0 : prev.top - next.top - Number(parentDelta?.dy || 0);
+if(onlyPositiveY && dy <= 0.75)continue;
+if(Math.abs(dx)> 0.75 || Math.abs(dy)> 0.75){
+animated.push({el: item.el,dx,dy});
+}
+}
+if(animated.length === 0)return false;
+const animatedSet = new Set(animated.map((a)=> a.el));
+for(const prevBatch of[...activeFlips]){
+if(prevBatch.els.some((el)=> animatedSet.has(el))){
+finishFlipBatch(prevBatch);
+}
+}
+for(let i = 0;i < animated.length;i += 1){
+const{el,dx,dy} = animated[i];
+if(!el.style)continue;
+el.style.transition = 'none';
+el.style.transform = `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0)`;
+patchClasses(el,{[flipClass]: true});
+}
+void animated[0].el.offsetWidth;
+const batch ={
+els: animated.map((a)=> a.el),
+flipClass,
+rafId: 0,
+timer: null,
+};
+batch.rafId = requestAnimationFrame(()=>{
+batch.rafId = 0;
+if(!activeFlips.has(batch))return;
+for(let i = 0;i < animated.length;i += 1){
+const el = animated[i].el;
+if(!el.style)continue;
+el.style.transition = '';
+el.style.transform = 'translate3d(0px, 0px, 0)';
+}
+});
+batch.timer = setTimeout(()=> finishFlipBatch(batch),durationMs + 45);
+activeFlips.add(batch);
+return true;
+}
+function clear(){
+for(const[el,rec]of activePulses.entries()){
+clearTimeout(rec.timer);
+patchClasses(el,{[rec.className]: false});
+}
+activePulses.clear();
+for(const batch of[...activeFlips]){
+finishFlipBatch(batch);
+}
+}
+return{
+pulseClass,
+captureRects,
+playFlip,
+clear,
+};
+}
+return { prefersReducedHoverMotion, createHoverEditMotionController };
+})();
+
 // --- src/components/widgets/MetricMatrixWidget.js ---
 const { MetricMatrixWidget } = (() => {
 const CLIENT_METRIC_GRID_COLS = METRIC_GRID_COLS;
@@ -52533,12 +52708,17 @@ let currentMaxCols = CLIENT_METRIC_GRID_COLS;
 let canAddMoreGhostMetrics = false;
 let lastLayoutGeomSig = '';
 let lastSparkGeomSig = '';
+let lastRenderedMetricKeys =[];
 let pendingSparkResizeRafId = 0;
 let pendingSparkResizeMicrotask = false;
 let disposed = false;
 const measuredWrapSizeByKey = new Map();
 const observedWrapToKey = new Map();
 const ghostElPool =[];
+const matrixMotion =
+props?.previewEditable || props?.onClickMetric
+? createHoverEditMotionController()
+: null;
 const editor = createMetricGridEditor({
 props,widgetMode,matrixEl,getPayload:()=> lastUpdatePayload,
 setPayload: payload =>{lastUpdatePayload = payload;},
@@ -52856,7 +53036,7 @@ boundMetricKey = key;
 },
 };
 }
-function applyUpdatePayload({data,maxCols} ={}){
+function applyUpdatePayload({data,maxCols,resetMotion = false,suppressFlip = false} ={}){
 if(maxCols != null && Number.isFinite(Number(maxCols))&& Number(maxCols)> 0){
 currentMaxCols = Math.max(6,Math.min(CLIENT_METRIC_GRID_COLS,Math.floor(Number(maxCols))));
 }
@@ -52960,11 +53140,47 @@ return cardOv?.textMode || textMode;
 })
 .join(',');
 const sparkGeomSig = `${geomSig}:${textMode}:${cellTextSig}`;
-const shouldFlip = editor.shouldAnimateLayout(lastLayoutGeomSig,geomSig);
-const beforeFlipRects = shouldFlip ? editor.captureFlipRects(): null;
+const suppressMotion = Boolean(resetMotion);
+if(suppressMotion){
+matrixMotion?.clear();
+}
+const nextMetricKeys = placements.map((p)=> p.key);
+const prevMetricLen = lastRenderedMetricKeys.length;
+const shouldFlip = !suppressMotion && editor.shouldAnimateLayout(lastLayoutGeomSig,geomSig);
+const canPulseMetricDelta = Boolean(
+matrixMotion && shouldFlip && prevMetricLen > 0 && !isSingleFocus
+);
+let addedMetricKeys =[];
+let removedMetricKeys =[];
+let shiftedMetricKeys = null;
+if(shouldFlip && prevMetricLen > 0 && !isSingleFocus){
+const prevIndexMap = new Map(lastRenderedMetricKeys.map((k,idx)=>[k,idx]));
+const nextSet = new Set(nextMetricKeys);
+addedMetricKeys = nextMetricKeys.filter((k)=> !prevIndexMap.has(k));
+removedMetricKeys = lastRenderedMetricKeys.filter((k)=> !nextSet.has(k));
+if(widgetMode === 'hover' && removedMetricKeys.length > 0 && addedMetricKeys.length === 0){
+shiftedMetricKeys = nextMetricKeys.filter((k,idx)=>{
+const oldIdx = prevIndexMap.get(k);
+return oldIdx !== undefined && oldIdx !== idx;
+});
+}
+}
+
+const hoverSkipSiblingFlip = Boolean(
+widgetMode === 'hover' &&
+(suppressFlip ||
+addedMetricKeys.length > 0 ||
+(removedMetricKeys.length > 0 &&(!shiftedMetricKeys || shiftedMetricKeys.length === 0)))
+);
+const hoverTranslateOnlyFlip = Boolean(
+widgetMode === 'hover' && removedMetricKeys.length > 0 && addedMetricKeys.length === 0
+);
+const beforeFlipRects =
+shouldFlip && !hoverSkipSiblingFlip ? editor.captureFlipRects(): null;
 readLiveSparklineSizes(sparkGeomSig,trendKeys);
 lastLayoutGeomSig = geomSig;
 lastSparkGeomSig = sparkGeomSig;
+lastRenderedMetricKeys =[...nextMetricKeys];
 const isCompactSingleHover =
 !isSingleFocus &&
 widgetMode === 'hover' &&
@@ -53223,7 +53439,26 @@ showInlineRow1Add
 );
 editor.hideIdleDropPreview();
 if(beforeFlipRects && beforeFlipRects.size > 0){
-editor.playFlipFrom(beforeFlipRects);
+editor.playFlipFrom(
+beforeFlipRects,
+hoverTranslateOnlyFlip
+?{translateOnly: true,onlyKeys: shiftedMetricKeys}
+: undefined
+);
+}
+if(canPulseMetricDelta && addedMetricKeys.length > 0){
+const addedSet = new Set(addedMetricKeys);
+const isMetricAdd = nextMetricKeys.length > prevMetricLen;
+for(const cellEl of getMetricCellEls()){
+const mk = cellEl?.getAttribute?.('data-metric-key')|| '';
+if(addedSet.has(mk)){
+matrixMotion.pulseClass(
+cellEl,
+isMetricAdd ? 'is-hover-card-entering' : 'is-hover-edited',
+isMetricAdd ? 190 : 210
+);
+}
+}
 }
 syncObservedSparklineWraps(trendKeys);
 }
@@ -53239,6 +53474,7 @@ applyUpdatePayload(payload);
 }
 onCleanup(()=>{
 disposed = true;
+matrixMotion?.clear();
 editor.destroy();
 if(pendingSparkResizeRafId && typeof cancelAnimationFrame === 'function'){
 cancelAnimationFrame(pendingSparkResizeRafId);
@@ -59021,7 +59257,10 @@ onActivate(el,e);
 }
 });
 }
-function hoverCompCreateHeaderBlock(blockId,{previewEditable,onEditBlockPart,shouldSuppressClick}){
+function hoverCompCreateHeaderBlock(
+blockId,
+{previewEditable,onEditBlockPart,shouldSuppressClick,editMotion}
+){
 const iconSlotEl = h('span',{className: 'hover-comp-header-icon'});
 const titleTextEl = h('span',{className: 'hover-comp-header-text'});
 const titleWrapEl = h('span',{className: 'panel-title hover-comp-title'},[
@@ -59034,6 +59273,9 @@ titleWrapEl,
 badgeEl,
 ]);
 let currentIcon = '';
+let initialized = false;
+let prevTitleSig = '';
+let prevBadgeMetric = '';
 if(previewEditable && onEditBlockPart){
 hoverCompBindSubClick(
 titleWrapEl,
@@ -59050,7 +59292,7 @@ shouldSuppressClick
 }
 return{
 bodyEl,
-update(block,atomCtx){
+update(block,atomCtx,{animateEdits = false} ={}){
 const iconName = String(block.icon || 'bolt');
 if(iconName !== currentIcon){
 currentIcon = iconName;
@@ -59071,6 +59313,8 @@ const titleText = block.title
 ? t(safeTitleKey)
 : t('hoverCard.defaultTitle');
 patchText(titleTextEl,titleText);
+const nextTitleSig = `${iconName}|${titleText}`;
+const nextBadgeMetric = String(block.badgeMetric || '');
 if(block.badgeMetric){
 const atom = resolveHoverAtom(block.badgeMetric,atomCtx);
 patchText(badgeEl,atom.text);
@@ -59088,11 +59332,27 @@ patchAttr(badgeEl,'hidden',false);
 } else{
 patchAttr(badgeEl,'hidden',true);
 }
+if(initialized && animateEdits && editMotion){
+if(prevTitleSig !== nextTitleSig){
+editMotion.pulseClass(titleWrapEl,'is-hover-edited',210);
+}
+if(!prevBadgeMetric && nextBadgeMetric){
+editMotion.pulseClass(badgeEl,'is-hover-item-entering',175);
+} else if(prevBadgeMetric !== nextBadgeMetric && nextBadgeMetric){
+editMotion.pulseClass(badgeEl,'is-hover-edited',210);
+}
+}
+prevTitleSig = nextTitleSig;
+prevBadgeMetric = nextBadgeMetric;
+initialized = true;
 },
 destroy(){},
 };
 }
-function hoverCompCreateHeroBlock(blockId,{previewEditable,onEditBlockPart,shouldSuppressClick}){
+function hoverCompCreateHeroBlock(
+blockId,
+{previewEditable,onEditBlockPart,shouldSuppressClick,editMotion}
+){
 const numEl = h('span',{className: 'hover-speed-hero-num text-mono',text: '—'});
 const unitEl = h('span',{className: 'hover-speed-hero-unit text-muted',text: ''});
 const readoutEl = h('div',{className: 'hover-speed-hero-readout'},[numEl,unitEl]);
@@ -59102,6 +59362,10 @@ const sparkWrapEl = h('div',{className: 'hover-speed-spark-wrap',hidden: true},[
 const accBadgeEl = h('span',{className: 'hover-token-cache-badge text-mono',hidden: true});
 const addAccLabelEl = h('span',{text: t('hoverBlock.accSparkline')});
 let lastCanSpark = false;
+let initialized = false;
+let prevMetric = '';
+let prevAccMode = '';
+let prevBadgeMetric = '';
 const addAccBtn =
 previewEditable && onEditBlockPart
 ? h(
@@ -59155,8 +59419,9 @@ shouldSuppressClick
 }
 return{
 bodyEl,
-update(block,atomCtx){
-const atom = resolveHoverAtom(block.metric || 'tps',atomCtx);
+update(block,atomCtx,{animateEdits = false} ={}){
+const nextMetric = String(block.metric || 'tps');
+const atom = resolveHoverAtom(nextMetric,atomCtx);
 patchText(numEl,atom.heroMain);
 patchText(unitEl,atom.heroUnit);
 patchAttr(unitEl,'hidden',!atom.heroUnit);
@@ -59232,13 +59497,33 @@ accBadgeEl,
 );
 applyStageColorVars(accBadgeEl,badgeAtom.stage);
 }
+const nextAccMode = showSpark ? 'spark' : showBadge ? 'badge' : 'none';
+const nextBadgeMetric = String(block.badgeMetric || 'cache_hit');
+if(initialized && animateEdits && editMotion){
+if(prevMetric !== nextMetric){
+editMotion.pulseClass(readoutEl,'is-hover-edited',210);
+}
+if(prevAccMode !== nextAccMode){
+if(nextAccMode === 'spark'){
+editMotion.pulseClass(sparkWrapEl,'is-hover-item-entering',175);
+} else if(nextAccMode === 'badge'){
+editMotion.pulseClass(accBadgeEl,'is-hover-item-entering',175);
+}
+} else if(nextAccMode === 'badge' && prevBadgeMetric !== nextBadgeMetric){
+editMotion.pulseClass(accBadgeEl,'is-hover-edited',210);
+}
+}
+prevMetric = nextMetric;
+prevAccMode = nextAccMode;
+prevBadgeMetric = nextBadgeMetric;
+initialized = true;
 },
 destroy(){},
 };
 }
 function hoverCompCreateStatRowBlock(
 blockId,
-{previewEditable,onEditBlockPart,onReorderBlockItems}
+{previewEditable,onEditBlockPart,onReorderBlockItems,editMotion}
 ){
 const cellsEl = h('div',{className: 'hover-stat-cells'});
 const addCellBtn = previewEditable
@@ -59290,6 +59575,10 @@ let currentItems =[];
 let currentVisibleItems =[];
 let currentOverflowItems =[];
 let activeDrag = null;
+let initialized = false;
+let prevVisibleItems =[];
+let prevDividerTop = false;
+let skipNextMotionOnce = false;
 const cellElsByKey = new Map();
 function resetDragVisuals(){
 patchClasses(gridEl,{'is-dragging-stat': false});
@@ -59344,6 +59633,7 @@ if(changed){
 const merged =[...finalItems,...overflowTail];
 currentVisibleItems =[...finalItems];
 currentItems = merged;
+skipNextMotionOnce = true;
 onReorderBlockItems(blockId,merged);
 const landedEl = cellElsByKey.get(atomKey);
 if(landedEl)settleAnimator.trigger(landedEl,residualX,residualY);
@@ -59433,7 +59723,7 @@ applyStageColorVars(refs.valEl,row.atom.stage);
 }
 return{
 bodyEl,
-update(block,atomCtx,{maxStatCols = MAX_HOVER_STAT_ROW_ITEMS} ={}){
+update(block,atomCtx,{maxStatCols = MAX_HOVER_STAT_ROW_ITEMS,animateEdits = false} ={}){
 if(activeDrag)return;
 const items = Array.isArray(block.items)&& block.items.length > 0 ? block.items :['avg_tps'];
 currentItems =[...items];
@@ -59450,7 +59740,33 @@ const gridCols = Math.max(
 1,
 Math.min(MAX_HOVER_STAT_ROW_ITEMS,visibleItems.length +(showAddSlot ? 1 : 0))
 );
-patchClasses(bodyEl,{'has-divider-top': block.dividerTop === true});
+const nextDividerTop = block.dividerTop === true;
+const shouldMotion = Boolean(initialized && animateEdits && editMotion && !skipNextMotionOnce);
+skipNextMotionOnce = false;
+const itemsChanged = shouldMotion && !areSlotListsEqual(prevVisibleItems,visibleItems);
+let beforeCellRects = null;
+let addedKeys =[];
+let shiftedKeys =[];
+const prevLen = prevVisibleItems.length;
+if(itemsChanged){
+const prevIndexMap = new Map(prevVisibleItems.map((k,idx)=>[k,idx]));
+addedKeys = visibleItems.filter((k)=> !prevIndexMap.has(k));
+
+const shouldFlipShifted = addedKeys.length === 0;
+if(shouldFlipShifted){
+shiftedKeys = visibleItems.filter((k,idx)=>{
+const oldIdx = prevIndexMap.get(k);
+return oldIdx !== undefined && oldIdx !== idx;
+});
+if(shiftedKeys.length > 0){
+const shiftedEntries = shiftedKeys
+.map((k)=>({key: k,el: cellElsByKey.get(k)}))
+.filter((e)=> Boolean(e.el));
+beforeCellRects = editMotion.captureRects(shiftedEntries);
+}
+}
+}
+patchClasses(bodyEl,{'has-divider-top': nextDividerTop});
 patchAttr(gridEl,'data-cols',String(gridCols));
 if(overflowBtn){
 const hasOverflow = overflowItems.length > 0;
@@ -59480,6 +59796,35 @@ sigFn:(r)=>
 createRow: createCell,
 updateRow: updateCell,
 });
+if(itemsChanged){
+if(beforeCellRects && beforeCellRects.size > 0 && shiftedKeys.length > 0){
+const shiftedEntries = shiftedKeys
+.filter((k)=> beforeCellRects.has(k))
+.map((k)=>({key: k,el: cellElsByKey.get(k)}))
+.filter((e)=> Boolean(e.el));
+editMotion.playFlip(beforeCellRects,shiftedEntries,{
+durationMs: 180,
+flipClass: 'is-hover-item-flipping',
+lockY: true,
+});
+}
+const isAdd = visibleItems.length > prevLen;
+for(const ak of addedKeys){
+const el = cellElsByKey.get(ak);
+if(el){
+editMotion.pulseClass(
+el,
+isAdd ? 'is-hover-item-entering' : 'is-hover-edited',
+isAdd ? 175 : 210
+);
+}
+}
+} else if(shouldMotion && prevDividerTop !== nextDividerTop){
+editMotion.pulseClass(bodyEl,'is-hover-edited',210);
+}
+prevVisibleItems =[...visibleItems];
+prevDividerTop = nextDividerTop;
+initialized = true;
 },
 destroy(){
 activeDrag?.cancel?.(true);
@@ -59490,7 +59835,10 @@ cellElsByKey.clear();
 },
 };
 }
-function hoverCompCreateRatioBarBlock(blockId,{previewEditable,onEditBlockPart,shouldSuppressClick}){
+function hoverCompCreateRatioBarBlock(
+blockId,
+{previewEditable,onEditBlockPart,shouldSuppressClick,editMotion}
+){
 const segCachedEl = h('div',{className: 'progress-seg seg-cached'});
 const segInputEl = h('div',{className: 'progress-seg seg-input'});
 const segOutputEl = h('div',{className: 'progress-seg seg-output'});
@@ -59533,13 +59881,25 @@ patchAttr(refs.nameEl,'title',item.label);
 patchText(refs.valEl,item.valText);
 patchStyleVar(refs.barFillEl,'--bar-w',`${item.pct.toFixed(1)}%`);
 }
+let initialized = false;
+let prevSource = '';
+let prevRange = '';
 return{
 bodyEl,
-update(block,atomCtx){
+update(block,atomCtx,{animateEdits = false} ={}){
 const source = block.source || 'token_session';
+const range = HOVER_CONSUMPTION_RANGES.includes(block.range)? block.range : 'today';
 const isTokenBar = source === 'token_session' || source === 'token_step';
 const isCtxBar = source === 'context';
 const isTopModels = source === 'top_models';
+const prevWasTokenBar = prevSource === 'token_session' || prevSource === 'token_step';
+const sourceChanged = Boolean(initialized && animateEdits && editMotion && prevSource !== source);
+const rangeChanged = Boolean(
+initialized && animateEdits && editMotion && !sourceChanged && isTopModels && prevRange !== range
+);
+prevSource = source;
+prevRange = range;
+initialized = true;
 patchAttr(tokenTrackEl,'hidden',!isTokenBar);
 patchAttr(ctxWrapEl,'hidden',!isCtxBar);
 if(!isTopModels){
@@ -59570,6 +59930,13 @@ patchStyleVar(segCachedEl,'--seg-w','0%');
 patchStyleVar(segInputEl,'--seg-w','0%');
 patchStyleVar(segOutputEl,'--seg-w','0%');
 }
+if(sourceChanged){
+if(prevWasTokenBar){
+editMotion.pulseClass(bodyEl,'is-hover-edited',210);
+} else{
+editMotion.pulseClass(tokenTrackEl,'is-hover-ratio-entering',210);
+}
+}
 return;
 }
 if(isCtxBar){
@@ -59585,10 +59952,12 @@ context: atomCtx.ctx ||{},
 channelColors: atomCtx.settings?.contextChannelColors ||{},
 });
 }
+if(sourceChanged){
+editMotion.pulseClass(ctxWrapEl,'is-hover-ratio-entering',210);
+}
 return;
 }
 if(isTopModels){
-const range = HOVER_CONSUMPTION_RANGES.includes(block.range)? block.range : 'today';
 const slice = resolveHoverConsumptionSlice(atomCtx.data,range);
 const isLoading = Boolean(atomCtx.data?.hoverConsumptionLoading?.[range])&& !slice.ready;
 const settings = atomCtx.settings ||{};
@@ -59646,6 +60015,10 @@ sigFn:(r)=> `${r.key}|${r.valText}|${r.pct.toFixed(1)}`,
 createRow: createModelRow,
 updateRow: updateModelRow,
 });
+if(sourceChanged || rangeChanged){
+const targetEl = rows.length > 0 ? modelsListEl : emptyHintEl;
+editMotion.pulseClass(targetEl,'is-hover-ratio-entering',280);
+}
 }
 },
 destroy(){
@@ -59656,7 +60029,7 @@ ctxMeter = null;
 }
 function hoverCompCreateKvListBlock(
 blockId,
-{previewEditable,onEditBlockPart,onReorderBlockItems}
+{previewEditable,onEditBlockPart,onReorderBlockItems,editMotion}
 ){
 const rowsEl = h('div',{className: 'hover-kv-rows'});
 const addTextEl = h('span',{text: t('hoverCard.kvAddRow')});
@@ -59680,6 +60053,10 @@ const settleAnimator = createDropSettleAnimator('is-kv-settling',' scale(1.012)'
 const clickSuppressor = createClickSuppressor();
 let currentItems =[];
 let activeDrag = null;
+let initialized = false;
+let prevItems =[];
+let prevShowResetTime = true;
+let skipNextMotionOnce = false;
 const rowElsByKey = new Map();
 function resetDragVisuals(){
 patchClasses(rowsEl,{'is-dragging-kv': false});
@@ -59731,6 +60108,7 @@ resetDragVisuals();
 if(moved)clickSuppressor.arm();
 if(changed){
 currentItems =[...finalItems];
+skipNextMotionOnce = true;
 onReorderBlockItems(blockId,[...finalItems]);
 const landedEl = rowElsByKey.get(itemKey);
 if(landedEl)settleAnimator.trigger(landedEl,residualX,residualY);
@@ -59809,11 +60187,36 @@ applyStageColorVars(refs.mainValEl,item.atom.stage);
 }
 return{
 bodyEl,
-update(block,atomCtx){
+update(block,atomCtx,{animateEdits = false} ={}){
 if(activeDrag)return;
 const items = Array.isArray(block.items)&& block.items.length > 0 ? block.items :[];
 currentItems =[...items];
 const showResetTime = block.showResetTime !== false;
+const shouldMotion = Boolean(initialized && animateEdits && editMotion && !skipNextMotionOnce);
+skipNextMotionOnce = false;
+const itemsChanged = shouldMotion && !areSlotListsEqual(prevItems,items);
+let beforeRowRects = null;
+let addedKeys =[];
+let shiftedKeys =[];
+const prevLen = prevItems.length;
+if(itemsChanged){
+const prevIndexMap = new Map(prevItems.map((k,idx)=>[k,idx]));
+addedKeys = items.filter((k)=> !prevIndexMap.has(k));
+
+const shouldFlipShifted = addedKeys.length === 0;
+if(shouldFlipShifted){
+shiftedKeys = items.filter((k,idx)=>{
+const oldIdx = prevIndexMap.get(k);
+return oldIdx !== undefined && oldIdx !== idx;
+});
+if(shiftedKeys.length > 0){
+const shiftedEntries = shiftedKeys
+.map((k)=>({key: k,el: rowElsByKey.get(k)}))
+.filter((e)=> Boolean(e.el));
+beforeRowRects = editMotion.captureRects(shiftedEntries);
+}
+}
+}
 const kvCtx = showResetTime === atomCtx.showResetTime ? atomCtx :{...atomCtx,showResetTime};
 const rows = items.map((key)=>({
 key,
@@ -59834,6 +60237,35 @@ if(addBtn){
 patchText(addTextEl,t('hoverCard.kvAddRow'));
 patchAttr(addBtn,'hidden',items.length >= MAX_HOVER_KV_ITEMS);
 }
+if(itemsChanged){
+if(beforeRowRects && beforeRowRects.size > 0 && shiftedKeys.length > 0){
+const shiftedEntries = shiftedKeys
+.filter((k)=> beforeRowRects.has(k))
+.map((k)=>({key: k,el: rowElsByKey.get(k)}))
+.filter((e)=> Boolean(e.el));
+editMotion.playFlip(beforeRowRects,shiftedEntries,{
+durationMs: 180,
+flipClass: 'is-hover-item-flipping',
+lockX: true,
+});
+}
+const isAdd = items.length > prevLen;
+for(const ak of addedKeys){
+const el = rowElsByKey.get(ak);
+if(el){
+editMotion.pulseClass(
+el,
+isAdd ? 'is-hover-item-entering' : 'is-hover-edited',
+isAdd ? 175 : 210
+);
+}
+}
+} else if(shouldMotion && prevShowResetTime !== showResetTime){
+editMotion.pulseClass(rowsEl,'is-hover-edited',210);
+}
+prevItems =[...items];
+prevShowResetTime = showResetTime;
+initialized = true;
 },
 destroy(){
 activeDrag?.cancel?.(true);
@@ -59844,10 +60276,17 @@ rowElsByKey.clear();
 },
 };
 }
-function hoverCompCreateMetaLineBlock(blockId,{previewEditable,onEditBlockPart,shouldSuppressClick}){
+function hoverCompCreateMetaLineBlock(
+blockId,
+{previewEditable,onEditBlockPart,shouldSuppressClick,editMotion}
+){
 const leftEl = h('span',{className: 'hover-speed-footer-left text-mono text-muted'});
 const rightEl = h('span',{className: 'hover-speed-footer-right text-mono text-muted'});
 const bodyEl = h('div',{className: 'hover-meta-line'},[leftEl,rightEl]);
+let initialized = false;
+let prevLeft = '';
+let prevRight = '';
+let prevDividerTop = false;
 if(previewEditable && onEditBlockPart){
 hoverCompBindSubClick(
 leftEl,
@@ -59864,14 +60303,26 @@ shouldSuppressClick
 }
 return{
 bodyEl,
-update(block,atomCtx){
-patchClasses(bodyEl,{'has-divider-top': block.dividerTop === true});
-const leftAtom = resolveHoverAtom(block.left || 'latest_duration_output',atomCtx);
-const rightAtom = resolveHoverAtom(block.right || 'session_turns_steps',atomCtx);
+update(block,atomCtx,{animateEdits = false} ={}){
+const nextDividerTop = block.dividerTop === true;
+const nextLeft = String(block.left || 'latest_duration_output');
+const nextRight = String(block.right || 'session_turns_steps');
+patchClasses(bodyEl,{'has-divider-top': nextDividerTop});
+const leftAtom = resolveHoverAtom(nextLeft,atomCtx);
+const rightAtom = resolveHoverAtom(nextRight,atomCtx);
 patchText(leftEl,leftAtom.text);
 patchAttr(leftEl,'title',leftAtom.title || leftAtom.label);
 patchText(rightEl,rightAtom.text);
 patchAttr(rightEl,'title',rightAtom.title || rightAtom.label);
+if(initialized && animateEdits && editMotion){
+if(prevLeft !== nextLeft)editMotion.pulseClass(leftEl,'is-hover-edited',210);
+if(prevRight !== nextRight)editMotion.pulseClass(rightEl,'is-hover-edited',210);
+if(prevDividerTop !== nextDividerTop)editMotion.pulseClass(bodyEl,'is-hover-edited',210);
+}
+prevLeft = nextLeft;
+prevRight = nextRight;
+prevDividerTop = nextDividerTop;
+initialized = true;
 },
 destroy(){},
 };
@@ -59928,6 +60379,7 @@ const getPanelElement =
 typeof props?.getPanelElement === 'function' ? props.getPanelElement : null;
 const shouldSuppressClick =
 typeof props?.shouldSuppressClick === 'function' ? props.shouldSuppressClick : null;
+const editMotion = props?.editMotion || null;
 let currentBreakBeforeId = '';
 const mergeLabelEl = h('span',{text: t('hoverBlock.mergeWithAbove')});
 const mergeBarEl =
@@ -60007,6 +60459,7 @@ onEditBlockPart,
 onReorderBlockItems,
 getPanelElement,
 shouldSuppressClick,
+editMotion,
 });
 if(!inner)return null;
 const bodyWrap = h('div',{className: 'hover-block-body'},[inner.bodyEl]);
@@ -60131,6 +60584,7 @@ canDragRow = true,
 maxStatCols = MAX_HOVER_STAT_ROW_ITEMS,
 breakBeforeId = '',
 draggingBlockId = '',
+animateEdits = false,
 } ={}){
 const safeBlocks = Array.isArray(blocks)? blocks :[];
 currentBreakBeforeId = String(breakBeforeId || '');
@@ -60196,7 +60650,10 @@ patchClasses(rec.rowEl,{
 'is-block-drag-placeholder': Boolean(draggingBlockId && blk.id === draggingBlockId),
 'has-section-gap': needSectionGap,
 });
-rec.inner.update(blk,atomCtx,{maxStatCols});
+rec.inner.update(blk,atomCtx,{
+maxStatCols,
+animateEdits: Boolean(animateEdits && !draggingBlockId),
+});
 }
 if(mergeBarEl){
 patchText(mergeLabelEl,t('hoverBlock.mergeWithAbove'));
@@ -60272,6 +60729,7 @@ create:({
 mode,
 isVisibleFn,
 preview,
+previewEditable,
 singleMetricKey,
 getCtxAgentId,
 onPreviewMetrics,
@@ -60288,6 +60746,7 @@ MetricMatrixWidget({
 mode,
 isVisibleFn,
 preview,
+previewEditable,
 singleMetricKey,
 getCtxAgentId,
 onPreviewMetrics,
@@ -60828,16 +61287,19 @@ if(block.type === 'card_header' && block.title)return block.title;
 return t(`hoverBlock.${block.type}`);
 }
 function hoverCanvasPrefersReducedMotion(){
-return Boolean(
-typeof window !== 'undefined' &&
-typeof window.matchMedia === 'function' &&
-window.matchMedia('(prefers-reduced-motion: reduce)')?.matches
-);
+return prefersReducedHoverMotion();
 }
 function hoverCanvasSameBlockSequence(a,b){
 if(!Array.isArray(a)|| !Array.isArray(b)|| a.length !== b.length)return false;
 for(let i = 0;i < a.length;i += 1){
 if(a[i]?.id !== b[i]?.id || a[i]?.type !== b[i]?.type)return false;
+}
+return true;
+}
+function hoverCanvasSameBlocksDeep(a,b){
+if(!hoverCanvasSameBlockSequence(a,b))return false;
+for(let i = 0;i < a.length;i += 1){
+if(JSON.stringify(a[i])!== JSON.stringify(b[i]))return false;
 }
 return true;
 }
@@ -60886,8 +61348,10 @@ let cachedAtomCtx = null;
 let flipRafId = 0;
 let flipCleanupTimer = null;
 let activeFlipEls =[];
+let hasRenderedOnce = false;
 const clickSuppressor = createClickSuppressor();
 const settleAnimator = createDropSettleAnimator('is-block-settling',' scale(1.015)');
+const editMotion = previewEditable ? createHoverEditMotionController(): null;
 const hasBlockReorder = previewEditable && typeof onReorderBlocks === 'function';
 const hasBlockMenu = previewEditable && typeof onClickBlockMenu === 'function';
 const canDragParentModule =()=>
@@ -61100,6 +61564,7 @@ while(composedCards.length <= slotIdx){
 composedCards.push(
 HoverComposedCard({
 previewEditable,
+editMotion,
 onEditBlockPart,
 onReorderBlockItems,
 onClickBlockMenu,
@@ -61118,7 +61583,18 @@ startBlockDrag(ev,blockId);
 }
 return composedCards[slotIdx];
 }
-function renderCardGroups(resolvedBlocks,{data = null,minuteTick = undefined,filterPoolFamily = undefined,draggingBlockId = ''} ={}){
+function renderCardGroups(
+resolvedBlocks,
+{
+data = null,
+minuteTick = undefined,
+filterPoolFamily = undefined,
+draggingBlockId = '',
+animateEdits = false,
+resetMotion = false,
+suppressMetricFlip = false,
+} ={}
+){
 const groups = groupHoverBlocksForRender(resolvedBlocks).filter((g)=> g.kind === 'composed');
 const activePanelKeys = new Set();
 let hasAnyAtomic = false;
@@ -61138,7 +61614,9 @@ inst.refs?.setFilterPoolFamily?.(currentFilterPoolFamily);
 }
 if(!draggingBlockId){
 inst.refs?.update?.(
-panelKey === 'metrics' ?{data,minuteTick,maxCols: maxMetricCols} :{data,minuteTick}
+panelKey === 'metrics'
+?{data,minuteTick,maxCols: maxMetricCols,resetMotion,suppressFlip: suppressMetricFlip}
+:{data,minuteTick}
 );
 }
 }
@@ -61191,6 +61669,7 @@ canDragRow,
 maxStatCols,
 breakBeforeId: grp.breakBeforeId || '',
 draggingBlockId,
+animateEdits,
 });
 desiredEls.push(card.el);
 }
@@ -61359,6 +61838,7 @@ let lastGhostX = 0;
 let lastGhostY = 0;
 let newCardDropEl = null;
 clearFlipAnimation();
+editMotion?.clear();
 settleAnimator.clear();
 const dragObj ={
 startBlocks,
@@ -61519,6 +61999,8 @@ data = null,
 minuteTick = undefined,
 filterPoolFamily = undefined,
 widthMode = undefined,
+resetMotion = false,
+widthChanged = false,
 } ={}){
 if(filterPoolFamily !== undefined){
 currentFilterPoolFamily = String(filterPoolFamily || '').toLowerCase();
@@ -61541,16 +62023,174 @@ const resolvedBlocks = Array.isArray(blocks)
 ? convertModulesToHoverBlocks(moduleKeys,data?.settings?.hoverModuleConfigs)
 :[];
 const prevBlocks = currentBlocks;
-const shouldAnimateStructuralChange =
+if(resetMotion){
+clearFlipAnimation();
+editMotion?.clear();
+}
+const canAnimateEdit = Boolean(
 previewEditable &&
-prevBlocks.length > 0 &&
-resolvedBlocks.length > 0 &&
-!hoverCanvasSameBlockSequence(prevBlocks,resolvedBlocks);
-const beforeRects = shouldAnimateStructuralChange ? captureBlockFlipRects(): null;
+editMotion &&
+hasRenderedOnce &&
+!resetMotion &&
+!hoverCanvasPrefersReducedMotion()
+);
+const blocksChanged = canAnimateEdit && !hoverCanvasSameBlocksDeep(prevBlocks,resolvedBlocks);
+const sequenceChanged =
+blocksChanged && !hoverCanvasSameBlockSequence(prevBlocks,resolvedBlocks);
+let addedBlockIds = null;
+let removedBlockIds = null;
+let prevBreakIds = null;
+let beforeRowRects = null;
+let prevCardByBlockId = null;
+if(blocksChanged){
+prevBreakIds = new Set(
+prevBlocks.filter((b)=> b.type === 'card_break').map((b)=> b.id)
+);
+const prevNonBreakIds = new Set(
+prevBlocks.filter((b)=> b.type !== 'card_break').map((b)=> b.id)
+);
+const nextNonBreakIds = new Set(
+resolvedBlocks.filter((b)=> b.type !== 'card_break').map((b)=> b.id)
+);
+removedBlockIds = new Set(
+[...prevNonBreakIds].filter((id)=> !nextNonBreakIds.has(id))
+);
+addedBlockIds = new Set([...nextNonBreakIds].filter((id)=> !prevNonBreakIds.has(id)));
+const prevCardRects = editMotion.captureRects(
+Array.from({length: activeCardCount},(_,idx)=>({
+key: `card_${idx}`,
+el: composedCards[idx]?.el || null,
+}))
+);
+prevCardByBlockId = new Map();
+const survivingRowEntries =[];
+for(let c = 0;c < activeCardCount;c += 1){
+const card = composedCards[c];
+if(!card)continue;
+const rows = card.refs?.getOrderedRowElements?.()||[];
+const cardRect = prevCardRects.get(`card_${c}`)|| null;
+for(let i = 0;i < rows.length;i += 1){
+const row = rows[i];
+if(removedBlockIds.has(row.id))continue;
+survivingRowEntries.push({key: row.id,el: row.el});
+if(cardRect){
+prevCardByBlockId.set(row.id,{
+cardIdx: c,
+rect: cardRect,
+});
+}
+}
+}
+beforeRowRects = editMotion.captureRects(survivingRowEntries);
+}
 currentBlocks =[...resolvedBlocks];
-renderCardGroups(resolvedBlocks,{data,minuteTick,filterPoolFamily});
-if(beforeRects){
-playBlockFlipFrom(beforeRects);
+renderCardGroups(resolvedBlocks,{
+data,
+minuteTick,
+filterPoolFamily,
+animateEdits: blocksChanged,
+resetMotion,
+suppressMetricFlip: Boolean(widthChanged),
+});
+hasRenderedOnce = true;
+if(blocksChanged){
+const nextGroups = groupHoverBlocksForRender(resolvedBlocks).filter(
+(g)=> g.kind === 'composed'
+);
+const hasAdded = addedBlockIds && addedBlockIds.size > 0;
+const hasRemoved = removedBlockIds && removedBlockIds.size > 0;
+const isPureAdd = Boolean(hasAdded && !hasRemoved);
+const isPureReorder = Boolean(!hasAdded && !hasRemoved && sequenceChanged);
+const allowReflowFlip = Boolean(!widthChanged && !isPureAdd);
+const collapseUpOnly = Boolean(!isPureReorder);
+const claimedPrevCards = new Set();
+const cardBeforeMap = new Map();
+const cardAfterMap = new Map();
+const cardFlipEntries =[];
+const cardDeltaByNextIdx = new Map();
+const survivingRowEntries =[];
+const enterCardEls =[];
+const enterRowEls =[];
+
+for(let c = 0;c < nextGroups.length;c += 1){
+const grp = nextGroups[c];
+const card = composedCards[c];
+if(!card)continue;
+const allNew = grp.blocks.length > 0 && grp.blocks.every((b)=> addedBlockIds.has(b.id));
+if(allNew){
+enterCardEls.push(card.el);
+continue;
+}
+let matchedPrev = null;
+for(let i = 0;i < grp.blocks.length;i += 1){
+const cand = prevCardByBlockId.get(grp.blocks[i].id);
+if(cand && !claimedPrevCards.has(cand.cardIdx)){
+matchedPrev = cand;
+claimedPrevCards.add(cand.cardIdx);
+break;
+}
+}
+if(matchedPrev && allowReflowFlip){
+const nextRect = card.el?.getBoundingClientRect?.();
+if(nextRect && Number.isFinite(nextRect.top)&& nextRect.height > 0){
+const dy = matchedPrev.rect.top - nextRect.top;
+const cardWillFlip = collapseUpOnly ? dy > 0.75 : Math.abs(dy)> 0.75;
+if(cardWillFlip){
+cardDeltaByNextIdx.set(c,{dx: 0,dy});
+cardBeforeMap.set(`next_card_${c}`,matchedPrev.rect);
+cardAfterMap.set(`next_card_${c}`,{
+left: nextRect.left,
+top: nextRect.top,
+width: nextRect.width,
+height: nextRect.height,
+});
+cardFlipEntries.push({key: `next_card_${c}`,el: card.el});
+}
+}
+} else if(!matchedPrev && grp.breakBeforeId && !prevBreakIds.has(grp.breakBeforeId)){
+enterCardEls.push(card.el);
+}
+for(let i = 0;i < grp.blocks.length;i += 1){
+const blk = grp.blocks[i];
+const rowEl = card.refs?.getBlockElement?.(blk.id);
+if(!rowEl)continue;
+if(addedBlockIds.has(blk.id)){
+enterRowEls.push(rowEl);
+} else if(allowReflowFlip){
+survivingRowEntries.push({key: blk.id,el: rowEl,cardIdx: c});
+}
+}
+}
+const afterRowRects =
+allowReflowFlip && beforeRowRects && beforeRowRects.size > 0 && survivingRowEntries.length > 0
+? editMotion.captureRects(survivingRowEntries)
+: null;
+
+for(let i = 0;i < enterCardEls.length;i += 1){
+editMotion.pulseClass(enterCardEls[i],'is-hover-card-entering',190);
+}
+for(let i = 0;i < enterRowEls.length;i += 1){
+editMotion.pulseClass(enterRowEls[i],'is-hover-row-entering',180);
+}
+if(allowReflowFlip && cardFlipEntries.length > 0){
+editMotion.playFlip(cardBeforeMap,cardFlipEntries,{
+afterMap: cardAfterMap,
+durationMs: 195,
+flipClass: 'is-hover-flipping',
+lockX: true,
+onlyPositiveY: collapseUpOnly,
+});
+}
+if(allowReflowFlip && beforeRowRects && afterRowRects && afterRowRects.size > 0){
+editMotion.playFlip(beforeRowRects,survivingRowEntries,{
+afterMap: afterRowRects,
+durationMs: 190,
+flipClass: 'is-block-flipping',
+lockX: true,
+onlyPositiveY: collapseUpOnly,
+getParentDelta:(item)=> cardDeltaByNextIdx.get(item.cardIdx)|| null,
+});
+}
 }
 }
 function update(args ={}){
@@ -61576,6 +62216,7 @@ return panelInstances.get(key)|| null;
 function destroy(){
 teardownActiveBlockDrag({revert: false,flushPending: false});
 clearFlipAnimation();
+editMotion?.clear();
 settleAnimator.clear();
 clickSuppressor.clear();
 for(const inst of panelInstances.values()){
@@ -87596,6 +88237,11 @@ const hoverWidgetsContainerEl = h('div',{className: 'wm-hover-widgets'});
 const hoverPreviewTipEl = h('div',{className: 'wm-hover-tip is-preview'},[
 hoverWidgetsContainerEl,
 ]);
+const stageMotion = createHoverEditMotionController();
+let lastRenderedTarget = '';
+let lastRenderedWidthMode = '';
+let pendingResetMotion = false;
+let pendingWidthSwapMotion = false;
 function isEditingPanorama(){
 return selectedTarget === PANORAMA_TARGET_KEY;
 }
@@ -88120,12 +88766,14 @@ const nextWidth = normalizeHoverWidthMode(val);
 if(isEditingPanorama()){
 if(nextWidth === draftHoverWidthMode)return;
 draftHoverWidthMode = nextWidth;
+pendingWidthSwapMotion = true;
 sharedStyleBus?.markCustomMutated?.();
 syncHoverSectionMeta();
 onLayoutChange?.();
 void persistStructurePatch(hoverSection,{hoverWidthMode: draftHoverWidthMode});
 } else{
 if(nextWidth === getActiveTargetLayout().widthMode)return;
+pendingWidthSwapMotion = true;
 mutateActiveSlotLayout((entry)=>({...entry,widthMode: nextWidth}));
 }
 },
@@ -88304,6 +88952,7 @@ if(!draftHoverSlotLayouts[selectedTarget])return;
 const nextLayouts ={...draftHoverSlotLayouts};
 delete nextLayouts[selectedTarget];
 draftHoverSlotLayouts = nextLayouts;
+pendingResetMotion = true;
 syncHoverSectionMeta();
 onLayoutChange?.();
 void persistStructurePatch(
@@ -88322,6 +88971,7 @@ draftHoverMetricSizes ={...DEFAULT_CLIENT_HOVER_METRIC_SIZES};
 draftHoverMetricTextMode = DEFAULT_CLIENT_HOVER_METRIC_TEXT_MODE;
 draftHoverMetrics =[...DEFAULT_CLIENT_HOVER_METRICS];
 draftHoverModuleConfigs = cloneDefaultHoverModuleConfigs();
+pendingResetMotion = true;
 syncHoverSectionMeta();
 onLayoutChange?.();
 void persistStructurePatch(
@@ -88375,6 +89025,14 @@ if(!isStructureVisible()|| !visible)return;
 const active = getActiveTargetLayout();
 const hasBlocks = active.blocks.length > 0;
 const effectiveWidth = resolveEffectiveHoverWidthMode(active);
+const targetChanged = Boolean(lastRenderedTarget && lastRenderedTarget !== selectedTarget);
+const resetMotion = Boolean(pendingResetMotion || targetChanged);
+pendingResetMotion = false;
+const explicitWidthSwap = Boolean(pendingWidthSwapMotion);
+pendingWidthSwapMotion = false;
+const widthChanged = Boolean(
+!resetMotion && lastRenderedWidthMode && lastRenderedWidthMode !== effectiveWidth
+);
 patchAttr(hoverPreviewTipEl,'hidden',!hasBlocks);
 patchClasses(hoverPreviewTipEl,{
 'is-hover-narrow': effectiveWidth === 'narrow',
@@ -88394,7 +89052,16 @@ blocks: active.blocks,
 data: scopedData,
 filterPoolFamily,
 widthMode: effectiveWidth,
+resetMotion,
+widthChanged,
 });
+if(resetMotion && hasBlocks){
+stageMotion.pulseClass(hoverPreviewTipEl,'is-hover-stage-swapping',180);
+} else if(explicitWidthSwap && widthChanged && hasBlocks){
+stageMotion.pulseClass(hoverPreviewTipEl,'is-hover-width-swapping',165);
+}
+lastRenderedTarget = selectedTarget;
+lastRenderedWidthMode = effectiveWidth;
 }
 function syncHoverSectionMeta(){
 const targetOpts = buildTargetSelectOptions();
@@ -88530,6 +89197,7 @@ selectedTarget = clean;
 syncHoverSectionMeta();
 }
 function destroy(){
+stageMotion.clear();
 hoverPreviewHost.destroy();
 hoverTargetSelect.destroy();
 hoverWidthSwitch.destroy();

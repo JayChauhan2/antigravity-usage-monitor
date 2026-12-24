@@ -30,6 +30,10 @@ import { createSvgIcon } from '../../icons/SvgIcon.js';
 import { OVERVIEW_WIDGET_REGISTRY } from '../../registries/widgetRegistry.js';
 import { uiStore } from '../../store/uiStore.js';
 import { HoverComposedCard } from './HoverComposedCard.js';
+import {
+  createHoverEditMotionController,
+  prefersReducedHoverMotion,
+} from './hoverEditMotion.js';
 
 const HOVER_DRAG_ICON_MAP = Object.freeze({
   card_header: 'file-text',
@@ -62,17 +66,21 @@ function hoverCanvasGetBlockLabel(block) {
 }
 
 function hoverCanvasPrefersReducedMotion() {
-  return Boolean(
-    typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)')?.matches
-  );
+  return prefersReducedHoverMotion();
 }
 
 function hoverCanvasSameBlockSequence(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
     if (a[i]?.id !== b[i]?.id || a[i]?.type !== b[i]?.type) return false;
+  }
+  return true;
+}
+
+function hoverCanvasSameBlocksDeep(a, b) {
+  if (!hoverCanvasSameBlockSequence(a, b)) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false;
   }
   return true;
 }
@@ -123,8 +131,10 @@ export function createHoverCanvasHost({
   let flipRafId = 0;
   let flipCleanupTimer = null;
   let activeFlipEls = [];
+  let hasRenderedOnce = false;
   const clickSuppressor = createClickSuppressor();
   const settleAnimator = createDropSettleAnimator('is-block-settling', ' scale(1.015)');
+  const editMotion = previewEditable ? createHoverEditMotionController() : null;
 
   const hasBlockReorder = previewEditable && typeof onReorderBlocks === 'function';
   const hasBlockMenu = previewEditable && typeof onClickBlockMenu === 'function';
@@ -347,6 +357,7 @@ export function createHoverCanvasHost({
       composedCards.push(
         HoverComposedCard({
           previewEditable,
+          editMotion,
           onEditBlockPart,
           onReorderBlockItems,
           onClickBlockMenu,
@@ -366,7 +377,18 @@ export function createHoverCanvasHost({
     return composedCards[slotIdx];
   }
 
-  function renderCardGroups(resolvedBlocks, { data = null, minuteTick = undefined, filterPoolFamily = undefined, draggingBlockId = '' } = {}) {
+  function renderCardGroups(
+    resolvedBlocks,
+    {
+      data = null,
+      minuteTick = undefined,
+      filterPoolFamily = undefined,
+      draggingBlockId = '',
+      animateEdits = false,
+      resetMotion = false,
+      suppressMetricFlip = false,
+    } = {}
+  ) {
     const groups = groupHoverBlocksForRender(resolvedBlocks).filter((g) => g.kind === 'composed');
     const activePanelKeys = new Set();
     let hasAnyAtomic = false;
@@ -389,7 +411,9 @@ export function createHoverCanvasHost({
       }
       if (!draggingBlockId) {
         inst.refs?.update?.(
-          panelKey === 'metrics' ? { data, minuteTick, maxCols: maxMetricCols } : { data, minuteTick }
+          panelKey === 'metrics'
+            ? { data, minuteTick, maxCols: maxMetricCols, resetMotion, suppressFlip: suppressMetricFlip }
+            : { data, minuteTick }
         );
       }
     }
@@ -445,6 +469,7 @@ export function createHoverCanvasHost({
         maxStatCols,
         breakBeforeId: grp.breakBeforeId || '',
         draggingBlockId,
+        animateEdits,
       });
       desiredEls.push(card.el);
     }
@@ -628,6 +653,7 @@ export function createHoverCanvasHost({
     let lastGhostY = 0;
     let newCardDropEl = null;
     clearFlipAnimation();
+    editMotion?.clear();
     settleAnimator.clear();
 
     const dragObj = {
@@ -802,6 +828,8 @@ export function createHoverCanvasHost({
     minuteTick = undefined,
     filterPoolFamily = undefined,
     widthMode = undefined,
+    resetMotion = false,
+    widthChanged = false,
   } = {}) {
     if (filterPoolFamily !== undefined) {
       currentFilterPoolFamily = String(filterPoolFamily || '').toLowerCase();
@@ -825,17 +853,188 @@ export function createHoverCanvasHost({
         ? convertModulesToHoverBlocks(moduleKeys, data?.settings?.hoverModuleConfigs)
         : [];
     const prevBlocks = currentBlocks;
-    const shouldAnimateStructuralChange =
-      previewEditable &&
-      prevBlocks.length > 0 &&
-      resolvedBlocks.length > 0 &&
-      !hoverCanvasSameBlockSequence(prevBlocks, resolvedBlocks);
-    const beforeRects = shouldAnimateStructuralChange ? captureBlockFlipRects() : null;
-    currentBlocks = [...resolvedBlocks];
+    if (resetMotion) {
+      clearFlipAnimation();
+      editMotion?.clear();
+    }
 
-    renderCardGroups(resolvedBlocks, { data, minuteTick, filterPoolFamily });
-    if (beforeRects) {
-      playBlockFlipFrom(beforeRects);
+    const canAnimateEdit = Boolean(
+      previewEditable &&
+        editMotion &&
+        hasRenderedOnce &&
+        !resetMotion &&
+        !hoverCanvasPrefersReducedMotion()
+    );
+    const blocksChanged = canAnimateEdit && !hoverCanvasSameBlocksDeep(prevBlocks, resolvedBlocks);
+    const sequenceChanged =
+      blocksChanged && !hoverCanvasSameBlockSequence(prevBlocks, resolvedBlocks);
+
+    let addedBlockIds = null;
+    let removedBlockIds = null;
+    let prevBreakIds = null;
+    let beforeRowRects = null;
+    let prevCardByBlockId = null;
+
+    if (blocksChanged) {
+      prevBreakIds = new Set(
+        prevBlocks.filter((b) => b.type === 'card_break').map((b) => b.id)
+      );
+      const prevNonBreakIds = new Set(
+        prevBlocks.filter((b) => b.type !== 'card_break').map((b) => b.id)
+      );
+      const nextNonBreakIds = new Set(
+        resolvedBlocks.filter((b) => b.type !== 'card_break').map((b) => b.id)
+      );
+      removedBlockIds = new Set(
+        [...prevNonBreakIds].filter((id) => !nextNonBreakIds.has(id))
+      );
+      addedBlockIds = new Set([...nextNonBreakIds].filter((id) => !prevNonBreakIds.has(id)));
+
+      const prevCardRects = editMotion.captureRects(
+        Array.from({ length: activeCardCount }, (_, idx) => ({
+          key: `card_${idx}`,
+          el: composedCards[idx]?.el || null,
+        }))
+      );
+      prevCardByBlockId = new Map();
+      const survivingRowEntries = [];
+
+      for (let c = 0; c < activeCardCount; c += 1) {
+        const card = composedCards[c];
+        if (!card) continue;
+        const rows = card.refs?.getOrderedRowElements?.() || [];
+        const cardRect = prevCardRects.get(`card_${c}`) || null;
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i];
+          if (removedBlockIds.has(row.id)) continue;
+          survivingRowEntries.push({ key: row.id, el: row.el });
+          if (cardRect) {
+            prevCardByBlockId.set(row.id, {
+              cardIdx: c,
+              rect: cardRect,
+            });
+          }
+        }
+      }
+      beforeRowRects = editMotion.captureRects(survivingRowEntries);
+    }
+
+    currentBlocks = [...resolvedBlocks];
+    renderCardGroups(resolvedBlocks, {
+      data,
+      minuteTick,
+      filterPoolFamily,
+      animateEdits: blocksChanged,
+      resetMotion,
+      suppressMetricFlip: Boolean(widthChanged),
+    });
+    hasRenderedOnce = true;
+
+    if (blocksChanged) {
+      const nextGroups = groupHoverBlocksForRender(resolvedBlocks).filter(
+        (g) => g.kind === 'composed'
+      );
+      const hasAdded = addedBlockIds && addedBlockIds.size > 0;
+      const hasRemoved = removedBlockIds && removedBlockIds.size > 0;
+      const isPureAdd = Boolean(hasAdded && !hasRemoved);
+      const isPureReorder = Boolean(!hasAdded && !hasRemoved && sequenceChanged);
+      const allowReflowFlip = Boolean(!widthChanged && !isPureAdd);
+      const collapseUpOnly = Boolean(!isPureReorder);
+
+      const claimedPrevCards = new Set();
+      const cardBeforeMap = new Map();
+      const cardAfterMap = new Map();
+      const cardFlipEntries = [];
+      const cardDeltaByNextIdx = new Map();
+      const survivingRowEntries = [];
+      const enterCardEls = [];
+      const enterRowEls = [];
+
+      // Pass 1: Read ALL post-render card & row rects BEFORE writing any transform or animation class.
+      for (let c = 0; c < nextGroups.length; c += 1) {
+        const grp = nextGroups[c];
+        const card = composedCards[c];
+        if (!card) continue;
+        const allNew = grp.blocks.length > 0 && grp.blocks.every((b) => addedBlockIds.has(b.id));
+        if (allNew) {
+          enterCardEls.push(card.el);
+          continue;
+        }
+
+        let matchedPrev = null;
+        for (let i = 0; i < grp.blocks.length; i += 1) {
+          const cand = prevCardByBlockId.get(grp.blocks[i].id);
+          if (cand && !claimedPrevCards.has(cand.cardIdx)) {
+            matchedPrev = cand;
+            claimedPrevCards.add(cand.cardIdx);
+            break;
+          }
+        }
+
+        if (matchedPrev && allowReflowFlip) {
+          const nextRect = card.el?.getBoundingClientRect?.();
+          if (nextRect && Number.isFinite(nextRect.top) && nextRect.height > 0) {
+            const dy = matchedPrev.rect.top - nextRect.top;
+            const cardWillFlip = collapseUpOnly ? dy > 0.75 : Math.abs(dy) > 0.75;
+            if (cardWillFlip) {
+              cardDeltaByNextIdx.set(c, { dx: 0, dy });
+              cardBeforeMap.set(`next_card_${c}`, matchedPrev.rect);
+              cardAfterMap.set(`next_card_${c}`, {
+                left: nextRect.left,
+                top: nextRect.top,
+                width: nextRect.width,
+                height: nextRect.height,
+              });
+              cardFlipEntries.push({ key: `next_card_${c}`, el: card.el });
+            }
+          }
+        } else if (!matchedPrev && grp.breakBeforeId && !prevBreakIds.has(grp.breakBeforeId)) {
+          enterCardEls.push(card.el);
+        }
+
+        for (let i = 0; i < grp.blocks.length; i += 1) {
+          const blk = grp.blocks[i];
+          const rowEl = card.refs?.getBlockElement?.(blk.id);
+          if (!rowEl) continue;
+          if (addedBlockIds.has(blk.id)) {
+            enterRowEls.push(rowEl);
+          } else if (allowReflowFlip) {
+            survivingRowEntries.push({ key: blk.id, el: rowEl, cardIdx: c });
+          }
+        }
+      }
+
+      const afterRowRects =
+        allowReflowFlip && beforeRowRects && beforeRowRects.size > 0 && survivingRowEntries.length > 0
+          ? editMotion.captureRects(survivingRowEntries)
+          : null;
+
+      // Pass 2: Apply local enter pulses & pre-measured vertical-only FLIPs (zero double-subtraction).
+      for (let i = 0; i < enterCardEls.length; i += 1) {
+        editMotion.pulseClass(enterCardEls[i], 'is-hover-card-entering', 190);
+      }
+      for (let i = 0; i < enterRowEls.length; i += 1) {
+        editMotion.pulseClass(enterRowEls[i], 'is-hover-row-entering', 180);
+      }
+      if (allowReflowFlip && cardFlipEntries.length > 0) {
+        editMotion.playFlip(cardBeforeMap, cardFlipEntries, {
+          afterMap: cardAfterMap,
+          durationMs: 195,
+          flipClass: 'is-hover-flipping',
+          lockX: true,
+          onlyPositiveY: collapseUpOnly,
+        });
+      }
+      if (allowReflowFlip && beforeRowRects && afterRowRects && afterRowRects.size > 0) {
+        editMotion.playFlip(beforeRowRects, survivingRowEntries, {
+          afterMap: afterRowRects,
+          durationMs: 190,
+          flipClass: 'is-block-flipping',
+          lockX: true,
+          onlyPositiveY: collapseUpOnly,
+          getParentDelta: (item) => cardDeltaByNextIdx.get(item.cardIdx) || null,
+        });
+      }
     }
   }
 
@@ -866,6 +1065,7 @@ export function createHoverCanvasHost({
   function destroy() {
     teardownActiveBlockDrag({ revert: false, flushPending: false });
     clearFlipAnimation();
+    editMotion?.clear();
     settleAnimator.clear();
     clickSuppressor.clear();
     for (const inst of panelInstances.values()) {

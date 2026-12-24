@@ -1304,3 +1304,438 @@ test('8. Structure preview cards keep authentic top-level surface tokens (no .pa
     env.cleanup();
   }
 });
+
+test('9. Hover editor add/edit/delete/width/target motion triggers cleanly and suppresses passive ticks & reduced motion', () => {
+  const env = setupDomEnv();
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const prevMatchMedia = env.window.matchMedia;
+  let reducedMotion = false;
+  const rafQueue = [];
+  let rafSeq = 0;
+
+  try {
+    globalThis.requestAnimationFrame = (fn) => {
+      rafSeq += 1;
+      rafQueue.push({ id: rafSeq, fn });
+      return rafSeq;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      const idx = rafQueue.findIndex((r) => r.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    };
+    env.window.requestAnimationFrame = globalThis.requestAnimationFrame;
+    env.window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
+    env.window.matchMedia = (q) => ({
+      matches: String(q).includes('prefers-reduced-motion') ? reducedMotion : false,
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    setI18nLanguage('zh-CN');
+    const container = env.document.createElement('div');
+    env.document.body.appendChild(container);
+    const data = buildStructurePreviewTelemetry({}, {});
+    const host = createHoverCanvasHost({
+      containerEl: container,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+    });
+
+    const initialBlocks = normalizeHoverBlocks([
+      { id: 'h1', type: 'card_header', icon: 'bolt', title: '速度' },
+      { id: 'hero1', type: 'hero', metric: 'tps', accessory: 'none' },
+      { id: 'stat1', type: 'stat_row', items: ['avg_tps', 'ttft'] },
+    ]);
+
+    // Initial render must NOT trigger enter/edit animations
+    host.update({ blocks: initialBlocks, data, widthMode: 'medium' });
+    assert.equal(container.querySelectorAll('.is-hover-card-entering, .is-hover-row-entering, .is-hover-edited').length, 0);
+
+    // Passive telemetry tick (unchanged blocks) must NOT trigger motion
+    host.update({ blocks: initialBlocks, data: { ...data }, minuteTick: 2, widthMode: 'medium' });
+    assert.equal(container.querySelectorAll('.is-hover-card-entering, .is-hover-row-entering, .is-hover-edited').length, 0);
+
+    // 1. Add a new row into existing card -> row gets .is-hover-row-entering
+    const withAddedRow = normalizeHoverBlocks([
+      ...initialBlocks,
+      { id: 'kv1', type: 'kv_list', items: ['quota_current_5h'] },
+    ]);
+    host.update({ blocks: withAddedRow, data, widthMode: 'medium' });
+    const kvRowWrap = container.querySelector('[data-block-id="kv1"]');
+    assert.equal(kvRowWrap.classList.contains('is-hover-row-entering'), true, 'added row plays enter animation');
+
+    // 2. Add a brand-new card -> new card gets .is-hover-card-entering
+    const withNewCard = normalizeHoverBlocks([
+      ...withAddedRow,
+      { id: 'brk_m', type: 'card_break' },
+      { id: 'meta2', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    host.update({ blocks: withNewCard, data, widthMode: 'medium' });
+    const cards = container.querySelectorAll('.hover-composed-card');
+    assert.equal(cards.length, 2);
+    assert.equal(cards[1].classList.contains('is-hover-card-entering'), true, 'new card plays card enter animation');
+
+    // 3. Edit hero metric + add sparkline + add stat_row cell + replace kv item
+    const editedBlocks = normalizeHoverBlocks([
+      { id: 'h1', type: 'card_header', icon: 'bolt', title: '实时速率' },
+      { id: 'hero1', type: 'hero', metric: 'stream_tps', accessory: 'sparkline' },
+      { id: 'stat1', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps'] },
+      { id: 'kv1', type: 'kv_list', items: ['quota_current_weekly'] },
+      { id: 'brk_m', type: 'card_break' },
+      { id: 'meta2', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+    ]);
+    host.update({ blocks: editedBlocks, data, widthMode: 'medium' });
+    assert.equal(
+      container.querySelector('.hover-comp-title').classList.contains('is-hover-edited'),
+      true,
+      'edited header title pulses'
+    );
+    assert.equal(
+      container.querySelector('.hover-speed-hero-readout').classList.contains('is-hover-edited'),
+      true,
+      'edited hero metric pulses'
+    );
+    assert.equal(
+      container.querySelector('.hover-speed-spark-wrap').classList.contains('is-hover-item-entering'),
+      true,
+      'newly added hero sparkline enters'
+    );
+    assert.equal(
+      container.querySelector('.hover-stat-cell[data-atom-key="peak_tps"]').classList.contains('is-hover-item-entering'),
+      true,
+      'newly added stat cell enters'
+    );
+    assert.equal(
+      container.querySelector('.hover-kv-row[data-kv-key="quota_current_weekly"]').classList.contains('is-hover-edited'),
+      true,
+      'replaced kv row pulses'
+    );
+
+    // 4. Editing inside Card 1 must NEVER replay whole-card enter or mutate card height/overflow
+    const card1 = container.querySelectorAll('.hover-composed-card')[0];
+    assert.equal(card1.classList.contains('is-hover-card-entering'), false, 'editing inside card keeps card shell calm');
+    assert.equal(card1.style.height || '', '', 'card height is never pinned inline');
+
+    // 5. Deleting a row inside a card FLIPs remaining rows cleanly without spawning overlapping exit ghosts
+    const kvRowEl = container.querySelector('[data-block-id="kv1"]');
+    kvRowEl.getBoundingClientRect = () => {
+      const top = container.querySelector('[data-block-id="stat1"]') ? 120 : 76;
+      return { left: 20, top, width: 300, height: 28, right: 320, bottom: top + 28 };
+    };
+    const afterDeleteStat = editedBlocks.filter((b) => b.id !== 'stat1');
+    host.update({ blocks: afterDeleteStat, data, widthMode: 'medium' });
+    assert.equal(env.document.body.querySelectorAll('.hover-exit-ghost').length, 0, 'no overlapping floating exit ghosts');
+    assert.equal(kvRowEl.classList.contains('is-block-flipping'), true, 'surviving row below deleted row FLIPs smoothly');
+    while (rafQueue.length > 0) rafQueue.shift().fn(16);
+
+    // resetMotion clears any active FLIP state cleanly
+    host.update({ blocks: initialBlocks, data, widthMode: 'medium', resetMotion: true });
+    assert.equal(container.querySelectorAll('.is-block-flipping, .is-hover-flipping').length, 0);
+
+    // 6. Reduced motion suppresses all animation classes
+    reducedMotion = true;
+    host.update({ blocks: withAddedRow, data, widthMode: 'medium' });
+    assert.equal(
+      container.querySelector('[data-block-id="kv1"]').classList.contains('is-hover-row-entering'),
+      false,
+      'prefers-reduced-motion disables row enter animation'
+    );
+    reducedMotion = false;
+
+    // 7. HoverSettingsSection plays clean opacity width-swap ONLY on explicit width click (NOT auto-width block add)
+    uiStore.setState({
+      activeView: 'settings',
+      settingsSubTab: 'structure',
+      settingsStructureTab: 'hover',
+      monitorVisible: true,
+    });
+    const tab = SettingsStructureTab({});
+    env.document.body.appendChild(tab.el);
+    tab.refs.renderSettings(normalizeFullSettings({ topbarCapsuleSlots: ['context', 'tps', 'ttft'] }));
+    const tipEl = tab.refs.hoverSection.el.querySelector('.wm-hover-tip.is-preview');
+    const widthBtns = tab.refs.hoverWidthSwitch.el.querySelectorAll('.seg-btn');
+    widthBtns[1].dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(tipEl.classList.contains('is-hover-width-swapping'), true, 'explicit width switch plays calm opacity settle');
+    assert.equal(tipEl.style.width || '', '', 'width switch does not force inline layout width animation');
+
+    // Switch target to 'ttft' (auto width, default [card_header, hero] -> narrow) -> stage swap applied
+    tab.refs.hoverTargetSelect.el.querySelector('.select-trigger').dispatchEvent({
+      type: 'click',
+      stopPropagation() {},
+    });
+    const optBtns = tab.refs.hoverTargetSelect.el.querySelectorAll('.select-option');
+    const ttftOpt = Array.from(optBtns).find((b) => /首字|TTFT/i.test(b.textContent || ''));
+    assert.ok(ttftOpt, 'ttft target option available');
+    ttftOpt.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(tipEl.classList.contains('is-hover-stage-swapping'), true, 'target switch plays stage swap animation');
+
+    // Add a stat_row into ttft card -> auto-width flips narrow -> medium, MUST NOT pulse is-hover-width-swapping on whole card
+    const inlineAddBtn = tab.refs.hoverSection.el.querySelector('.hover-card-inline-add-btn');
+    assert.ok(inlineAddBtn, 'ttft composed card exposes inline add button');
+    inlineAddBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    const statOptBtn = tab.el.querySelectorAll('.hover-add-menu-item')[0];
+    statOptBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+    assert.equal(tipEl.classList.contains('is-hover-medium'), true, 'auto width widens to medium');
+    assert.equal(
+      tipEl.classList.contains('is-hover-width-swapping'),
+      false,
+      'auto-width change during block add must NOT flash whole hover preview'
+    );
+
+    // 8. Strict sibling isolation: [a1, a2] | [b1, b2] + a3 must NEVER disturb a1, a2, b1, b2 or double-subtract on delete
+    const isoContainer = env.document.createElement('div');
+    env.document.body.appendChild(isoContainer);
+    const isoHost = createHoverCanvasHost({
+      containerEl: isoContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+    });
+    const twoCardBlocks = normalizeHoverBlocks([
+      { id: 'a1', type: 'card_header', icon: 'bolt', title: 'A' },
+      { id: 'a2', type: 'stat_row', items: ['avg_tps', 'ttft'] },
+      { id: 'brk_ab', type: 'card_break' },
+      { id: 'b1', type: 'card_header', icon: 'database', title: 'B' },
+      { id: 'b2', type: 'kv_list', items: ['quota_current_5h', 'quota_current_weekly'] },
+    ]);
+    isoHost.update({ blocks: twoCardBlocks, data, widthMode: 'wide' });
+
+    const parseTranslateY = (el) => {
+      const m = String(el?.style?.transform || '').match(/translate3d\(\s*[^,]+,\s*([-\d.]+)px/);
+      return m ? Number(m[1]) : 0;
+    };
+    const attachBrowserLikeRects = () => {
+      const cardEls = isoContainer.querySelectorAll('.hover-composed-card');
+      let cursorY = 10;
+      for (const cardEl of cardEls) {
+        const cardTop = cursorY;
+        const rows = cardEl.querySelectorAll('.hover-block-row');
+        const cardH = Math.max(40, rows.length * 40 + 16);
+        cardEl.getBoundingClientRect = () => {
+          const ty = parseTranslateY(cardEl);
+          return { left: 20, top: cardTop + ty, width: 380, height: cardH, right: 400, bottom: cardTop + cardH + ty };
+        };
+        let rowY = cardTop + 8;
+        for (const rEl of rows) {
+          const rTop = rowY;
+          rEl.getBoundingClientRect = () => {
+            const ty = parseTranslateY(cardEl) + parseTranslateY(rEl);
+            return { left: 28, top: rTop + ty, width: 364, height: 32, right: 392, bottom: rTop + 32 + ty };
+          };
+          rowY += 40;
+        }
+        // Mock stat_row cells shifting horizontally when a3 is added to a2
+        const statCells = cardEl.querySelectorAll('.hover-stat-cell');
+        statCells.forEach((cellEl, idx) => {
+          const colW = Math.round(320 / Math.max(1, statCells.length + 1));
+          cellEl.getBoundingClientRect = () => ({
+            left: 28 + idx * colW,
+            top: cardTop + 48,
+            width: colW - 6,
+            height: 28,
+            right: 28 + (idx + 1) * colW - 6,
+            bottom: cardTop + 76,
+          });
+        });
+        cursorY += cardH + 12;
+      }
+    };
+    attachBrowserLikeRects();
+
+    // 8a. Add block a3 into Card A ([a1, a2] -> [a1, a2, a3]): a1, a2, Card B, b1, b2 must remain 100% untouched
+    const withA3Block = normalizeHoverBlocks([
+      { id: 'a1', type: 'card_header', icon: 'bolt', title: 'A' },
+      { id: 'a2', type: 'stat_row', items: ['avg_tps', 'ttft'] },
+      { id: 'a3', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+      { id: 'brk_ab', type: 'card_break' },
+      { id: 'b1', type: 'card_header', icon: 'database', title: 'B' },
+      { id: 'b2', type: 'kv_list', items: ['quota_current_5h', 'quota_current_weekly'] },
+    ]);
+    isoHost.update({ blocks: withA3Block, data, widthMode: 'wide' });
+    attachBrowserLikeRects();
+    const rowA1 = isoContainer.querySelector('[data-block-id="a1"]');
+    const rowA2 = isoContainer.querySelector('[data-block-id="a2"]');
+    const rowA3 = isoContainer.querySelector('[data-block-id="a3"]');
+    const rowB1 = isoContainer.querySelector('[data-block-id="b1"]');
+    const rowB2 = isoContainer.querySelector('[data-block-id="b2"]');
+    const isoCards = isoContainer.querySelectorAll('.hover-composed-card');
+    assert.equal(rowA3.classList.contains('is-hover-row-entering'), true, 'only newly added a3 enters');
+    for (const [name, el] of [
+      ['Card A', isoCards[0]],
+      ['Card B', isoCards[1]],
+      ['a1', rowA1],
+      ['a2', rowA2],
+      ['b1', rowB1],
+      ['b2', rowB2],
+    ]) {
+      assert.equal(
+        el.classList.contains('is-hover-card-entering') ||
+          el.classList.contains('is-hover-row-entering') ||
+          el.classList.contains('is-hover-flipping') ||
+          el.classList.contains('is-block-flipping'),
+        false,
+        `${name} must NOT receive any motion class when a3 is added`
+      );
+      assert.equal(el.style.transform || '', '', `${name} must NOT receive any inline transform when a3 is added`);
+    }
+
+    // 8b. Add cell s3 to stat_row a2 ([avg_tps, ttft] -> [avg_tps, ttft, peak_tps]): existing cells must NOT FLIP
+    const withStatA3 = normalizeHoverBlocks([
+      { id: 'a1', type: 'card_header', icon: 'bolt', title: 'A' },
+      { id: 'a2', type: 'stat_row', items: ['avg_tps', 'ttft', 'peak_tps'] },
+      { id: 'a3', type: 'meta_line', left: 'latest_duration_output', right: 'session_turns_steps' },
+      { id: 'brk_ab', type: 'card_break' },
+      { id: 'b1', type: 'card_header', icon: 'database', title: 'B' },
+      { id: 'b2', type: 'kv_list', items: ['quota_current_5h', 'quota_current_weekly'] },
+    ]);
+    isoHost.update({ blocks: withStatA3, data, widthMode: 'wide' });
+    const cellAvg = isoContainer.querySelector('.hover-stat-cell[data-atom-key="avg_tps"]');
+    const cellTtft = isoContainer.querySelector('.hover-stat-cell[data-atom-key="ttft"]');
+    const cellPeak = isoContainer.querySelector('.hover-stat-cell[data-atom-key="peak_tps"]');
+    assert.equal(cellPeak.classList.contains('is-hover-item-entering'), true, 'new stat cell enters');
+    assert.equal(cellAvg.classList.contains('is-hover-item-flipping'), false, 'existing stat cell 1 stays still');
+    assert.equal(cellTtft.classList.contains('is-hover-item-flipping'), false, 'existing stat cell 2 stays still');
+    assert.equal(cellTtft.style.transform || '', '', 'existing stat cell 2 gets no horizontal FLIP');
+
+    // 8c. Delete block a2 -> Card B glides UP smoothly and b1/b2 MUST NOT get double-subtracted transforms!
+    attachBrowserLikeRects();
+    const afterDeleteA2 = withStatA3.filter((b) => b.id !== 'a2');
+    // Re-mock post-delete layout geometry dynamically as DOM mutates (simulating live browser layout)
+    const origGetRectCardB = isoCards[1].getBoundingClientRect;
+    isoCards[1].getBoundingClientRect = () => {
+      const cardARows = isoCards[0].querySelectorAll('.hover-block-row').length;
+      const top = 10 + (cardARows * 40 + 16) + 12 + parseTranslateY(isoCards[1]);
+      return { left: 20, top, width: 380, height: 96, right: 400, bottom: top + 96 };
+    };
+    rowB1.getBoundingClientRect = () => {
+      const cardARows = isoCards[0].querySelectorAll('.hover-block-row').length;
+      const top = 10 + (cardARows * 40 + 16) + 12 + 8 + parseTranslateY(isoCards[1]) + parseTranslateY(rowB1);
+      return { left: 28, top, width: 364, height: 32, right: 392, bottom: top + 32 };
+    };
+    rowB2.getBoundingClientRect = () => {
+      const cardARows = isoCards[0].querySelectorAll('.hover-block-row').length;
+      const top = 10 + (cardARows * 40 + 16) + 12 + 48 + parseTranslateY(isoCards[1]) + parseTranslateY(rowB2);
+      return { left: 28, top, width: 364, height: 32, right: 392, bottom: top + 32 };
+    };
+    rowA3.getBoundingClientRect = () => {
+      const hasA2 = Boolean(isoCards[0].querySelector('[data-block-id="a2"]'));
+      const top = (hasA2 ? 98 : 58) + parseTranslateY(rowA3);
+      return { left: 28, top, width: 364, height: 32, right: 392, bottom: top + 32 };
+    };
+    isoHost.update({ blocks: afterDeleteA2, data, widthMode: 'wide' });
+    assert.equal(rowA1.classList.contains('is-block-flipping'), false, 'row a1 above deleted a2 stays still');
+    assert.equal(rowA3.classList.contains('is-block-flipping'), true, 'row a3 below deleted a2 glides UP');
+    assert.equal(isoCards[1].classList.contains('is-hover-flipping'), true, 'Card B glides UP cleanly');
+    assert.equal(
+      rowB1.classList.contains('is-block-flipping'),
+      false,
+      'b1 inside gliding Card B must NOT get double-subtracted FLIP'
+    );
+    assert.equal(
+      rowB2.classList.contains('is-block-flipping'),
+      false,
+      'b2 inside gliding Card B must NOT get double-subtracted FLIP'
+    );
+    assert.equal(rowB1.style.transform || '', '', 'b1 keeps zero inline transform while riding inside Card B');
+    assert.equal(rowB2.style.transform || '', '', 'b2 keeps zero inline transform while riding inside Card B');
+    isoCards[1].getBoundingClientRect = origGetRectCardB;
+    while (rafQueue.length > 0) rafQueue.shift().fn(16);
+
+    // 8d. Hover Bento metrics [a1, a2] + add a3 -> ONLY a3 enters; a1 and a2 must NOT scale-FLIP!
+    const metricContainer = env.document.createElement('div');
+    env.document.body.appendChild(metricContainer);
+    const metricHost = createHoverCanvasHost({
+      containerEl: metricContainer,
+      mode: 'hover',
+      preview: true,
+      previewEditable: true,
+      onReorderMetrics: () => {},
+      onResizeMetricSizes: () => {},
+    });
+    const mData2 = buildStructurePreviewTelemetry({}, {
+      hoverSyncOverviewMetrics: false,
+      hoverMetricRows: 1,
+      hoverMetrics: ['tps', 'ttft'],
+      hoverMetricSizes: {},
+    });
+    metricHost.update({ blocks: [{ id: 'metrics', type: 'metrics' }], data: mData2, widthMode: 'wide' });
+    const mockMetricRects = () => {
+      const cells = metricContainer.querySelectorAll('.matrix-cell');
+      const colW = Math.round(380 / Math.max(1, cells.length));
+      cells.forEach((el, idx) => {
+        el.getBoundingClientRect = () => ({
+          left: 20 + idx * colW,
+          top: 20,
+          width: colW - 8,
+          height: 70,
+          right: 20 + (idx + 1) * colW - 8,
+          bottom: 90,
+        });
+      });
+    };
+    mockMetricRects();
+    const mData3 = buildStructurePreviewTelemetry({}, {
+      hoverSyncOverviewMetrics: false,
+      hoverMetricRows: 1,
+      hoverMetrics: ['tps', 'ttft', 'avg_tps'],
+      hoverMetricSizes: {},
+    });
+    metricHost.update({ blocks: [{ id: 'metrics', type: 'metrics' }], data: mData3, widthMode: 'wide' });
+    const mTps = metricContainer.querySelector('.matrix-cell[data-metric-key="tps"]');
+    const mTtft = metricContainer.querySelector('.matrix-cell[data-metric-key="ttft"]');
+    const mAvg = metricContainer.querySelector('.matrix-cell[data-metric-key="avg_tps"]');
+    assert.equal(mAvg.classList.contains('is-hover-card-entering'), true, 'newly added metric card enters');
+    assert.equal(mTps.classList.contains('is-bento-flipping'), false, 'existing metric a1 does NOT scale-FLIP');
+    assert.equal(mTtft.classList.contains('is-bento-flipping'), false, 'existing metric a2 does NOT scale-FLIP');
+    assert.equal(mTps.style.transform || '', '', 'existing metric a1 keeps zero scale transform');
+    assert.equal(mTtft.style.transform || '', '', 'existing metric a2 keeps zero scale transform');
+
+    // 8e. ratio_bar switching token_session -> top_models -> context -> token_session plays crisp local reveal
+    const ratioBlocks1 = normalizeHoverBlocks([
+      { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
+      { id: 'r_bar', type: 'ratio_bar', source: 'token_session', range: 'today' },
+    ]);
+    isoHost.update({ blocks: ratioBlocks1, data, widthMode: 'medium', resetMotion: true });
+    const ratioBlocksTop = normalizeHoverBlocks([
+      { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
+      { id: 'r_bar', type: 'ratio_bar', source: 'top_models', range: 'today' },
+    ]);
+    isoHost.update({ blocks: ratioBlocksTop, data, widthMode: 'medium' });
+    const modelsListEl = isoContainer.querySelector('.hover-cons-models');
+    assert.equal(
+      modelsListEl.classList.contains('is-hover-ratio-entering'),
+      true,
+      'switching token_session -> top_models triggers staggered row & bar grow reveal'
+    );
+    assert.equal(
+      isoContainer.querySelector('[data-block-id="r_hdr"]').classList.contains('is-hover-row-entering'),
+      false,
+      'ratio_bar mode switch keeps sibling header untouched'
+    );
+    const ratioBlocksCtx = normalizeHoverBlocks([
+      { id: 'r_hdr', type: 'card_header', icon: 'chart-bar', title: '占比' },
+      { id: 'r_bar', type: 'ratio_bar', source: 'context', range: 'today' },
+    ]);
+    isoHost.update({ blocks: ratioBlocksCtx, data, widthMode: 'medium' });
+    assert.equal(
+      isoContainer.querySelector('.hover-comp-ctx-bar').classList.contains('is-hover-ratio-entering'),
+      true,
+      'switching top_models -> context plays bar grow reveal'
+    );
+
+    metricHost.destroy();
+    metricContainer.remove();
+    isoHost.destroy();
+    isoContainer.remove();
+    tab.destroy();
+    host.destroy();
+    container.remove();
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+    env.window.matchMedia = prevMatchMedia;
+    env.cleanup();
+  }
+});

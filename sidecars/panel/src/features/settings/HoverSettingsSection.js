@@ -18,6 +18,7 @@ import {
 } from '../../registries/metricRegistry.js';
 import { getOverviewModuleOptions } from '../../registries/widgetRegistry.js';
 import { createHoverCanvasHost } from '../../components/widgets/HoverCanvasHost.js';
+import { createHoverEditMotionController } from '../../components/widgets/hoverEditMotion.js';
 import {
   DEFAULT_HOVER_BLOCKS,
   DEFAULT_HOVER_METRICS as DEFAULT_CLIENT_HOVER_METRICS,
@@ -109,6 +110,11 @@ export function HoverSettingsSection({
   const hoverPreviewTipEl = h('div', { className: 'wm-hover-tip is-preview' }, [
     hoverWidgetsContainerEl,
   ]);
+  const stageMotion = createHoverEditMotionController();
+  let lastRenderedTarget = '';
+  let lastRenderedWidthMode = '';
+  let pendingResetMotion = false;
+  let pendingWidthSwapMotion = false;
 
   function isEditingPanorama() {
     return selectedTarget === PANORAMA_TARGET_KEY;
@@ -670,12 +676,14 @@ export function HoverSettingsSection({
       if (isEditingPanorama()) {
         if (nextWidth === draftHoverWidthMode) return;
         draftHoverWidthMode = nextWidth;
+        pendingWidthSwapMotion = true;
         sharedStyleBus?.markCustomMutated?.();
         syncHoverSectionMeta();
         onLayoutChange?.();
         void persistStructurePatch(hoverSection, { hoverWidthMode: draftHoverWidthMode });
       } else {
         if (nextWidth === getActiveTargetLayout().widthMode) return;
+        pendingWidthSwapMotion = true;
         mutateActiveSlotLayout((entry) => ({ ...entry, widthMode: nextWidth }));
       }
     },
@@ -862,6 +870,7 @@ export function HoverSettingsSection({
         const nextLayouts = { ...draftHoverSlotLayouts };
         delete nextLayouts[selectedTarget];
         draftHoverSlotLayouts = nextLayouts;
+        pendingResetMotion = true;
         syncHoverSectionMeta();
         onLayoutChange?.();
         void persistStructurePatch(
@@ -880,6 +889,7 @@ export function HoverSettingsSection({
       draftHoverMetricTextMode = DEFAULT_CLIENT_HOVER_METRIC_TEXT_MODE;
       draftHoverMetrics = [...DEFAULT_CLIENT_HOVER_METRICS];
       draftHoverModuleConfigs = cloneDefaultHoverModuleConfigs();
+      pendingResetMotion = true;
       syncHoverSectionMeta();
       onLayoutChange?.();
       void persistStructurePatch(
@@ -936,6 +946,15 @@ export function HoverSettingsSection({
     const active = getActiveTargetLayout();
     const hasBlocks = active.blocks.length > 0;
     const effectiveWidth = resolveEffectiveHoverWidthMode(active);
+    const targetChanged = Boolean(lastRenderedTarget && lastRenderedTarget !== selectedTarget);
+    const resetMotion = Boolean(pendingResetMotion || targetChanged);
+    pendingResetMotion = false;
+    const explicitWidthSwap = Boolean(pendingWidthSwapMotion);
+    pendingWidthSwapMotion = false;
+    const widthChanged = Boolean(
+      !resetMotion && lastRenderedWidthMode && lastRenderedWidthMode !== effectiveWidth
+    );
+
     patchAttr(hoverPreviewTipEl, 'hidden', !hasBlocks);
     patchClasses(hoverPreviewTipEl, {
       'is-hover-narrow': effectiveWidth === 'narrow',
@@ -957,7 +976,17 @@ export function HoverSettingsSection({
       data: scopedData,
       filterPoolFamily,
       widthMode: effectiveWidth,
+      resetMotion,
+      widthChanged,
     });
+
+    if (resetMotion && hasBlocks) {
+      stageMotion.pulseClass(hoverPreviewTipEl, 'is-hover-stage-swapping', 180);
+    } else if (explicitWidthSwap && widthChanged && hasBlocks) {
+      stageMotion.pulseClass(hoverPreviewTipEl, 'is-hover-width-swapping', 165);
+    }
+    lastRenderedTarget = selectedTarget;
+    lastRenderedWidthMode = effectiveWidth;
   }
 
   function syncHoverSectionMeta() {
@@ -1107,6 +1136,7 @@ export function HoverSettingsSection({
   }
 
   function destroy() {
+    stageMotion.clear();
     hoverPreviewHost.destroy();
     hoverTargetSelect.destroy();
     hoverWidthSwitch.destroy();

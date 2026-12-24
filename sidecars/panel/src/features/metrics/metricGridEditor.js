@@ -205,13 +205,16 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
     return map;
   }
 
-  function playFlipFrom(beforeRects) {
+  function playFlipFrom(beforeRects, { translateOnly = false, onlyKeys = null } = {}) {
     if (!beforeRects || beforeRects.size === 0) return;
     if (prefersReducedMotion() || typeof requestAnimationFrame !== 'function') return;
+    const allowedSet =
+      onlyKeys instanceof Set ? onlyKeys : Array.isArray(onlyKeys) ? new Set(onlyKeys) : null;
     const animated = [];
     for (const el of getMetricCellEls()) {
       const key = el?.getAttribute?.('data-metric-key');
       if (!key || !beforeRects.has(key)) continue;
+      if (allowedSet && !allowedSet.has(key)) continue;
       const prev = beforeRects.get(key);
       const next = el?.getBoundingClientRect?.();
       if (!next || !Number.isFinite(next.width) || next.width <= 0 || !Number.isFinite(next.height) || next.height <= 0) {
@@ -219,13 +222,12 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
       }
       const dx = prev.left - next.left;
       const dy = prev.top - next.top;
-      const sx = prev.width / next.width;
-      const sy = prev.height / next.height;
+      const sx = translateOnly ? 1 : prev.width / next.width;
+      const sy = translateOnly ? 1 : prev.height / next.height;
       if (
         Math.abs(dx) > 0.5 ||
         Math.abs(dy) > 0.5 ||
-        Math.abs(sx - 1) > 0.015 ||
-        Math.abs(sy - 1) > 0.015
+        (!translateOnly && (Math.abs(sx - 1) > 0.015 || Math.abs(sy - 1) > 0.015))
       ) {
         animated.push({ el, dx, dy, sx, sy });
       }
@@ -238,7 +240,9 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
       if (!item.el?.style) continue;
       item.el.style.transition = 'none';
       item.el.style.transformOrigin = '0 0';
-      item.el.style.transform = `translate3d(${item.dx.toFixed(2)}px, ${item.dy.toFixed(2)}px, 0) scale(${item.sx.toFixed(4)}, ${item.sy.toFixed(4)})`;
+      item.el.style.transform = translateOnly
+        ? `translate3d(${item.dx.toFixed(2)}px, ${item.dy.toFixed(2)}px, 0)`
+        : `translate3d(${item.dx.toFixed(2)}px, ${item.dy.toFixed(2)}px, 0) scale(${item.sx.toFixed(4)}, ${item.sy.toFixed(4)})`;
       patchClasses(item.el, { 'is-bento-flipping': true });
     }
     void matrixEl.offsetWidth;
@@ -249,7 +253,9 @@ export function createMetricGridEditor({ props, widgetMode, matrixEl, getPayload
       for (const item of animated) {
         if (!item.el?.style) continue;
         item.el.style.transition = '';
-        item.el.style.transform = 'translate3d(0px, 0px, 0) scale(1, 1)';
+        item.el.style.transform = translateOnly
+          ? 'translate3d(0px, 0px, 0)'
+          : 'translate3d(0px, 0px, 0) scale(1, 1)';
       }
     });
     flipCleanupTimer = setTimeout(() => {
