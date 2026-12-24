@@ -115,7 +115,10 @@ test('watcher loss, directory replacement and removal discard stale file stats',
   assert.equal(f.watchers[3].closed, true);
 });
 
-test('native watcher reports a WAL creation, append and deletion without touching the main DB', async (t) => {
+test(
+  'native watcher reports a WAL creation, append and deletion without touching the main DB',
+  { skip: process.platform === 'darwin' ? 'darwin bypasses FSEvents watcher caching in production' : false },
+  async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-file-snapshot-'));
   const db = join(dir, 'session.db');
   const wal = `${db}-wal`;
