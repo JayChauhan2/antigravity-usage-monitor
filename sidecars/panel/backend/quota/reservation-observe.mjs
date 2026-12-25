@@ -16,11 +16,11 @@ import {
   QR_TENTATIVE_MIN_AGE_CONCURRENT_MS, QR_TENTATIVE_MIN_AGE_SOLO_MS, QR_TENTATIVE_NORMAL_PCT_EVICT,
   QR_TENTATIVE_NORMAL_STEPS_EVICT, QR_TENTATIVE_SOLO_LEASE_SHARE_EVICT, QR_UNCONFIRMED_NORMAL_PCT_EVICT,
   QR_UNCONFIRMED_NORMAL_STEPS_EVICT, QR_UNCONFIRMED_RATIO_FLOOR,
-  qrAddCostMapInto, qrAreStepModelsCalibrated, qrClamp, qrClampRate, qrClearBucketExternalUsage,
-  qrCommitPendingRecalibration, qrComputeNetLocalUsedPct, qrConfirmAllLeases, qrConsumeLeasesFifo,
+  qrAccumulateCycleBaseline, qrAddCostMapInto, qrApplyCycleBaseline, qrAreStepModelsCalibrated, qrClamp, qrClampRate,
+  qrClearBucketExternalUsage, qrCommitPendingRecalibration, qrComputeNetLocalUsedPct, qrConfirmAllLeases, qrConsumeLeasesFifo,
   qrCreatePendingRecalibration, qrDetectBucketReset, qrEmptyBucketOutput, qrEstimateModelWeightedPct,
   qrExtractModelDeltaInfo, qrFormatOutput, qrGetOrCreateModelRate, qrHasCalibratedHistory,
-  qrIsPendingRecalReady, qrPruneExpiredLeases, qrRecordExpiredConfirmedLeaseBuffer, qrRecordRateSample,
+  qrIsInPlaceCycleReset, qrIsPendingRecalReady, qrPruneExpiredLeases, qrRecordExpiredConfirmedLeaseBuffer, qrRecordRateSample,
   qrRefreshBucketDensities, qrResetSlopeAnchor, qrResolveActiveExpiredLeaseBuffer,
   qrResolveAdaptiveIdleExternalThreshold, qrResolveEffectiveRate, qrSanitizeModelCosts,
   qrSanitizeModelTokens, qrSumLeases, qrUpdateSlopeSamples,
@@ -191,20 +191,23 @@ export function createQuotaBucketObserver({ ensureHydrated, getOrCreateBucket, a
     ensureHydrated();
     const allowExternal = detectExternalUsage !== false;
     const safeUsed = qrClamp(Number(officialUsedPct), 0, 100);
-    const safeCost = Math.max(0, Number(cycleCostUsd) || 0);
-    const safeCalls = Math.max(0, Math.floor(Number(cycleCalls) || 0));
-    const safePricedTokens = Math.max(0, Math.floor(Number(pricedTokens) || 0));
-    const safeModelCosts = qrSanitizeModelCosts(modelCostsUsd);
-    const safeModelTokens = qrSanitizeModelTokens(modelTokens);
-    const safeUnpriced = Math.max(0, Number(unpricedCalls) || 0);
     const safeResetMs = Number(resetTimeMs) > 0 ? Number(resetTimeMs) : 0;
+    const st = getOrCreateBucket(bucketKey);
+    const cycleTotals = qrApplyCycleBaseline(st, safeResetMs, {
+      costUsd: cycleCostUsd, calls: cycleCalls, unpricedCalls, pricedTokens, modelCostsUsd, modelTokens,
+    });
+    const safeCost = Math.max(0, Number(cycleTotals.costUsd) || 0);
+    const safeCalls = Math.max(0, Math.floor(Number(cycleTotals.calls) || 0));
+    const safePricedTokens = Math.max(0, Math.floor(Number(cycleTotals.pricedTokens) || 0));
+    const safeModelCosts = qrSanitizeModelCosts(cycleTotals.modelCostsUsd);
+    const safeModelTokens = qrSanitizeModelTokens(cycleTotals.modelTokens);
+    const safeUnpriced = Math.max(0, Number(cycleTotals.unpricedCalls) || 0);
     const safeFetchTs = Number(quotaFetchedAtMs) > 0 ? Number(quotaFetchedAtMs) : nowMs;
     const safeSess10m = Math.max(0, Number(activeSessionCount10m) || 0);
     const safeCost10m = Math.max(0, Number(recent10mCostUsd) || 0);
     const parsedParts = String(bucketKey || '').split('::');
     const logPool = poolKey || parsedParts[2] || '';
     const logWin = win || parsedParts[3] || '';
-    const st = getOrCreateBucket(bucketKey);
     if ((Number(st.cleanLiveResetAtMs) || 0) > 0 && (Number(st.lastQuotaTs) || 0) > 0 && nowMs - st.lastQuotaTs > QR_CLEAN_LIVE_RESET_MAX_GAP_MS) {
       st.cleanLiveResetAtMs = 0;
     }
@@ -382,16 +385,29 @@ export function createQuotaBucketObserver({ ensureHydrated, getOrCreateBucket, a
     function observeCycleReset(resetInfo) {
       const prevUsed = st.lastOfficialUsedPct ?? 0;
       const isIdleZeroDrift = !resetInfo.rolloverDrop && !resetInfo.weeklySuddenResetDrop && prevUsed < 0.05 && safeUsed < 0.05 && st.activeLeases.length === 0 && st.pendingDrop === null;
+      const isInPlace = qrIsInPlaceCycleReset(st, resetInfo, safeResetMs, nowMs);
+      st.cycleBaseline = isInPlace
+        ? qrAccumulateCycleBaseline(st.cycleBaseline, safeResetMs, {
+            costUsd: safeCost, calls: safeCalls, unpricedCalls: safeUnpriced, pricedTokens: safePricedTokens,
+            modelCostsUsd: safeModelCosts, modelTokens: safeModelTokens,
+          })
+        : null;
+      const resetCost = isInPlace ? 0 : safeCost;
+      const resetCalls = isInPlace ? 0 : safeCalls;
+      const resetPricedTokens = isInPlace ? 0 : safePricedTokens;
+      const resetModelCosts = isInPlace ? {} : safeModelCosts;
+      const resetModelTokens = isInPlace ? {} : safeModelTokens;
+      const resetUnpriced = isInPlace ? 0 : safeUnpriced;
       st.resetTimeMs = safeResetMs;
       st.lastQuotaTs = safeFetchTs;
       st.lastOfficialUsedPct = safeUsed;
-      st.lastCycleCostUsd = safeCost;
-      st.lastCycleCalls = safeCalls;
-      st.lastPricedTokens = safePricedTokens;
-      st.lastModelCostsUsd = safeModelCosts;
-      st.lastUnpricedCalls = safeUnpriced;
+      st.lastCycleCostUsd = resetCost;
+      st.lastCycleCalls = resetCalls;
+      st.lastPricedTokens = resetPricedTokens;
+      st.lastModelCostsUsd = resetModelCosts;
+      st.lastUnpricedCalls = resetUnpriced;
       if (isIdleZeroDrift) {
-        qrRefreshBucketDensities(st, safeCost, safePricedTokens, safeModelCosts, safeModelTokens);
+        qrRefreshBucketDensities(st, resetCost, resetPricedTokens, resetModelCosts, resetModelTokens);
         if (clearedDisabledExternal) persistIfNeeded('normal', nowMs);
         return qrFormatOutput(st, safeUsed);
       }
@@ -416,24 +432,24 @@ export function createQuotaBucketObserver({ ensureHydrated, getOrCreateBucket, a
       st.lastSafetyReviewAtMs = 0;
       st.lastAttributedSafetyEventMs = 0;
       st.lastRealResetAtMs = nowMs;
-      st.cleanLiveResetAtMs = !localScanIncomplete && safeUsed < 0.2 && safeCalls === 0 ? nowMs : 0;
+      st.cleanLiveResetAtMs = !localScanIncomplete && safeUsed < 0.2 && resetCalls === 0 ? nowMs : 0;
       if (logWin === 'weekly' && qrHasCalibratedHistory(st)) st.pendingRecalibration = qrCreatePendingRecalibration(nowMs);
-      const isResetBaselineExternal = allowExternal && !localScanIncomplete && !hasRunningLocalSession && safeCalls === 0 &&
-        safeUsed >= QR_EXTERNAL_BASELINE_USED_PCT && safeCost < QR_EXTERNAL_BASELINE_MAX_LOCAL_COST_USD;
-      const resetExtPct = isResetBaselineExternal ? qrComputeBaselineExternalPct(st, safeUsed, safeCost, safeModelCosts, safeUnpriced) : 0;
+      const isResetBaselineExternal = allowExternal && !localScanIncomplete && !hasRunningLocalSession && resetCalls === 0 &&
+        safeUsed >= QR_EXTERNAL_BASELINE_USED_PCT && resetCost < QR_EXTERNAL_BASELINE_MAX_LOCAL_COST_USD;
+      const resetExtPct = isResetBaselineExternal ? qrComputeBaselineExternalPct(st, safeUsed, resetCost, resetModelCosts, resetUnpriced) : 0;
       st.hasExternalUsage = resetExtPct >= QR_MIN_DISPLAY_RESERVED_PCT;
       st.externalUsedPct = st.hasExternalUsage ? resetExtPct : 0;
       st.externalEvents = 0;
       st.lastExternalUsageAtMs = 0;
       st.idleUnexplainedAccumPct = 0;
-      qrReconcileExternalUsageBound(st, safeUsed, safeCost, safeModelCosts, nowMs, {
+      qrReconcileExternalUsageBound(st, safeUsed, resetCost, resetModelCosts, nowMs, {
         localScanIncomplete, hasRunningLocalSession, suppressIdleExternal,
         peerHasExternalUsage: resolveEffectivePeerExt(),
         observedCycleSafetyPct, observedSafetyLatestMs, hasObservedSafetyAuthority,
-        safeCalls, detectExternalUsage: allowExternal,
+        safeCalls: resetCalls, detectExternalUsage: allowExternal,
       });
-      qrRefreshBucketDensities(st, safeCost, safePricedTokens, safeModelCosts, safeModelTokens);
-      qrUpdateSlopeSamples(st, qrComputeNetLocalUsedPct(st, safeUsed), safeCost, safeCalls, safeUnpriced);
+      qrRefreshBucketDensities(st, resetCost, resetPricedTokens, resetModelCosts, resetModelTokens);
+      qrUpdateSlopeSamples(st, qrComputeNetLocalUsedPct(st, safeUsed), resetCost, resetCalls, resetUnpriced);
       const out = qrFormatOutput(st, safeUsed);
       recordLog('reset', { deltaOfficial: safeUsed - prevUsed, ...out });
       return out;

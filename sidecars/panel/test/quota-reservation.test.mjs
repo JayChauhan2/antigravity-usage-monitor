@@ -6560,3 +6560,117 @@ test('quota-reservation: blocks dual-window post-refund replica bounce, shields 
   stepPoll({ du5: 0.15, duw: 0.0375, dc: 0.3, model: 'Gemini 4 Carbon', dtMs: 15_000, sess10m: 1, running: true });
   assert.equal(tracker._buckets.get(k5).activeLeases.length, 0, 'solo ghost tentative lease evicts cleanly past 45s and >=30% lease share');
 });
+
+test('quota-reservation: in-place official reset with unchanged resetTimeMs excludes pre-reset local cost so weekly external usage stays visible', () => {
+  const reset5h = Date.parse('2026-12-25T10:00:00Z');
+  const resetWk = Date.parse('2026-12-29T02:00:00Z');
+  let ts = Date.parse('2026-12-25T06:00:00Z');
+  const acct = 'family@example.com';
+  const model = 'Gemini Helium';
+  const key5h = `local::${acct}::Gemini::5h`;
+  const keyWk = `local::${acct}::Gemini::weekly`;
+  const calibrated = (rate) => ({
+    ratePctPerUsd: rate, rateSamples: 90, rateWindow: Array(20).fill(rate),
+    modelRates: { [model]: { ratePctPerUsd: rate, rateSamples: 90, rateWindow: Array(20).fill(rate), lastSeenMs: ts } },
+    activeLeases: [],
+  });
+  const seed = {
+    version: 2,
+    savedAt: new Date(ts).toISOString(),
+    buckets: {
+      [key5h]: {
+        planTier: 'ultra-5x', resetTimeMs: reset5h, lastQuotaTs: ts, lastOfficialUsedPct: 0,
+        lastCycleCostUsd: 0, lastCycleCalls: 0, lastModelCostsUsd: {}, ...calibrated(3.3329),
+      },
+      [keyWk]: {
+        planTier: 'ultra-5x', resetTimeMs: resetWk, lastQuotaTs: ts, lastOfficialUsedPct: 41.36,
+        lastCycleCostUsd: 49.64, lastCycleCalls: 600, lastModelCostsUsd: { [model]: 49.64 }, ...calibrated(0.8333),
+      },
+    },
+    events: [],
+  };
+  let storedPayload = null;
+  const saveState = (payload) => {
+    storedPayload = JSON.parse(JSON.stringify(payload));
+  };
+  let tracker = createQuotaReservationTracker({ loadState: () => seed, saveState, persistMinIntervalMs: 0 });
+  const push = ({ used5h, usedWk, cost5h, costWk, calls5h, callsWk, running = false, r5h = reset5h, rWk = resetWk }) => {
+    const pools = new Map([
+      [
+        'Gemini',
+        {
+          family: 'gemini', has5h: true, hasWeekly: true,
+          remainingFraction: 1 - used5h / 100, usedPct: used5h, resetTime: new Date(r5h).toISOString(),
+          weeklyRemainingFraction: 1 - usedWk / 100, weeklyUsedPct: usedWk, weeklyResetTime: new Date(rWk).toISOString(),
+        },
+      ],
+    ]);
+    const stats = new Map([
+      [
+        'Gemini',
+        {
+          exactCost5hUsd: cost5h,
+          exactCostWeeklyUsd: costWk,
+          modelCosts5h: cost5h > 0 ? { [model]: cost5h } : {},
+          modelCostsWeekly: costWk > 0 ? { [model]: costWk } : {},
+          cycle5h: { costUsd: cost5h, calls: calls5h, tokens: calls5h * 300_000, unpricedCalls: 0 },
+          cycleWeekly: { costUsd: costWk, calls: callsWk, tokens: callsWk * 300_000, unpricedCalls: 0 },
+          recent10m: { lastActivityMs: running ? ts : 0, activeSessionCount: running ? 1 : 0, costUsd: 0 },
+        },
+      ],
+    ]);
+    tracker.updatePools({
+      endpointId: 'local', accountScope: acct, planTier: 'ultra-5x', quotaPoolsMap: pools, poolCycleStats: stats,
+      runningPoolKeys: running ? new Set(['Gemini']) : new Set(), quotaFetchedAtMs: ts, nowMs: ts,
+    });
+    return pools.get('Gemini');
+  };
+
+  // Official holiday reset: weekly 41.36% -> 0.2% while resetTimeMs stays put, so the local weekly window still holds $49.64.
+  ts += 120_000;
+  push({ used5h: 0, usedWk: 0.2, cost5h: 0, costWk: 49.64, calls5h: 0, callsWk: 600 });
+  assert.equal(tracker._buckets.get(keyWk).lastCycleCostUsd, 0, 'in-place reset starts the weekly cycle cost from zero');
+  assert.equal(storedPayload.buckets[keyWk].cycleBaseline.costUsd, 49.64, 'pre-reset weekly cost is persisted as the cycle baseline');
+  assert.equal(storedPayload.buckets[keyWk].cycleBaseline.calls, 600);
+
+  // Restart: the persisted baseline keeps netting the unchanged local window.
+  const persisted = storedPayload;
+  tracker = createQuotaReservationTracker({ loadState: () => persisted, saveState, persistMinIntervalMs: 0 });
+
+  // $12 of local work after the reset at 0.8333 %/$ weekly and 3.3329 %/$ 5h.
+  let usedWk = 0.2;
+  let costWk = 49.64;
+  let callsWk = 600;
+  let used5h = 0;
+  let cost5h = 0;
+  let calls5h = 0;
+  for (let i = 0; i < 12; i += 1) {
+    ts += 60_000;
+    costWk = +(costWk + 1).toFixed(4);
+    usedWk = +(usedWk + 0.8333).toFixed(4);
+    callsWk += 1;
+    cost5h = +(cost5h + 1).toFixed(4);
+    used5h = +(used5h + 3.3329).toFixed(4);
+    calls5h += 1;
+    push({ used5h, usedWk, cost5h, costWk, calls5h, callsWk, running: true });
+  }
+  push({ used5h, usedWk, cost5h, costWk, calls5h, callsWk });
+  assert.ok(Math.abs(tracker._buckets.get(keyWk).lastCycleCostUsd - 12) < 1e-6, 'weekly cycle cost only counts post-reset local spend');
+  assert.equal(tracker._buckets.get(keyWk).hasExternalUsage, false, 'post-reset local spend alone is not external usage');
+
+  // A family member on another device: weekly +0.774%, 5h +3.039%, no local cost.
+  ts += 10 * 60_000;
+  const gExt = push({ used5h: +(used5h + 3.039).toFixed(4), usedWk: +(usedWk + 0.774).toFixed(4), cost5h, costWk, calls5h, callsWk });
+  assert.ok(gExt.externalUsedPct >= 2.9, `5h window captures external usage (${gExt.externalUsedPct})`);
+  assert.equal(tracker._buckets.get(keyWk).hasExternalUsage, true, 'weekly window keeps external usage instead of clamping it to zero');
+  assert.ok(
+    Math.abs(tracker._buckets.get(keyWk).externalUsedPct - 0.774) < 0.05,
+    `weekly external usage matches the unexplained rise (${tracker._buckets.get(keyWk).externalUsedPct})`
+  );
+
+  // Real weekly rollover moves resetTimeMs: the baseline is dropped and the new window's cost is used as-is.
+  ts = resetWk + 60_000;
+  push({ used5h: 1.6665, usedWk: 0.4167, cost5h: 0.5, costWk: 0.5, calls5h: 1, callsWk: 1, running: true, r5h: ts + 5 * 3600_000, rWk: resetWk + 7 * 24 * 3600_000 });
+  assert.equal(tracker._buckets.get(keyWk).cycleBaseline, null, 'rollover clears the in-place reset baseline');
+  assert.equal(tracker._buckets.get(keyWk).lastCycleCostUsd, 0.5, 'new cycle cost is not reduced by the old baseline');
+});

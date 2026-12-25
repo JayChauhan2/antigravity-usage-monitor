@@ -12,11 +12,11 @@ import {
   QR_EXTERNAL_ACTIVE_WINDOW_MS, QR_EXTERNAL_MIN_IDLE_5H_DELTA_PCT, QR_MAX_EVENT_LOG, QR_MAX_TRACKED_BUCKETS,
   QR_MIN_DISPLAY_RESERVED_PCT, QR_MODEL_RATE_MIN_UI_SAMPLES, QR_PERSIST_MIN_INTERVAL_MS, QR_RATE_WINDOW_SIZE,
   QR_RECAL_SOLO_FALLBACK_SAMPLES, QR_STATE_SCHEMA_VERSION,
-  qrClamp, qrClampRate, qrClampUsdPerMTok, qrCommitPendingRecalibration, qrComputeMedian,
+  qrApplyCycleBaseline, qrClamp, qrClampRate, qrClampUsdPerMTok, qrCommitPendingRecalibration, qrComputeMedian,
   qrCreateEmptyBucketState, qrCreatePendingRecalibration, qrDetectBucketReset, qrEmptyBucketOutput, qrFormatOutput,
   qrGetPendingRecalSampleCount, qrHasCalibratedHistory, qrIsPendingRecalReady,
   qrResolveActiveExpiredLeaseBuffer, qrResolveBucketEffectiveDeltaCost, qrResolveExactUsedPct,
-  qrSanitizeModelCosts, qrSanitizeModelDensities, qrSanitizePersistedLeases, qrSanitizePersistedModelRates,
+  qrSanitizeModelCosts, qrSanitizeModelDensities, qrSanitizePersistedCycleBaseline, qrSanitizePersistedLeases, qrSanitizePersistedModelRates,
   qrSanitizePersistedPendingDrop, qrSanitizePersistedPendingRecalibration, qrSanitizeSlopeSamples,
   qrSerializePendingRecalibration,
 } from './reservation-math.mjs';
@@ -84,6 +84,7 @@ function qrSanitizePersistedBucket(raw, { preserveRate = true } = {}) {
     expiredLeaseBufferPct: Math.max(0, Number(raw.expiredLeaseBufferPct) || 0),
     expiredLeaseAtMs: Math.max(0, Number(raw.expiredLeaseAtMs) || 0),
     cleanLiveResetAtMs: Math.max(0, Number(raw.cleanLiveResetAtMs) || 0),
+    cycleBaseline: qrSanitizePersistedCycleBaseline(raw.cycleBaseline),
   };
 }
 
@@ -190,6 +191,7 @@ export function createQuotaReservationTracker({
           ? { expiredLeaseBufferPct: +Number(st.expiredLeaseBufferPct || 0).toFixed(4), expiredLeaseAtMs: Number(st.expiredLeaseAtMs) || 0 }
           : {}),
         ...(Number(st.cleanLiveResetAtMs) > 0 ? { cleanLiveResetAtMs: Number(st.cleanLiveResetAtMs) || 0 } : {}),
+        ...(st.cycleBaseline ? { cycleBaseline: st.cycleBaseline } : {}),
       };
     }
     return { version: QR_STATE_SCHEMA_VERSION, savedAt: new Date(nowMs).toISOString(), buckets: serializedBuckets, events: eventLog.slice(-QR_MAX_EVENT_LOG) };
@@ -320,18 +322,35 @@ export function createQuotaReservationTracker({
         const usedWkExact = poolObj.hasWeekly ? qrResolveExactUsedPct(poolObj, 'weekly') : null;
         const reset5hMs = parseIsoMs(poolObj.resetTime);
         const resetWkMs = parseIsoMs(poolObj.weeklyResetTime);
-        const cost5hUsd = pStats?.exactCost5hUsd ?? pStats?.cycle5h?.costUsd ?? 0;
-        const costWkUsd = pStats?.exactCostWeeklyUsd ?? pStats?.cycleWeekly?.costUsd ?? 0;
-        const calls5h = pStats?.cycle5h?.calls || 0;
-        const callsWk = pStats?.cycleWeekly?.calls || 0;
-        const unpriced5h = pStats?.cycle5h?.unpricedCalls || 0;
-        const unpricedWk = pStats?.cycleWeekly?.unpricedCalls || 0;
-        const pricedTokens5h = pStats?.pricedTokens5h ?? (unpriced5h === 0 ? pStats?.cycle5h?.tokens || 0 : 0);
-        const pricedTokensWk = pStats?.pricedTokensWeekly ?? (unpricedWk === 0 ? pStats?.cycleWeekly?.tokens || 0 : 0);
-        const modelCosts5h = pStats?.modelCosts5h || null;
-        const modelCostsWk = pStats?.modelCostsWeekly || null;
-        const modelTokens5h = pStats?.modelTokens5h || null;
-        const modelTokensWk = pStats?.modelTokensWeekly || null;
+        const rawUnpriced5h = pStats?.cycle5h?.unpricedCalls || 0;
+        const rawUnpricedWk = pStats?.cycleWeekly?.unpricedCalls || 0;
+        const raw5h = {
+          costUsd: pStats?.exactCost5hUsd ?? pStats?.cycle5h?.costUsd ?? 0,
+          calls: pStats?.cycle5h?.calls || 0,
+          unpricedCalls: rawUnpriced5h,
+          pricedTokens: pStats?.pricedTokens5h ?? (rawUnpriced5h === 0 ? pStats?.cycle5h?.tokens || 0 : 0),
+          modelCostsUsd: pStats?.modelCosts5h || null,
+          modelTokens: pStats?.modelTokens5h || null,
+        };
+        const rawWk = {
+          costUsd: pStats?.exactCostWeeklyUsd ?? pStats?.cycleWeekly?.costUsd ?? 0,
+          calls: pStats?.cycleWeekly?.calls || 0,
+          unpricedCalls: rawUnpricedWk,
+          pricedTokens: pStats?.pricedTokensWeekly ?? (rawUnpricedWk === 0 ? pStats?.cycleWeekly?.tokens || 0 : 0),
+          modelCostsUsd: pStats?.modelCostsWeekly || null,
+          modelTokens: pStats?.modelTokensWeekly || null,
+        };
+        // observeBucket 内部会自行扣除原地重置基线（需传入原始累计值），观察前的启发式判断需取同口径净值。
+        const net5h = qrApplyCycleBaseline(buckets.get(key5h), reset5hMs, raw5h);
+        const netWk = qrApplyCycleBaseline(buckets.get(keyWk), resetWkMs, rawWk);
+        const cost5hUsd = net5h.costUsd;
+        const costWkUsd = netWk.costUsd;
+        const calls5h = net5h.calls;
+        const callsWk = netWk.calls;
+        const unpriced5h = net5h.unpricedCalls;
+        const unpricedWk = netWk.unpricedCalls;
+        const modelCosts5h = net5h.modelCostsUsd;
+        const modelCostsWk = netWk.modelCostsUsd;
 
         const prev5hSt = buckets.get(key5h) || null;
         const prevWkSt = buckets.get(keyWk) || null;
@@ -460,8 +479,8 @@ export function createQuotaReservationTracker({
         let res5h = used5hExact !== null
           ? observeBucket({
               ...sharedObsOpts, bucketKey: key5h, win: '5h', officialUsedPct: used5hExact, resetTimeMs: reset5hMs,
-              cycleCostUsd: cost5hUsd, cycleCalls: calls5h, pricedTokens: pricedTokens5h,
-              modelCostsUsd: modelCosts5h, modelTokens: modelTokens5h, unpricedCalls: unpriced5h,
+              cycleCostUsd: raw5h.costUsd, cycleCalls: raw5h.calls, pricedTokens: raw5h.pricedTokens,
+              modelCostsUsd: raw5h.modelCostsUsd, modelTokens: raw5h.modelTokens, unpricedCalls: raw5h.unpricedCalls,
               suppressIdleExternal: isFiveHOnlyServerLease, suppressDiscreteLease: Boolean(isOnPoolRay && effCost5h > 1e-6),
               isAntiPhaseReplicaRise: isAntiPhaseRise5h, deferAntiPhaseRefund: deferAntiPhaseRefund5h,
               syntheticModelRates: syn5h, siblingConfirmedDeltaPct: siblingConfirmedDelta5h,
@@ -476,8 +495,8 @@ export function createQuotaReservationTracker({
         let resWk = usedWkExact !== null
           ? observeBucket({
               ...sharedObsOpts, bucketKey: keyWk, win: 'weekly', officialUsedPct: usedWkExact, resetTimeMs: resetWkMs,
-              cycleCostUsd: costWkUsd, cycleCalls: callsWk, pricedTokens: pricedTokensWk,
-              modelCostsUsd: modelCostsWk, modelTokens: modelTokensWk, unpricedCalls: unpricedWk,
+              cycleCostUsd: rawWk.costUsd, cycleCalls: rawWk.calls, pricedTokens: rawWk.pricedTokens,
+              modelCostsUsd: rawWk.modelCostsUsd, modelTokens: rawWk.modelTokens, unpricedCalls: rawWk.unpricedCalls,
               suppressDiscreteLease: Boolean(isOnPoolRay && effCostWk > 1e-6),
               isAntiPhaseReplicaRise: isAntiPhaseRiseWk, deferAntiPhaseRefund: deferAntiPhaseRefundWk,
               syntheticModelRates: synWk, siblingConfirmedDeltaPct: siblingConfirmedDeltaWk,

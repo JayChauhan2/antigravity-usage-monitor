@@ -127,6 +127,7 @@ export function qrCreateEmptyBucketState() {
     idleUnexplainedAccumPct: 0, carryOverCostUsd: 0, carryOverAtMs: 0, carryOverModelCostsUsd: {},
     recentAbsorbedLagPct: 0, lastAbsorbedLagAtMs: 0, lastAbsorbedLeaseMeta: null,
     expiredLeaseBufferPct: 0, expiredLeaseAtMs: 0, cleanLiveResetAtMs: 0, lastPureRayTick: null, raySeg: null,
+    cycleBaseline: null,
   };
 }
 
@@ -838,6 +839,69 @@ export function qrDetectBucketReset(st, safeUsed, safeResetMs, win = '') {
     weeklySuddenResetDrop = safeUsed <= st.lastOfficialUsedPct * 0.25 && dropAmt >= Math.max(15, activeLeaseSum * 1.5 + 5);
   }
   return { isReset: resetShifted || rolloverDrop || weeklySuddenResetDrop, resetShifted, rolloverDrop, weeklySuddenResetDrop };
+}
+
+/**
+ * 官方原地重置（`resetTimeMs` 未变且仍在未来）后，本机用量窗口仍从原周期起点累计，
+ * 需要以重置时的周期累计值作为基线扣除，避免重置前的本机成本抵消重置后的外部用量。
+ */
+export function qrIsInPlaceCycleReset(st, resetInfo, safeResetMs, nowMs) {
+  return Boolean(resetInfo?.isReset && !resetInfo.resetShifted && safeResetMs > nowMs && Number(st?.resetTimeMs) > 0);
+}
+
+function qrSubtractCountMap(raw, base) {
+  if (!raw || typeof raw !== 'object') return raw;
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const net = (Number(v) || 0) - (Number(base?.[k]) || 0);
+    if (net > 0) out[k] = net;
+  }
+  return out;
+}
+
+function qrAddCountMaps(a, b) {
+  const out = { ...(a || {}) };
+  for (const [k, v] of Object.entries(b || {})) {
+    const add = Number(v) || 0;
+    if (add > 0) out[k] = (Number(out[k]) || 0) + add;
+  }
+  return out;
+}
+
+export function qrAccumulateCycleBaseline(prevBaseline, safeResetMs, totals) {
+  const prev = prevBaseline && Math.abs(prevBaseline.resetTimeMs - safeResetMs) <= QR_CYCLE_RESET_SHIFT_MS ? prevBaseline : null;
+  const next = {
+    resetTimeMs: safeResetMs,
+    costUsd: (prev?.costUsd || 0) + Math.max(0, Number(totals.costUsd) || 0),
+    calls: (prev?.calls || 0) + Math.max(0, Math.floor(Number(totals.calls) || 0)),
+    unpricedCalls: (prev?.unpricedCalls || 0) + Math.max(0, Number(totals.unpricedCalls) || 0),
+    pricedTokens: (prev?.pricedTokens || 0) + Math.max(0, Math.floor(Number(totals.pricedTokens) || 0)),
+    modelCostsUsd: qrAddCountMaps(prev?.modelCostsUsd, totals.modelCostsUsd),
+    modelTokens: qrAddCountMaps(prev?.modelTokens, totals.modelTokens),
+  };
+  return next.costUsd > 0 || next.calls > 0 || next.unpricedCalls > 0 || next.pricedTokens > 0 ? next : null;
+}
+
+export function qrApplyCycleBaseline(st, resetTimeMs, totals) {
+  const base = st?.cycleBaseline;
+  const safeResetMs = Number(resetTimeMs) > 0 ? Number(resetTimeMs) : 0;
+  if (!base || !(safeResetMs > 0) || Math.abs(safeResetMs - base.resetTimeMs) > QR_CYCLE_RESET_SHIFT_MS) return totals;
+  return {
+    costUsd: Math.max(0, (Number(totals.costUsd) || 0) - base.costUsd),
+    calls: Math.max(0, (Number(totals.calls) || 0) - base.calls),
+    unpricedCalls: Math.max(0, (Number(totals.unpricedCalls) || 0) - base.unpricedCalls),
+    pricedTokens: Math.max(0, (Number(totals.pricedTokens) || 0) - base.pricedTokens),
+    modelCostsUsd: qrSubtractCountMap(totals.modelCostsUsd, base.modelCostsUsd),
+    modelTokens: qrSubtractCountMap(totals.modelTokens, base.modelTokens),
+  };
+}
+
+export function qrSanitizePersistedCycleBaseline(raw) {
+  if (!raw || typeof raw !== 'object' || !(Number(raw.resetTimeMs) > 0)) return null;
+  return qrAccumulateCycleBaseline(null, Number(raw.resetTimeMs), {
+    costUsd: raw.costUsd, calls: raw.calls, unpricedCalls: raw.unpricedCalls, pricedTokens: raw.pricedTokens,
+    modelCostsUsd: qrSanitizeModelCosts(raw.modelCostsUsd), modelTokens: qrSanitizeModelTokens(raw.modelTokens),
+  });
 }
 
 export function qrHasCalibratedHistory(st) {
