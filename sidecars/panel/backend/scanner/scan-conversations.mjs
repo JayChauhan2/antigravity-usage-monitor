@@ -69,7 +69,7 @@ import {
   finalizeScannerConversations,
 } from './conversation-family.mjs';
 import { existsSync } from 'node:fs';
-import { getEndpointCacheStore, getRegisteredRemoteEndpoint, isTrueRemoteEndpoint } from '../upstream/endpoints.mjs';
+import { getEndpointCacheStore, getRegisteredRemoteEndpoint, hasLocalCloudSummariesAuthority, isTrueRemoteEndpoint, peekLocalCloudSummariesSnapshot } from '../upstream/endpoints.mjs';
 import { hasBuiltinNodeSqlite } from '../storage/sqlite/client.mjs';
 import {
   hasDroppedContextGroups,
@@ -133,6 +133,10 @@ export function collectAuthoritativeLiveCascadeIds(endpoint = null) {
   const liveIds = new Set();
   for (const id of diskConvMap.keys()) liveIds.add(String(id).toLowerCase());
   for (const id of localSnap.byId.keys()) liveIds.add(String(id).toLowerCase());
+  const cloudSnap = peekLocalCloudSummariesSnapshot();
+  if (cloudSnap && typeof cloudSnap === 'object') {
+    for (const id of Object.keys(cloudSnap)) liveIds.add(String(id).toLowerCase());
+  }
   const localStore = getEndpointCacheStore(null);
   const cachedEntries = localStore.listCachedTrajectoryEntries();
   let expanded = true;
@@ -367,13 +371,24 @@ export async function enumerateAndSyncConversations({
     const diskMtimeMs = fallbackDiskInfo
       ? Math.max(baseDiskMtimeMs || 0, fallbackDiskInfo.mtimeMs || 0)
       : baseDiskMtimeMs;
+    const isCloud = Boolean(!isRemote && (item?.cloud === true || cached?.isCloud === true));
     const appSource = isRemote
       ? 'ssh'
-      : inferAppSourceFromSummary(
-          item?.source || '',
-          diskFiles,
-          cached?.appSource || 'standalone'
-        );
+      : isCloud
+        ? 'cloud'
+        : inferAppSourceFromSummary(
+            item?.source || '',
+            diskFiles,
+            cached?.appSource || 'standalone'
+          );
+    const cloudFields = isCloud
+      ? {
+          isCloud: true,
+          ...(item?.trajectoryMetadata && typeof item.trajectoryMetadata === 'object'
+            ? { cloudTrajectoryMetadata: item.trajectoryMetadata }
+            : {}),
+        }
+      : null;
 
     const sqParentInfo = mergedSideQuestionParents[cidLower] || null;
     const isSideQuestion = Boolean(
@@ -498,7 +513,12 @@ export async function enumerateAndSyncConversations({
           rootConversationId || parentConversationId || ''
         ).toLowerCase();
         const linkedToLiveParent = Boolean(parentRefLower && observedLiveIds.has(parentRefLower));
-        if (hasConfirmedLocalAuthority && sameOrUnknownAccount && !linkedToLiveParent) {
+        const canArchiveMissing =
+          hasConfirmedLocalAuthority &&
+          (!cached.isCloud || hasLocalCloudSummariesAuthority()) &&
+          sameOrUnknownAccount &&
+          !linkedToLiveParent;
+        if (canArchiveMissing) {
           if ((cached.steps?.length || 0) > 0) {
             setEntry(cascadeId, { ...cached, archived: true });
           } else {
@@ -511,17 +531,32 @@ export async function enumerateAndSyncConversations({
       }
     }
 
+    const baseConv = {
+      cascadeId,
+      status: resolvedConvStatus,
+      ...(isBackgroundTaskOnly ? { isBackgroundTaskOnly: true } : {}),
+      ...(activeBackgroundTasks.length > 0 ? { activeBackgroundTasks } : {}),
+      killed: isKilled,
+      diskMtimeMs,
+      dbPath,
+      diskFileSig,
+      fallbackDiskSig,
+      appSource,
+      ...(cloudFields || {}),
+      ...(workspaceUri ? { workspaceUri } : {}),
+      isSubagent,
+      isSideQuestion,
+      parentConversationId,
+      rootConversationId,
+      subagentSpec,
+      agentScriptName,
+      createdTimeMs,
+    };
+    const fallbackTitle = isSideQuestion ? '旁路提问' : cascadeId.slice(0, 8);
     if (item) {
-      const lastModifiedMs =
-        summaryMtimeMs || diskMtimeMs || cached?.lastModifiedMs || 0;
       const rawSummaryStepCount = Number(item?.stepCount || 0);
-      const modelStepCount = Array.isArray(cached?.steps)
-        ? cached.steps.length
-        : isSideQuestion
-          ? 0
-          : rawSummaryStepCount;
       rawConversations.push({
-        cascadeId,
+        ...baseConv,
         title:
           pickFirstMeaningfulTitle(cidLower, [
             sqParentInfo?.title,
@@ -529,29 +564,16 @@ export async function enumerateAndSyncConversations({
             item?.summary,
             localSum?.title,
             cached?.title,
-          ]) || (isSideQuestion ? '旁路提问' : cascadeId.slice(0, 8)),
-        stepCount: modelStepCount,
+          ]) || fallbackTitle,
+        stepCount: Array.isArray(cached?.steps)
+          ? cached.steps.length
+          : isSideQuestion
+            ? 0
+            : rawSummaryStepCount,
         rawStepCount: rawSummaryStepCount,
-        status: resolvedConvStatus,
-        ...(isBackgroundTaskOnly ? { isBackgroundTaskOnly: true } : {}),
-        ...(activeBackgroundTasks.length > 0 ? { activeBackgroundTasks } : {}),
-        killed: isKilled,
         lastModifiedTime,
-        lastModifiedMs,
-        diskMtimeMs,
-        dbPath,
-        diskFileSig,
-        fallbackDiskSig,
-        appSource,
-        ...(workspaceUri ? { workspaceUri } : {}),
+        lastModifiedMs: summaryMtimeMs || diskMtimeMs || cached?.lastModifiedMs || 0,
         inSummaries: true,
-        isSubagent,
-        isSideQuestion,
-        parentConversationId,
-        rootConversationId,
-        subagentSpec,
-        agentScriptName,
-        createdTimeMs,
         spawnOrder,
         subagentRefs,
       });
@@ -559,19 +581,12 @@ export async function enumerateAndSyncConversations({
       const lastStepMs = cached.steps?.[cached.steps.length - 1]?.createdAtMs || 0;
       const cachedStepCount = Number(cached.steps?.length || 0);
       rawConversations.push({
-        cascadeId,
+        ...baseConv,
         title:
-          pickFirstMeaningfulTitle(cidLower, [
-            sqParentInfo?.title,
-            localSum?.title,
-            cached.title,
-          ]) || (isSideQuestion ? '旁路提问' : cascadeId.slice(0, 8)),
+          pickFirstMeaningfulTitle(cidLower, [sqParentInfo?.title, localSum?.title, cached.title]) ||
+          fallbackTitle,
         stepCount: cachedStepCount,
         rawStepCount: localSum?.stepCount || cached.rawStepCount || cachedStepCount,
-        status: resolvedConvStatus,
-        ...(isBackgroundTaskOnly ? { isBackgroundTaskOnly: true } : {}),
-        ...(activeBackgroundTasks.length > 0 ? { activeBackgroundTasks } : {}),
-        killed: isKilled,
         lastModifiedTime: localSum?.lastModifiedTime || '',
         lastModifiedMs: Math.max(
           cached.lastModifiedMs || 0,
@@ -579,55 +594,23 @@ export async function enumerateAndSyncConversations({
           diskMtimeMs || 0,
           localSum?.lastModifiedMs || 0
         ),
-        diskMtimeMs,
-        dbPath,
-        diskFileSig,
-        fallbackDiskSig,
-        appSource,
-        ...(workspaceUri ? { workspaceUri } : {}),
         inSummaries: false,
-        isSubagent,
-        isSideQuestion,
-        parentConversationId,
-        rootConversationId,
-        subagentSpec,
-        agentScriptName,
-        createdTimeMs,
         spawnOrder,
         subagentRefs,
       });
     } else {
       rawConversations.push({
-        cascadeId,
+        ...baseConv,
         title:
-          pickFirstMeaningfulTitle(cidLower, [
-            sqParentInfo?.title,
-            localSum?.title,
-          ]) || (isSideQuestion ? '旁路提问' : cascadeId.slice(0, 8)),
+          pickFirstMeaningfulTitle(cidLower, [sqParentInfo?.title, localSum?.title]) ||
+          fallbackTitle,
         stepCount: 0,
         rawStepCount: localSum?.stepCount || 0,
-        status: resolvedConvStatus,
-        ...(isBackgroundTaskOnly ? { isBackgroundTaskOnly: true } : {}),
-        ...(activeBackgroundTasks.length > 0 ? { activeBackgroundTasks } : {}),
-        killed: isKilled,
         lastModifiedTime: localSum?.lastModifiedTime || '',
         lastModifiedMs: Math.max(diskMtimeMs || 0, localSum?.lastModifiedMs || 0),
-        diskMtimeMs,
-        dbPath,
-        diskFileSig,
-        fallbackDiskSig,
-        appSource,
-        ...(workspaceUri ? { workspaceUri } : {}),
         inSummaries: false,
         needsInitialLoad: true,
         ...(cidLower === probedRequestedCidLower ? { probedRequestedOnly: true } : {}),
-        isSubagent,
-        isSideQuestion,
-        parentConversationId,
-        rootConversationId,
-        subagentSpec,
-        agentScriptName,
-        createdTimeMs,
         spawnOrder: null,
         subagentRefs: null,
       });
@@ -640,6 +623,9 @@ export async function enumerateAndSyncConversations({
   const nowPollMs = Date.now();
 
   function buildConvSig(conv) {
+    if (conv.isCloud) {
+      return `${CACHE_SCHEMA_VERSION}:cloud2:${conv.lastModifiedTime || Math.floor(conv.lastModifiedMs || 0)}:${conv.status || ''}`;
+    }
     const fbSuffix = conv.fallbackDiskSig ? `~fb:${conv.fallbackDiskSig}` : '';
     if (conv.dbPath && conv.diskFileSig && sqliteAvailable) {
       return `${CACHE_SCHEMA_VERSION}:sqlite:${conv.rawStepCount ?? conv.stepCount}:${conv.lastModifiedTime || ''}:${conv.diskFileSig}${fbSuffix}`;
@@ -663,14 +649,6 @@ export async function enumerateAndSyncConversations({
     }
     return true;
   }
-
-  /**
-   * 检查缓存条目是否缺少最新分解字段（含 10 通道上下文细分字段 `toolResultsTokens`）。
-   */
-
-
-
-
 
   const pollSwarmManifestByCid = new Map();
   const getPollSwarmManifest = (cascadeId) => {
@@ -719,10 +697,6 @@ export async function enumerateAndSyncConversations({
     (c) => c.cascadeId.toLowerCase() === contextTelemetryCascadeId
   )?.rootConversationId || contextTelemetryCascadeId;
 
-
-
-
-
   let remainingTimingRefreshes = LEGACY_MIGRATION_BATCH_SIZE;
   const toFetch = rawConversations.filter((conv) => {
     const sig = buildConvSig(conv);
@@ -751,7 +725,7 @@ export async function enumerateAndSyncConversations({
       if (cached.archived) {
         return false;
       }
-      if (hasAuthoritativeSourceSnapshot) {
+      if (hasAuthoritativeSourceSnapshot && (!cached.isCloud || hasLocalCloudSummariesAuthority())) {
         const cachedOwner = normalizeScannerOwnerAccount(cached.accountName);
         const sameOrUnknownAccount =
           !normalizedPollAccount || !cachedOwner || cachedOwner === normalizedPollAccount;

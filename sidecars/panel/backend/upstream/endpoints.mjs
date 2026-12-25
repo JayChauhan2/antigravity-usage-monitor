@@ -611,6 +611,7 @@ export function getRemoteWindowRpcInvoker() {
 }
 
 export function flushAllEndpointCachesNow() {
+  stopLocalCloudSummariesStream();
   try {
     if (hasPendingTrajectoryCacheSave()) {
       flushTrajectoryCacheNow();
@@ -675,6 +676,7 @@ export function clearRuntimeCaches(options = {}) {
     // 忽略清理覆盖跳过缓存异常
   }
   if (!options?.preserveFreshSummaryMemo) {
+    resetLocalCloudSummariesState();
     localSummaryMemo.sig = '';
     localSummaryMemo.byId.clear();
     localSummaryMemo.available = false;
@@ -721,4 +723,467 @@ export function stripEndpointField(data) {
   }
   const { endpointId: _ignored, ...rest } = data;
   return rest;
+}
+
+// ---------------------------------------------------------------------------
+// Native Cloud Conversation Summaries Stream (`JetboxSubscribeToSummaries`)
+// ---------------------------------------------------------------------------
+
+const CLOUD_SUMMARIES_BACKEND_CLOUD = 2;
+const CLOUD_SUMMARIES_MAX_FRAME_BYTES = 16 * 1024 * 1024;
+const CLOUD_SUMMARIES_INITIAL_WAIT_MS = 450;
+const CLOUD_SUMMARIES_FORCE_WAIT_MS = 1200;
+const CLOUD_SUMMARIES_AUTH_BACKOFF_MS = 60_000;
+const CLOUD_SUMMARIES_BACKOFF_MS = Object.freeze([2000, 5000, 15_000, 30_000, 60_000]);
+const CLOUD_SUMMARIES_EMPTY_OBJ = Object.freeze({});
+
+let cloudSummariesCustomOpener = null;
+
+const cloudSummariesState = {
+  baseUrl: '',
+  csrfToken: '',
+  accountKey: '',
+  summariesByLower: new Map(),
+  summariesObj: CLOUD_SUMMARIES_EMPTY_OBJ,
+  revision: 0,
+  hasInitialSnapshot: false,
+  connected: false,
+  unsupportedBaseUrl: '',
+  consecutiveErrors: 0,
+  nextRetryAtMs: 0,
+  lastFrameAtMs: 0,
+  abortController: null,
+  reconnectTimer: null,
+  streamRunId: 0,
+  initialWaitResolvers: [],
+};
+
+export function encodeConnectStreamFrame(payloadObj) {
+  const payload = Buffer.from(JSON.stringify(payloadObj ?? {}), 'utf8');
+  const frame = Buffer.allocUnsafe(5 + payload.length);
+  frame[0] = 0;
+  frame.writeUInt32BE(payload.length, 1);
+  payload.copy(frame, 5);
+  return frame;
+}
+
+export function drainConnectStreamFrames(inputBuffer, maxFrameBytes = CLOUD_SUMMARIES_MAX_FRAME_BYTES) {
+  const buf = Buffer.isBuffer(inputBuffer) ? inputBuffer : Buffer.from(inputBuffer || []);
+  const frames = [];
+  let offset = 0;
+  while (buf.length - offset >= 5) {
+    const flags = buf[offset];
+    const msgLen = buf.readUInt32BE(offset + 1);
+    if (msgLen > maxFrameBytes) {
+      throw new Error(`Connect stream frame exceeds limit (${msgLen} bytes)`);
+    }
+    if ((flags & 1) !== 0) {
+      throw new Error('Compressed Connect stream frame is unsupported');
+    }
+    if (buf.length - offset < 5 + msgLen) {
+      break;
+    }
+    const rawSlice = buf.subarray(offset + 5, offset + 5 + msgLen);
+    offset += 5 + msgLen;
+    let message = {};
+    if (rawSlice.length > 0) {
+      const text = rawSlice.toString('utf8').trim();
+      if (text) message = JSON.parse(text);
+    }
+    frames.push({ flags, endStream: (flags & 2) !== 0, message });
+  }
+  const remainder = offset === 0 ? buf : offset >= buf.length ? Buffer.alloc(0) : buf.subarray(offset);
+  return { frames, remainder };
+}
+
+export function applyCloudSummariesFrame(state, message) {
+  if (!state || !(state.summariesByLower instanceof Map) || !message || typeof message !== 'object') {
+    return false;
+  }
+  const updates =
+    message.updates && typeof message.updates === 'object'
+      ? message.updates
+      : message.trajectorySummaries && typeof message.trajectorySummaries === 'object'
+        ? message.trajectorySummaries
+        : null;
+  const deletes = Array.isArray(message.deletes) ? message.deletes : null;
+  let mutated = false;
+  if (updates) {
+    for (const [rawId, rawSummary] of Object.entries(updates)) {
+      const lower = String(rawId || '').trim().toLowerCase();
+      if (!lower || !rawSummary || typeof rawSummary !== 'object') continue;
+      const summary = rawSummary.cloud === true ? rawSummary : { ...rawSummary, cloud: true };
+      state.summariesByLower.set(lower, { rawId, summary });
+      mutated = true;
+    }
+  }
+  if (deletes) {
+    for (const delId of deletes) {
+      const lower = String(delId || '').trim().toLowerCase();
+      if (lower && state.summariesByLower.delete(lower)) {
+        mutated = true;
+      }
+    }
+  }
+  if (mutated) {
+    if (state.summariesByLower.size === 0) {
+      state.summariesObj = CLOUD_SUMMARIES_EMPTY_OBJ;
+    } else {
+      const nextObj = {};
+      for (const { rawId, summary } of state.summariesByLower.values()) {
+        nextObj[rawId] = summary;
+      }
+      state.summariesObj = nextObj;
+    }
+    state.revision = Number(state.revision || 0) + 1;
+  }
+  state.lastFrameAtMs = Date.now();
+  return mutated;
+}
+
+function resolveCloudSummariesInitialWaiters() {
+  if (cloudSummariesState.initialWaitResolvers.length === 0) return;
+  for (const fn of cloudSummariesState.initialWaitResolvers.splice(0)) {
+    try { fn(); } catch { /* ignore */ }
+  }
+}
+
+function clearCloudSummariesReconnectTimer() {
+  if (cloudSummariesState.reconnectTimer) {
+    clearTimeout(cloudSummariesState.reconnectTimer);
+    cloudSummariesState.reconnectTimer = null;
+  }
+}
+
+function createCloudStreamAbortController() {
+  if (typeof AbortController === 'function') return new AbortController();
+  const listeners = [];
+  const signal = {
+    aborted: false,
+    addEventListener(type, fn) {
+      if (type === 'abort' && typeof fn === 'function') listeners.push(fn);
+    },
+  };
+  return {
+    signal,
+    abort() {
+      if (signal.aborted) return;
+      signal.aborted = true;
+      for (const fn of listeners.splice(0)) {
+        try { fn(); } catch { /* ignore */ }
+      }
+    },
+  };
+}
+
+export function stopLocalCloudSummariesStream() {
+  cloudSummariesState.streamRunId += 1;
+  clearCloudSummariesReconnectTimer();
+  const ac = cloudSummariesState.abortController;
+  cloudSummariesState.abortController = null;
+  cloudSummariesState.connected = false;
+  if (ac) { try { ac.abort(); } catch { /* ignore */ } }
+  resolveCloudSummariesInitialWaiters();
+}
+
+export function resetLocalCloudSummariesState() {
+  stopLocalCloudSummariesStream();
+  Object.assign(cloudSummariesState, {
+    baseUrl: '', csrfToken: '', accountKey: '',
+    summariesObj: CLOUD_SUMMARIES_EMPTY_OBJ, revision: 0,
+    hasInitialSnapshot: false, unsupportedBaseUrl: '',
+    consecutiveErrors: 0, nextRetryAtMs: 0, lastFrameAtMs: 0,
+  });
+  cloudSummariesState.summariesByLower.clear();
+}
+
+export function setCloudSummariesStreamOpener(opener) {
+  cloudSummariesCustomOpener = typeof opener === 'function' ? opener : null;
+}
+
+export function peekLocalCloudSummariesSnapshot() {
+  return cloudSummariesState.summariesObj;
+}
+
+export function hasLocalCloudSummariesAuthority() {
+  return Boolean(cloudSummariesState.hasInitialSnapshot && cloudSummariesState.connected);
+}
+
+function scheduleCloudSummariesReconnect(baseUrl, csrfToken, delayMs) {
+  clearCloudSummariesReconnectTimer();
+  const safeDelay = Math.max(500, Number(delayMs) || CLOUD_SUMMARIES_BACKOFF_MS[0]);
+  cloudSummariesState.nextRetryAtMs = Date.now() + safeDelay;
+  const timer = setTimeout(() => {
+    cloudSummariesState.reconnectTimer = null;
+    if (
+      cloudSummariesState.baseUrl === baseUrl &&
+      cloudSummariesState.csrfToken === csrfToken &&
+      !cloudSummariesState.abortController &&
+      cloudSummariesState.unsupportedBaseUrl !== baseUrl
+    ) {
+      startLocalCloudSummariesStream(baseUrl, csrfToken);
+    }
+  }, safeDelay);
+  timer?.unref?.();
+  cloudSummariesState.reconnectTimer = timer;
+}
+
+function openUnrefConnectStream(baseUrl, csrfToken, bodyFrame, signal) {
+  const urlStr = `${baseUrl}/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries`;
+  const headers = {
+    'Content-Type': 'application/connect+json',
+    'Connect-Protocol-Version': '1',
+    ...(csrfToken ? { 'X-Codeium-Csrf-Token': csrfToken } : {}),
+  };
+  const getBuiltin = typeof process?.getBuiltinModule === 'function' ? process.getBuiltinModule : null;
+  if (!getBuiltin) {
+    return fetch(urlStr, { method: 'POST', headers, body: bodyFrame, signal });
+  }
+  const parsed = new URL(urlStr);
+  const isHttps = parsed.protocol === 'https:';
+  const mod = getBuiltin(isHttps ? 'node:https' : 'node:http');
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const req = mod.request(
+      {
+        hostname: parsed.hostname.replace(/^\[|\]$/g, ''),
+        port: Number(parsed.port || (isHttps ? 443 : 80)),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: 'POST',
+        ...(isHttps ? { rejectUnauthorized: false } : {}),
+        headers: { ...headers, 'Content-Length': bodyFrame.length },
+      },
+      (res) => {
+        res.socket?.unref?.();
+        const status = Number(res.statusCode || 0);
+        const ok = status >= 200 && status < 300;
+        const chunks = [];
+        let readWaiter = null;
+        let ended = false;
+        let streamErr = null;
+        const wake = (val, isErr = false) => {
+          if (!readWaiter) return;
+          const w = readWaiter;
+          readWaiter = null;
+          if (isErr) w.reject(val);
+          else w.resolve(val);
+        };
+        res.on('data', (chunk) => {
+          if (ok && readWaiter) wake({ done: false, value: chunk });
+          else chunks.push(chunk);
+        });
+        res.on('end', () => {
+          ended = true;
+          wake({ done: true, value: undefined });
+        });
+        res.on('error', (err) => {
+          streamErr = err;
+          ended = true;
+          wake(err, true);
+        });
+        if (!settled) {
+          settled = true;
+          resolve({
+            ok,
+            status,
+            text: () =>
+              ended
+                ? Promise.resolve(Buffer.concat(chunks).toString('utf8'))
+                : new Promise((r) => res.once('end', () => r(Buffer.concat(chunks).toString('utf8')))),
+            body: {
+              getReader: () => ({
+                read: () => {
+                  if (chunks.length > 0) return Promise.resolve({ done: false, value: chunks.shift() });
+                  if (streamErr) return Promise.reject(streamErr);
+                  if (ended) return Promise.resolve({ done: true, value: undefined });
+                  return new Promise((resP, rejP) => {
+                    readWaiter = { resolve: resP, reject: rejP };
+                  });
+                },
+                releaseLock: () => {},
+              }),
+            },
+          });
+        }
+      }
+    );
+    req.on('socket', (sock) => sock?.unref?.());
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    if (signal) {
+      if (signal.aborted) req.destroy();
+      else signal.addEventListener('abort', () => req.destroy(), { once: true });
+    }
+    req.write(bodyFrame);
+    req.end();
+  });
+}
+
+function startLocalCloudSummariesStream(baseUrl, csrfToken) {
+  if (!baseUrl || cloudSummariesState.unsupportedBaseUrl === baseUrl || cloudSummariesState.abortController) return;
+  clearCloudSummariesReconnectTimer();
+  const runId = ++cloudSummariesState.streamRunId;
+  const ac = createCloudStreamAbortController();
+  cloudSummariesState.abortController = ac;
+  cloudSummariesState.baseUrl = baseUrl;
+  cloudSummariesState.csrfToken = csrfToken;
+
+  const openStream = cloudSummariesCustomOpener || openUnrefConnectStream;
+  (async () => {
+    let endStreamErrCode = '';
+    let isUnsupported = false;
+    let isAuthBlocked = false;
+    try {
+      const bodyFrame = encodeConnectStreamFrame({ backend: CLOUD_SUMMARIES_BACKEND_CLOUD });
+      const res = await openStream(baseUrl, csrfToken, bodyFrame, ac.signal);
+      if (runId !== cloudSummariesState.streamRunId) return;
+      if (!res || !res.ok) {
+        const status = Number(res?.status || 0);
+        const errBody = await res?.text?.().catch(() => '') || '';
+        if (status === 404 || status === 501 || /unimplemented|unknown method/i.test(errBody)) isUnsupported = true;
+        else if (status === 401 || status === 403) isAuthBlocked = true;
+        throw new Error(`JetboxSubscribeToSummaries failed (${status})`);
+      }
+      cloudSummariesState.connected = true;
+      cloudSummariesState.consecutiveErrors = 0;
+      cloudSummariesState.nextRetryAtMs = 0;
+      const reader = typeof res.body?.getReader === 'function' ? res.body.getReader() : null;
+      if (!reader) throw new Error('JetboxSubscribeToSummaries response body is not readable');
+      let buf = Buffer.alloc(0);
+      try {
+        while (runId === cloudSummariesState.streamRunId) {
+          const { done, value } = await reader.read();
+          if (done || runId !== cloudSummariesState.streamRunId) break;
+          if (!value || value.length === 0) continue;
+          const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+          buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+          const drained = drainConnectStreamFrames(buf);
+          buf = drained.remainder;
+          for (const frame of drained.frames) {
+            if (frame.endStream) {
+              endStreamErrCode = String(frame.message?.error?.code || '').trim().toLowerCase();
+              if (endStreamErrCode === 'unimplemented') isUnsupported = true;
+              else if (endStreamErrCode === 'unauthenticated' || endStreamErrCode === 'permission_denied') isAuthBlocked = true;
+              break;
+            }
+            applyCloudSummariesFrame(cloudSummariesState, frame.message);
+            if (!cloudSummariesState.hasInitialSnapshot) {
+              cloudSummariesState.hasInitialSnapshot = true;
+              resolveCloudSummariesInitialWaiters();
+            }
+          }
+          if (endStreamErrCode) break;
+        }
+      } finally {
+        try { reader.releaseLock(); } catch { /* ignore */ }
+      }
+    } catch {
+      // handled in finally via backoff / circuit breaker
+    } finally {
+      if (runId !== cloudSummariesState.streamRunId) return;
+      cloudSummariesState.abortController = null;
+      cloudSummariesState.connected = false;
+      resolveCloudSummariesInitialWaiters();
+      if (isUnsupported) {
+        cloudSummariesState.unsupportedBaseUrl = baseUrl;
+        cloudSummariesState.hasInitialSnapshot = true;
+        return;
+      }
+      if (isAuthBlocked) {
+        scheduleCloudSummariesReconnect(baseUrl, csrfToken, CLOUD_SUMMARIES_AUTH_BACKOFF_MS);
+        return;
+      }
+      cloudSummariesState.consecutiveErrors += 1;
+      const backoffIdx = Math.min(cloudSummariesState.consecutiveErrors - 1, CLOUD_SUMMARIES_BACKOFF_MS.length - 1);
+      scheduleCloudSummariesReconnect(baseUrl, csrfToken, CLOUD_SUMMARIES_BACKOFF_MS[backoffIdx]);
+    }
+  })();
+}
+
+export async function getLocalCloudSummariesSnapshot({
+  forceRefresh = false,
+  accountName = '',
+  signedOut = false,
+  waitInitialMs = null,
+} = {}) {
+  const baseUrl = String(lsRuntimeEndpoint?.baseUrl || '').trim().replace(/\/+$/, '');
+  const csrfToken = String(lsRuntimeEndpoint?.csrfToken || '').trim();
+  const isTestBlocked =
+    String(lsRuntimeEndpoint?.addr || '').trim() === 'test.invalid' && !cloudSummariesCustomOpener;
+  if (signedOut || !baseUrl || isTestBlocked) {
+    if (signedOut && cloudSummariesState.summariesByLower.size > 0) {
+      resetLocalCloudSummariesState();
+    }
+    return CLOUD_SUMMARIES_EMPTY_OBJ;
+  }
+
+  const normAccount = String(accountName || '').trim().toLowerCase();
+  const endpointChanged =
+    Boolean(cloudSummariesState.baseUrl) &&
+    (cloudSummariesState.baseUrl !== baseUrl || cloudSummariesState.csrfToken !== csrfToken);
+  const accountChanged =
+    Boolean(normAccount && cloudSummariesState.accountKey && cloudSummariesState.accountKey !== normAccount);
+
+  if (endpointChanged || accountChanged) {
+    stopLocalCloudSummariesStream();
+    if (accountChanged) {
+      cloudSummariesState.summariesByLower.clear();
+      cloudSummariesState.summariesObj = CLOUD_SUMMARIES_EMPTY_OBJ;
+      cloudSummariesState.hasInitialSnapshot = false;
+    }
+    if (endpointChanged) {
+      cloudSummariesState.unsupportedBaseUrl = '';
+      cloudSummariesState.consecutiveErrors = 0;
+      cloudSummariesState.nextRetryAtMs = 0;
+    }
+  }
+  if (normAccount) {
+    cloudSummariesState.accountKey = normAccount;
+  }
+
+  if (cloudSummariesState.unsupportedBaseUrl === baseUrl) {
+    return cloudSummariesState.summariesObj;
+  }
+
+  const nowMs = Date.now();
+  const inBackoff = !forceRefresh && cloudSummariesState.nextRetryAtMs > nowMs;
+  if (!cloudSummariesState.abortController && !inBackoff) {
+    if (forceRefresh) {
+      cloudSummariesState.consecutiveErrors = 0;
+      cloudSummariesState.nextRetryAtMs = 0;
+    }
+    startLocalCloudSummariesStream(baseUrl, csrfToken);
+  }
+
+  const shouldWait =
+    !cloudSummariesState.hasInitialSnapshot && Boolean(cloudSummariesState.abortController);
+  if (shouldWait) {
+    const budgetMs =
+      typeof waitInitialMs === 'number' && Number.isFinite(waitInitialMs)
+        ? Math.max(0, waitInitialMs)
+        : forceRefresh
+          ? CLOUD_SUMMARIES_FORCE_WAIT_MS
+          : CLOUD_SUMMARIES_INITIAL_WAIT_MS;
+    if (budgetMs > 0) {
+      await new Promise((resolve) => {
+        let done = false;
+        let timer = null;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          resolve();
+        };
+        cloudSummariesState.initialWaitResolvers.push(finish);
+        timer = setTimeout(finish, budgetMs);
+        timer?.unref?.();
+      });
+    }
+  }
+
+  return cloudSummariesState.summariesObj;
 }

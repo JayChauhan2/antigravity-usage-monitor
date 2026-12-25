@@ -62,6 +62,7 @@ export const USAGE_SOURCE_LABELS = {
   ide: 'Antigravity IDE',
   cli: 'Antigravity CLI',
   ssh: 'Antigravity SSH',
+  cloud: 'Antigravity Cloud',
 };
 
 export function clearUsageAggregatorMemo(endpointId = null) {

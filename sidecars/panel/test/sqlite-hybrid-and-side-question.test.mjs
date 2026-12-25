@@ -295,6 +295,11 @@ test('Hybrid SQLite+WAL mode skips trajectory RPCs for local DBs, falls back to 
     });
     req.on('end', () => {
       const method = req.url.split('/').pop();
+      if (method === 'JetboxSubscribeToSummaries') {
+        res.statusCode = 501;
+        res.end(JSON.stringify({ code: 'unimplemented', message: 'cloud summaries disabled in local test' }));
+        return;
+      }
       const body = rawBody ? JSON.parse(rawBody) : {};
       rpcCalls.push({ method, cascadeId: body.cascadeId || '' });
 
@@ -1337,6 +1342,11 @@ test('Empty-shell .db + encrypted .pb fallback recovers CLI conversation steps, 
     });
     req.on('end', () => {
       const method = req.url.split('/').pop();
+      if (method === 'JetboxSubscribeToSummaries') {
+        res.statusCode = 501;
+        res.end(JSON.stringify({ code: 'unimplemented', message: 'cloud summaries disabled in CLI test' }));
+        return;
+      }
       const body = rawBody ? JSON.parse(rawBody) : {};
       rpcCalls.push({ method, cascadeId: body.cascadeId || '' });
 

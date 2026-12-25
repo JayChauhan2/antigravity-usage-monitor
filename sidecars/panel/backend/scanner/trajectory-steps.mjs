@@ -1,6 +1,8 @@
 /** @fileoverview 轨迹步骤的上下文、撤回、账号归属、任务与子代理元数据处理。 */
 
 import { extractLatestTaskSteps } from '../metrics/tool-summary.mjs';
+import { extractSwarmMetaFromSteps } from '../metrics/activity.mjs';
+import { extractModelSteps } from '../metrics/model-steps.mjs';
 import { parseIsoMs } from '../metrics/measurement.mjs';
 import {
   alignContextChannelsToPrompt,
@@ -556,6 +558,10 @@ export function findLastExplicitDonorStep(steps, maxCount) {
   return null;
 }
 
+function isCloudDevboxOriginCascadeId(originCid) {
+  return typeof originCid === 'string' && originCid.includes('/');
+}
+
 export function filterClonedTrajectorySteps(rawSteps, generatorMeta, targetCidLower) {
   if (!targetCidLower) {
     return { steps: rawSteps || [], generatorMeta: generatorMeta || [] };
@@ -564,13 +570,13 @@ export function filterClonedTrajectorySteps(rawSteps, generatorMeta, targetCidLo
     const originCid = String(s?.metadata?.sourceTrajectoryStepInfo?.cascadeId || '')
       .trim()
       .toLowerCase();
-    return !originCid || originCid === targetCidLower;
+    return !originCid || originCid === targetCidLower || isCloudDevboxOriginCascadeId(originCid);
   });
   const filteredGen = (generatorMeta || []).filter((gm) => {
     const gmCid = String(gm?.chatModel?.customMetadata?.cascade_id || '')
       .trim()
       .toLowerCase();
-    return !gmCid || gmCid === targetCidLower;
+    return !gmCid || gmCid === targetCidLower || isCloudDevboxOriginCascadeId(gmCid);
   });
   return { steps: filteredSteps, generatorMeta: filteredGen };
 }
@@ -618,7 +624,30 @@ export function extractSubagentRefsFromSteps(rawSteps = []) {
   let orderCounter = 0;
   for (const st of rawSteps || []) {
     const inv = st?.invokeSubagent;
-    if (!inv) continue;
+    if (!inv) {
+      const tcName = String(st?.metadata?.toolCall?.name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^default_api:/, '');
+      const renderInfo = tcName === 'swarm' ? st?.generic?.result?.stepRenderInfo : null;
+      if (renderInfo && String(renderInfo.titlePrefix || '').trim().toLowerCase() === 'spawned') {
+        const createdTimeMs = parseIsoMs(st?.metadata?.createdAt) || 0;
+        for (const blk of Array.isArray(renderInfo.contentBlocks) ? renderInfo.contentBlocks : []) {
+          const cid = String(blk?.agent?.conversationId || '').trim().toLowerCase();
+          if (!cid) continue;
+          const memberName = String(blk?.agent?.title || '').replace(/^@+/, '').trim();
+          const prev = refsMap.get(cid);
+          refsMap.set(cid, {
+            cascadeId: cid,
+            role: memberName || prev?.role || '',
+            typeName: 'worker',
+            createdTimeMs: createdTimeMs || prev?.createdTimeMs || 0,
+            spawnOrder: prev ? prev.spawnOrder : orderCounter++,
+          });
+        }
+      }
+      continue;
+    }
     let toolArgs = {};
     const argsJson = st?.metadata?.toolCall?.argumentsJson;
     if (typeof argsJson === 'string' && argsJson.trim()) {
@@ -872,4 +901,252 @@ export function sanitizeStandaloneForkCacheEntry(cached) {
     sanitized.remoteIncMeta = nextIncMeta;
   }
   return sanitized;
+}
+
+const CLOUD_STEPS_PAGE_CONTINUE_MIN = 50;
+const CLOUD_STEPS_MAX_PAGES = 32;
+
+export function isCloudProxyGetTrajectoryUnsupportedError(err) {
+  const msg = String(err?.message || err || '');
+  return /\(501\)|cloudproxy|GetConversation:\s*unimplemented/i.test(msg);
+}
+
+function normalizeCloudStepIndices(rawSteps, baseOffset = 0) {
+  return (rawSteps || []).map((s, localIdx) => {
+    if (!s || typeof s !== 'object') return s;
+    const explicitIdx = s.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+    if (explicitIdx !== undefined && Number.isFinite(Number(explicitIdx))) return s;
+    const globalIdx = baseOffset + localIdx;
+    return {
+      ...s,
+      idx: globalIdx,
+      metadata: {
+        ...(s.metadata || {}),
+        sourceTrajectoryStepInfo: {
+          ...(s.metadata?.sourceTrajectoryStepInfo || {}),
+          stepIndex: globalIdx,
+        },
+      },
+    };
+  });
+}
+
+async function paginateCloudStepsFromOffset({
+  cascadeId,
+  startOffset,
+  firstPageSteps,
+  callRpc,
+  shouldAbort,
+  maxStepPages = CLOUD_STEPS_MAX_PAGES,
+}) {
+  const combined = normalizeCloudStepIndices(firstPageSteps, startOffset);
+  if (combined.length < CLOUD_STEPS_PAGE_CONTINUE_MIN) return combined;
+  for (let page = 1; page < maxStepPages; page += 1) {
+    if (shouldAbort?.()) return null;
+    const nextOffset = startOffset + combined.length;
+    const pageRes = await callRpc('GetCascadeTrajectorySteps', { cascadeId, stepOffset: nextOffset });
+    if (shouldAbort?.()) return null;
+    const rawPage = Array.isArray(pageRes?.steps) ? pageRes.steps : [];
+    if (rawPage.length === 0) break;
+    const firstIdx = rawPage[0]?.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+    if (firstIdx !== undefined && Number.isFinite(Number(firstIdx)) && Number(firstIdx) < nextOffset - 1) {
+      break;
+    }
+    const normalizedPage = normalizeCloudStepIndices(rawPage, nextOffset);
+    let added = 0;
+    for (let j = 0; j < normalizedPage.length; j += 1) {
+      const st = normalizedPage[j];
+      const idx = Number(st?.metadata?.sourceTrajectoryStepInfo?.stepIndex ?? nextOffset + j);
+      if (Number.isFinite(idx) && idx < nextOffset) continue;
+      combined.push(st);
+      added += 1;
+    }
+    if (added === 0 || rawPage.length < CLOUD_STEPS_PAGE_CONTINUE_MIN) break;
+  }
+  return combined;
+}
+
+/**
+ * 面向云端对话（`cloud: true` 或 `GetCascadeTrajectory` 返回 `501 cloudproxy: unimplemented`）：
+ * 优先复用 `remoteIncrementalCursorMap`（`cloud::<cid>`）做 `GetCascadeTrajectorySteps(stepOffset)` 增量尾读，
+ * 冷启动、强刷或遇回退/无新步签名变更时自动全量分页拉取并同步拉取 `GetCascadeTrajectoryGeneratorMetadata`。
+ */
+export async function fetchCloudTrajectoryViaStepsRpc({
+  conv,
+  prev,
+  cidLower,
+  sig,
+  isRunning,
+  forceRefresh,
+  shouldAbort,
+  callRpc,
+  hasMissingStepFieldsFn,
+  cursorMap,
+  buildSeedCursorFn,
+}) {
+  const cloudCursorKey = `cloud::${cidLower}`;
+  if (!forceRefresh && prev && cursorMap && typeof buildSeedCursorFn === 'function') {
+    let candCursor = cursorMap.get(cloudCursorKey) || null;
+    if (!candCursor || prev.steps !== candCursor.stepsRef.deref()) {
+      candCursor = buildSeedCursorFn(prev, conv);
+    }
+    const canUseCloudInc = Boolean(
+      candCursor &&
+        prev.steps === candCursor.stepsRef.deref() &&
+        !prev.offlineTranscriptFallback &&
+        prev.contextLimitTelemetry &&
+        prev.speedClearedTelemetry &&
+        prev.turnRailTelemetry &&
+        Number(prev.contextGroupsTelemetry || 0) >= 3 &&
+        Number(prev.anomalyTelemetry || 0) >= 2 &&
+        Number(prev.contextDetailsTelemetry || 0) >= 1 &&
+        prev.imageGenTelemetry &&
+        !hasMissingStepFieldsFn(prev) &&
+        !hasMissingTurnRailFields(prev) &&
+        Array.isArray(prev.subagentRefs) &&
+        !prev.swarmMeta &&
+        prev.steps.length >= candCursor.stableModelStepsCount &&
+        candCursor.stableRawStepOffset > 0
+    );
+    if (canUseCloudInc) {
+      try {
+        const [stepsRes, gmRes] = await Promise.all([
+          callRpc('GetCascadeTrajectorySteps', {
+            cascadeId: conv.cascadeId,
+            stepOffset: candCursor.stableRawStepOffset,
+          }),
+          callRpc('GetCascadeTrajectoryGeneratorMetadata', {
+            cascadeId: conv.cascadeId,
+            generatorMetadataOffset: candCursor.stableGenMetaOffset,
+          }).catch(() => ({ generatorMetadata: [] })),
+        ]);
+        if (shouldAbort?.()) return { aborted: true };
+        const rawTailSteps = Array.isArray(stepsRes?.steps) ? stepsRes.steps : [];
+        const rawTailGm = Array.isArray(gmRes?.generatorMetadata) ? gmRes.generatorMetadata : [];
+        if (rawTailSteps.length > 0) {
+          const firstIdx = rawTailSteps[0]?.metadata?.sourceTrajectoryStepInfo?.stepIndex;
+          const serverIgnoredOffset =
+            firstIdx !== undefined &&
+            Number.isFinite(Number(firstIdx)) &&
+            Number(firstIdx) < candCursor.stableRawStepOffset - 1;
+          if (!serverIgnoredOffset) {
+            const fullTail = await paginateCloudStepsFromOffset({
+              cascadeId: conv.cascadeId,
+              startOffset: candCursor.stableRawStepOffset,
+              firstPageSteps: rawTailSteps,
+              callRpc,
+              shouldAbort,
+            });
+            if (fullTail === null) return { aborted: true };
+            const filteredTail = filterClonedTrajectorySteps(fullTail, rawTailGm, cidLower);
+            const tailSwarm = extractSwarmMetaFromSteps(filteredTail.steps);
+            if (filteredTail.steps.length === fullTail.length && !tailSwarm) {
+              const tailModelSteps = extractModelSteps(filteredTail.steps, filteredTail.generatorMeta, {
+                turnCounter: candCursor.turnCounter,
+                activeTurnIndex: candCursor.activeTurnIndex,
+                hasHumanUserTurn: candCursor.hasHumanUserTurn,
+                lastCompactionStepIdx: candCursor.lastCompactionStepIdx,
+                lastKnownGmStepIdx: candCursor.lastKnownGmStepIdx,
+                orchestratorExecModels: candCursor.orchestratorExecModels,
+                lastExplicitDonorStep: candCursor.lastExplicitDonorStep,
+              });
+              const totalRawLen = candCursor.stableRawStepOffset + filteredTail.steps.length;
+              const canAcceptEmptyModelTail =
+                tailModelSteps.length === 0 &&
+                (prev.steps.length === candCursor.stableModelStepsCount ||
+                  (isRunning && totalRawLen >= Number(prev.rawStepCount || 0)));
+              if (tailModelSteps.length > 0 || canAcceptEmptyModelTail) {
+                return {
+                  aborted: false,
+                  usedIncremental: true,
+                  prevCursor: candCursor,
+                  incrementalTailModelSteps: tailModelSteps,
+                  incrementalKeepPrevSteps: canAcceptEmptyModelTail,
+                  trajRes: {
+                    incremental: true,
+                    isCloudTrajectory: true,
+                    cascadeId: conv.cascadeId,
+                    numTotalSteps: totalRawLen,
+                    rawTableStepCount: totalRawLen,
+                    isSideQuestion: candCursor.isSideQuestion,
+                    trajectoryType: candCursor.trajectoryType,
+                    forkParentConversationId: candCursor.forkParentConversationId,
+                    firstOwnUserPrompt: candCursor.firstOwnUserPrompt,
+                    trajectory: {
+                      metadata: conv.cloudTrajectoryMetadata || candCursor.trajectoryMetadata || {},
+                      steps: filteredTail.steps,
+                      generatorMetadata: filteredTail.generatorMeta,
+                    },
+                  },
+                };
+              }
+            }
+          }
+        } else if (isRunning && prev.signature === sig && prev.steps.length === candCursor.stableModelStepsCount) {
+          const totalRaw = Math.max(Number(prev.rawStepCount || 0), candCursor.stableRawStepOffset);
+          return {
+            aborted: false,
+            usedIncremental: true,
+            prevCursor: candCursor,
+            incrementalTailModelSteps: [],
+            incrementalKeepPrevSteps: true,
+            trajRes: {
+              incremental: true,
+              isCloudTrajectory: true,
+              cascadeId: conv.cascadeId,
+              numTotalSteps: totalRaw,
+              rawTableStepCount: totalRaw,
+              isSideQuestion: candCursor.isSideQuestion,
+              trajectoryType: candCursor.trajectoryType,
+              forkParentConversationId: candCursor.forkParentConversationId,
+              firstOwnUserPrompt: candCursor.firstOwnUserPrompt,
+              trajectory: {
+                metadata: conv.cloudTrajectoryMetadata || candCursor.trajectoryMetadata || {},
+                steps: [],
+                generatorMetadata: rawTailGm,
+              },
+            },
+          };
+        }
+      } catch {
+        // Fall through to full paginated fetch
+      }
+    }
+  }
+
+  const [firstStepsRes, gmRes] = await Promise.all([
+    callRpc('GetCascadeTrajectorySteps', { cascadeId: conv.cascadeId, stepOffset: 0 }),
+    callRpc('GetCascadeTrajectoryGeneratorMetadata', { cascadeId: conv.cascadeId }).catch(() => ({
+      generatorMetadata: [],
+    })),
+  ]);
+  if (shouldAbort?.()) return { aborted: true };
+  const firstPage = Array.isArray(firstStepsRes?.steps) ? firstStepsRes.steps : [];
+  const allSteps = await paginateCloudStepsFromOffset({
+    cascadeId: conv.cascadeId,
+    startOffset: 0,
+    firstPageSteps: firstPage,
+    callRpc,
+    shouldAbort,
+  });
+  if (allSteps === null) return { aborted: true };
+  const allGenMeta = Array.isArray(gmRes?.generatorMetadata) ? gmRes.generatorMetadata : [];
+  return {
+    aborted: false,
+    usedIncremental: false,
+    prevCursor: null,
+    incrementalTailModelSteps: null,
+    incrementalKeepPrevSteps: false,
+    trajRes: {
+      isCloudTrajectory: true,
+      cascadeId: conv.cascadeId,
+      numTotalSteps: allSteps.length,
+      rawTableStepCount: allSteps.length,
+      trajectory: {
+        metadata: conv.cloudTrajectoryMetadata || {},
+        steps: allSteps,
+        generatorMetadata: allGenMeta,
+      },
+    },
+  };
 }

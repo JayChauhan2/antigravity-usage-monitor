@@ -409,6 +409,7 @@ export function estimateImageGenStepUsage(step, hasGeneratedResult = true) {
 }
 
 const INVALID_MODEL_VALUE_RE = /^(?:0|unknown|MODEL_(?:UNSPECIFIED|UNKNOWN))$/i;
+const GENERIC_BYOM_MODEL_VALUE_RE = /^MODEL_[A-Z0-9_]*INTERNAL_BYOM$/i;
 
 export function isValidModelValue(value) {
   return (
@@ -416,6 +417,10 @@ export function isValidModelValue(value) {
     value.trim().length > 0 &&
     !INVALID_MODEL_VALUE_RE.test(value.trim())
   );
+}
+
+export function isGenericByomModelValue(value) {
+  return typeof value === 'string' && GENERIC_BYOM_MODEL_VALUE_RE.test(value.trim());
 }
 
 function extractModelIdentityFromPlannerConfig(pc, sourcePrefix = 'plannerConfig') {

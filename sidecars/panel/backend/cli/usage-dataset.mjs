@@ -56,6 +56,7 @@ export function normalizeCliUsageSourceFilter(raw) {
   if (s === 'app' || s === 'desktop' || s === 'standalone') return 'standalone';
   if (s === 'ide') return 'ide';
   if (s === 'ssh') return 'ssh';
+  if (s === 'cloud') return 'cloud';
   return 'all';
 }
 
@@ -74,6 +75,7 @@ export function normalizeCliUsageAppSourceKey(raw) {
     return 'ide';
   }
   if (s === 'ssh') return 'ssh';
+  if (s === 'cloud') return 'cloud';
   return 'standalone';
 }
 

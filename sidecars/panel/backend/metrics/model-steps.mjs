@@ -23,6 +23,7 @@ import {
   estimateImageGenStepUsage,
   inferCompactionStepModels,
   isGenerateImageStep,
+  isGenericByomModelValue,
   isValidModelValue,
   resolvePreErrorModelIdentity,
 } from './model-evidence.mjs';
@@ -31,6 +32,7 @@ import { isReliableApiContextPrompt } from '../../shared/telemetry-display-rules
 
 export function extractModelSteps(rawSteps = [], generatorMetadata = [], initialState = null) {
   const genByStep = new Map();
+  const plannerConfigByStep = new Map();
   const genByExecutionId = new Map();
   const genByLastStepIndex = new Map();
   const execByExecutionId = new Map();
@@ -81,6 +83,12 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
         let list = genByLastStepIndex.get(parsedLastStepIdx);
         if (!list) genByLastStepIndex.set(parsedLastStepIdx, (list = []));
         list.push(gm);
+      }
+      if (gm?.plannerConfig && typeof gm.plannerConfig === 'object') {
+        for (const index of gm?.stepIndices || []) {
+          const numIdx = Number(index);
+          if (Number.isFinite(numIdx)) plannerConfigByStep.set(numIdx, gm.plannerConfig);
+        }
       }
       if (!gm?.chatModel) {
         continue;
@@ -681,27 +689,38 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
 
     const context = chat?.chatStartMetadata?.contextWindowMetadata;
     const contextBreakdown = extractContextBreakdown(chat);
+    const stepModelInfo = m.modelInfo && typeof m.modelInfo === 'object' ? m.modelInfo : null;
+    const stepPlannerConfig = gm?.plannerConfig || plannerConfigByStep.get(Number(stepIndex)) || null;
 
-    // 模型身份 5 级证据链优先级：仅采信当前请求自身的显式字段；
+    // 模型身份证据链优先级：优先采信当前请求自身的非通用占位字段（云端 `MODEL_*_INTERNAL_BYOM` 降级至 `metadata.modelInfo.modelName` 之后）；
     // 若 Checkpoint 压缩步骤缺失模型字段，稍后由 inferCompactionStepModels 从同轨迹邻居步骤回退推断
     const modelCandidates = [
       ['usage.model', u.model],
       ['chat.usage.model', chat?.usage?.model],
       ['chat.model', chat?.model],
       ['metadata.generatorModel', m.generatorModel],
+      ['metadata.modelInfo.modelName', stepModelInfo?.modelName],
+      ['plannerConfig.planModel', stepPlannerConfig?.planModel],
       ['chat.responseModel', chat?.responseModel],
     ];
-    const identity = modelCandidates.find(([, value]) =>
-      isValidModelValue(value)
-    );
+    const identity =
+      modelCandidates.find(
+        ([, value]) => isValidModelValue(value) && !isGenericByomModelValue(value)
+      ) || modelCandidates.find(([, value]) => isValidModelValue(value));
     const rawResponseModel = [
       chat?.responseModel,
       u?.responseModel,
       m?.responseModel,
-    ].find(isValidModelValue);
+      stepModelInfo?.modelName,
+    ].find((value) => isValidModelValue(value) && !isGenericByomModelValue(value));
 
     const resolvedModelKey = identity ? identity[1].trim() : 'unknown';
-    const rawDisplayName = String(chat?.modelDisplayName || '').trim();
+    const rawDisplayName = String(
+      chat?.modelDisplayName ||
+        stepModelInfo?.displayName ||
+        stepPlannerConfig?.modelName ||
+        ''
+    ).trim();
     const isExplicitNamedWorker = /\bOrchestrator\s+Worker\s*\([^)]+\)/i.test(rawDisplayName);
     const isLeakedPlannerOrchDisplay =
       Boolean(rawDisplayName) &&
@@ -729,6 +748,10 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
 
     const anomalyRec = buildStepAnomalyRecord(s, m, chat, stepPendingErrors);
 
+    const reportedContextLimit = Number(
+      context?.maxContextTokens || stepModelInfo?.maxTokens || 0
+    );
+
     result.push({
       stepIndex,
       isCompactionStep,
@@ -737,7 +760,7 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
       responseModel: rawResponseModel ? rawResponseModel.trim() : '',
       modelIdentityVersion: MODEL_IDENTITY_VERSION,
       modelDisplayName: resolvedDisplayName,
-      apiProvider: u.apiProvider || chat?.usage?.apiProvider || '',
+      apiProvider: u.apiProvider || chat?.usage?.apiProvider || stepModelInfo?.apiProvider || '',
       createdAt: m.createdAt || null,
       createdAtMs: Math.floor(start),
       hasVisibleText:
@@ -751,8 +774,8 @@ export function extractModelSteps(rawSteps = [], generatorMetadata = [], initial
       estimatedContextTokens: Number(
         context?.estimatedTokensUsed || contextBreakdown?.totalTokens || 0
       ),
-      maxContextBudgetTokens: Number(context?.maxContextTokens || 256000),
-      ...(context?.maxContextTokens > 0 ? { reportedContextLimitTokens: Number(context.maxContextTokens) } : {}),
+      maxContextBudgetTokens: reportedContextLimit > 0 ? reportedContextLimit : 256000,
+      ...(reportedContextLimit > 0 ? { reportedContextLimitTokens: reportedContextLimit } : {}),
       contextBreakdown,
       measurementVersion: MEASUREMENT_VERSION,
       isComplete: complete,

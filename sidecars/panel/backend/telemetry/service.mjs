@@ -93,8 +93,8 @@ import {
   inspectNetworkProxyRuntime,
 } from '../proxy/system-proxy.mjs';
 import { getEffectiveHostTheme } from '../host/theme-store.mjs';
-import { getEndpointCacheStore, isTrueRemoteEndpoint } from '../upstream/endpoints.mjs';
-import { mergeLocalAndHubSummaries, recordMissingLocalHubSummaryProbe, resolveMissingLocalHubSummaryId } from '../scanner/local-sources.mjs';
+import { getEndpointCacheStore, getLocalCloudSummariesSnapshot, isTrueRemoteEndpoint, peekLocalCloudSummariesSnapshot } from '../upstream/endpoints.mjs';
+import { mergeCloudSummaries, mergeLocalAndHubSummaries, recordMissingLocalHubSummaryProbe, resolveMissingLocalHubSummaryId } from '../scanner/local-sources.mjs';
 import { getFxStatus } from '../pricing/fx-rates.mjs';
 import {
   getLocalCacheRebuildStatus,
@@ -361,36 +361,33 @@ async function readTelemetrySources(
     : readLocalSummarySnapshot(undefined, {
         forceRefresh: Boolean(forceQuotaRefresh && !skipRedundantSummaryForce),
       });
-  const missingId = resolveMissingLocalHubSummaryId(isRemote, localSummaries, requestedConvId, forceQuotaRefresh);
+  const missingId = resolveMissingLocalHubSummaryId(isRemote, localSummaries, requestedConvId, forceQuotaRefresh, Date.now(), isRemote ? null : peekLocalCloudSummariesSnapshot());
   const needsHub = !localSummaries.available || endpoint?.isLocalVsCode || Boolean(missingId);
-  const [allTrajRes, officialQuotaInfo, contextModelCatalog] = await Promise.all([
+  const [allTrajRes, officialQuotaInfo, contextModelCatalog, cloudSummariesObj] = await Promise.all([
     needsHub ? callLsRpc('GetAllCascadeTrajectories', {}, 5000, endpoint).catch(() => null) : null,
     userStatus
       ? getOfficialQuotaSummary(forceQuotaRefresh, currentAccountName, endpoint)
       : !isRemote
-        ? getLocalQuotaFallbackWhenUserStatusMissing(forceQuotaRefresh, {
-            onUpdate: () => clearTelemetryBuilderMemo(LOCAL_ENDPOINT_ID),
-          })
+        ? getLocalQuotaFallbackWhenUserStatusMissing(forceQuotaRefresh, { onUpdate: () => clearTelemetryBuilderMemo(LOCAL_ENDPOINT_ID) })
         : null,
     getContextModelCatalog(endpoint),
+    !isRemote ? getLocalCloudSummariesSnapshot({ forceRefresh: forceQuotaRefresh, accountName: currentAccountName, signedOut: accountScope === null }).catch(() => null) : null,
   ]);
   if (missingId) recordMissingLocalHubSummaryProbe(missingId, allTrajRes?.trajectorySummaries, { rpcFailed: !allTrajRes || typeof allTrajRes !== 'object' });
 
-  const liveBillingChannel =
-    !isTrueRemote &&
-    (officialQuotaInfo?.geminiApiKeyStatus?.active || userStatus?.isUsingLocalGeminiApiKey)
-      ? 'gemini_api'
-      : userStatus?.isAdc || officialQuotaInfo?.vertexAdcActive
-        ? 'vertex_ai'
-        : '';
+  const liveBillingChannel = !isTrueRemote && (officialQuotaInfo?.geminiApiKeyStatus?.active || userStatus?.isUsingLocalGeminiApiKey)
+    ? 'gemini_api'
+    : userStatus?.isAdc || officialQuotaInfo?.vertexAdcActive ? 'vertex_ai' : '';
 
-  const mergedSummariesObj = localSummaries.available
+  const baseSummariesObj = localSummaries.available
     ? mergeLocalAndHubSummaries(localSummaries.summariesObj, allTrajRes?.trajectorySummaries, missingId)
     : allTrajRes?.trajectorySummaries || {};
+  const mergedSummariesObj = isRemote ? baseSummariesObj : mergeCloudSummaries(baseSummariesObj, cloudSummariesObj);
+  const hasCloudSummaries = Boolean(!isRemote && cloudSummariesObj && Object.keys(cloudSummariesObj).length > 0);
   const sessions = await enumerateAndSyncConversations({
     summariesObj: mergedSummariesObj,
     summariesFromLocalDb: localSummaries.available,
-    summariesAvailable: Boolean(localSummaries.available || allTrajRes?.trajectorySummaries),
+    summariesAvailable: Boolean(localSummaries.available || allTrajRes?.trajectorySummaries || hasCloudSummaries),
     localSummaryIndex: localSummaries.available ? localSummaries.byId : null,
     sideQuestionParents: localSummaries.available ? localSummaries.sideQuestionParents : {},
     currentAccountName: accountScope,

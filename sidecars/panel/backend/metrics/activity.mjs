@@ -1019,13 +1019,33 @@ function extractSwarmCallIntent(rawToolCall) {
   return null;
 }
 
+function extractSwarmRenderInfo(step) {
+  const info = step?.generic?.result?.stepRenderInfo;
+  if (!info || typeof info !== 'object') return null;
+  const prefix = String(info.titlePrefix || '').trim().toLowerCase();
+  const partsText = (Array.isArray(info.titleParts) ? info.titleParts : [])
+    .map((p) => String(p?.text || '')).join(' ').trim();
+  if (prefix === 'titled') {
+    const m = partsText.match(/swarm\s+"([^"]+)"/i);
+    return m && m[1].trim() ? { title: m[1].trim() } : null;
+  }
+  if (prefix === 'killed') {
+    const m = partsText.match(/(?:worker\s+)?@([a-z0-9_-]+)/i);
+    return m && m[1].trim() ? { killed: m[1].trim().toLowerCase() } : null;
+  }
+  if (prefix !== 'spawned') return null;
+  const fallbackName = (partsText.match(/(?:worker\s+)?@([a-z0-9_-]+)/i)?.[1] || '').trim();
+  const workers = [];
+  for (const blk of Array.isArray(info.contentBlocks) ? info.contentBlocks : []) {
+    const cid = String(blk?.agent?.conversationId || '').trim().toLowerCase();
+    const name = String(blk?.agent?.title || fallbackName || '').replace(/^@+/, '').trim();
+    if (cid && name) workers.push({ cid, memberName: name });
+  }
+  return workers.length > 0 ? { workers } : null;
+}
+
 /**
- * 从原始轨迹 RPC 步骤中提取 Native Swarm 元数据（纯 RPC 解析，无需读取远端磁盘 `members.json`）：
- * - `title`：最后一次成功调用 `swarm(action: "title")` 设置的蜂群标题；
- * - `killedMembers`：被 `swarm(action: "kill")` 终止的工蜂成员名（小写去 `@`）及其终止时间戳映射。
- *
- * @param {Array<object>} [rawSteps=[]]
- * @returns {{ title?: string, killedMembers?: Record<string, number> } | null}
+ * 从原始轨迹 RPC 步骤提取 Native Swarm 元数据（`title`、`killedMembers`、`workerMembers`、`selfMemberName`、`isWorkerSteps`）。
  */
 export function extractSwarmMetaFromSteps(rawSteps = []) {
   if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
@@ -1041,7 +1061,10 @@ export function extractSwarmMetaFromSteps(rawSteps = []) {
   }
 
   let title = '';
+  let selfMemberName = '';
+  let isWorkerSteps = false;
   const killedMap = new Map();
+  const workerMap = new Map();
 
   const applyIntent = (intent, stepMs) => {
     if (!intent) return;
@@ -1056,13 +1079,32 @@ export function extractSwarmMetaFromSteps(rawSteps = []) {
   for (let i = 0; i < rawSteps.length; i++) {
     const st = rawSteps[i];
     if (!st || typeof st !== 'object') continue;
+    if (!selfMemberName && (st.systemMessage || String(st.type || '').toUpperCase().includes('SYSTEM_MESSAGE'))) {
+      const msg = String(st.systemMessage?.message || st.content || '');
+      const bm = msg.match(/Your assignment \(recorded on the board as #\d+ for @([a-z0-9_-]+)\)/i);
+      if (bm && bm[1]) selfMemberName = bm[1].trim();
+    }
     const stepMs =
       parseIsoMs(st?.metadata?.completedAt || st?.metadata?.createdAt || st?.created_at) || 0;
 
     const execTc = st?.metadata?.toolCall;
-    if (execTc && normalizeSwarmToolName(execTc) === 'swarm') {
+    const execToolName = execTc ? normalizeSwarmToolName(execTc) : '';
+    if (execToolName === 'swarm_wait') {
+      isWorkerSteps = true;
+      continue;
+    }
+    if (execToolName === 'swarm') {
       if (isSwarmStepCompletedSuccess(st)) {
         applyIntent(extractSwarmCallIntent(execTc), stepMs);
+        const rInfo = extractSwarmRenderInfo(st);
+        if (rInfo?.title) title = rInfo.title;
+        if (rInfo?.killed) {
+          const prevMs = killedMap.get(rInfo.killed);
+          killedMap.set(rInfo.killed, prevMs === undefined ? stepMs : Math.max(prevMs, stepMs));
+        }
+        if (rInfo?.workers) {
+          for (const w of rInfo.workers) workerMap.set(w.cid, w.memberName);
+        }
       }
       continue;
     }
@@ -1074,7 +1116,12 @@ export function extractSwarmMetaFromSteps(rawSteps = []) {
     // 收集同一轮次内无 toolCall.id 的执行步骤签名，防止失败或进行中的无 ID 执行步骤回落误触发 planner 提案
     let turnIdlessExecCounts = null;
     for (const tc of plannerCalls) {
-      if (normalizeSwarmToolName(tc) !== 'swarm') continue;
+      const pToolName = normalizeSwarmToolName(tc);
+      if (pToolName === 'swarm_wait') {
+        isWorkerSteps = true;
+        continue;
+      }
+      if (pToolName !== 'swarm') continue;
       const tcId = String(tc?.id || tc?.toolCallId || '').trim();
       if (tcId && executedToolCallIds.has(tcId)) {
         continue;
@@ -1118,21 +1165,21 @@ export function extractSwarmMetaFromSteps(rawSteps = []) {
     }
   }
 
-  if (!title && killedMap.size === 0) return null;
-  let killedMembers = null;
-  if (killedMap.size > 0) {
-    killedMembers = {};
-    for (const [member, killMs] of killedMap.entries()) {
-      Object.defineProperty(killedMembers, member, {
-        value: killMs,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
+  if (!title && killedMap.size === 0 && workerMap.size === 0 && !selfMemberName && !isWorkerSteps) {
+    return null;
   }
+  const toSafeDict = (map) => {
+    const dict = {};
+    for (const [k, v] of map.entries()) {
+      Object.defineProperty(dict, k, { value: v, enumerable: true, writable: true, configurable: true });
+    }
+    return dict;
+  };
   return {
     ...(title ? { title } : {}),
-    ...(killedMembers ? { killedMembers } : {}),
+    ...(killedMap.size > 0 ? { killedMembers: toSafeDict(killedMap) } : {}),
+    ...(workerMap.size > 0 ? { workerMembers: toSafeDict(workerMap) } : {}),
+    ...(selfMemberName ? { selfMemberName } : {}),
+    ...(isWorkerSteps ? { isWorkerSteps: true } : {}),
   };
 }

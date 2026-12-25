@@ -81,7 +81,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}小时前`,
     dayAgo: (n) => `${n}天前`,
     ranges: { today: '今天', '24h': '近 24h', '5h': '近 5h', '7d': '近 7 天', '14d': '近 14 天', '30d': '近 30 天', all: '全部' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'zh-TW': {
     title: '用量與歷史報表',
@@ -130,7 +130,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}小時前`,
     dayAgo: (n) => `${n}天前`,
     ranges: { today: '今天', '24h': '近 24h', '5h': '近 5h', '7d': '近 7 天', '14d': '近 14 天', '30d': '近 30 天', all: '全部' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'en-US': {
     title: 'Usage & History',
@@ -179,7 +179,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}h ago`,
     dayAgo: (n) => `${n}d ago`,
     ranges: { today: 'Today', '24h': '24h', '5h': '5h', '7d': '7d', '14d': '14d', '30d': '30d', all: 'All' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'ja-JP': {
     title: '使用量と履歴',
@@ -228,7 +228,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}時間前`,
     dayAgo: (n) => `${n}日前`,
     ranges: { today: '今日', '24h': '24h', '5h': '5h', '7d': '7日', '14d': '14日', '30d': '30日', all: '全期間' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'ko-KR': {
     title: '사용량 및 기록',
@@ -277,7 +277,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}시간 전`,
     dayAgo: (n) => `${n}일 전`,
     ranges: { today: '오늘', '24h': '24h', '5h': '5h', '7d': '7일', '14d': '14일', '30d': '30일', all: '전체' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'de-DE': {
     title: 'Nutzung & Verlauf',
@@ -326,7 +326,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `vor ${n}h`,
     dayAgo: (n) => `vor ${n}d`,
     ranges: { today: 'Heute', '24h': '24h', '5h': '5h', '7d': '7T', '14d': '14T', '30d': '30T', all: 'Alle' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'fr-FR': {
     title: 'Utilisation & Historique',
@@ -375,7 +375,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `il y a ${n}h`,
     dayAgo: (n) => `il y a ${n}j`,
     ranges: { today: 'Aujourd.', '24h': '24h', '5h': '5h', '7d': '7j', '14d': '14j', '30d': '30j', all: 'Tout' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'vi-VN': {
     title: 'Mức dùng & Lịch sử',
@@ -424,7 +424,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}g trước`,
     dayAgo: (n) => `${n}ng trước`,
     ranges: { today: 'Hôm nay', '24h': '24h', '5h': '5h', '7d': '7ng', '14d': '14ng', '30d': '30ng', all: 'Tất cả' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'ru-RU': {
     title: 'Расход и история',
@@ -473,7 +473,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}ч назад`,
     dayAgo: (n) => `${n}д назад`,
     ranges: { today: 'Сегодня', '24h': '24ч', '5h': '5ч', '7d': '7д', '14d': '14д', '30d': '30д', all: 'Все' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
   'it-IT': {
     title: 'Utilizzo & Cronologia',
@@ -522,7 +522,7 @@ const CLI_USAGE_RENDER_COPY = Object.freeze({
     hourAgo: (n) => `${n}h fa`,
     dayAgo: (n) => `${n}g fa`,
     ranges: { today: 'Oggi', '24h': '24h', '5h': '5h', '7d': '7g', '14d': '14g', '30d': '30g', all: 'Tutto' },
-    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH' },
+    srcLabels: { cli: 'CLI', standalone: 'App', ide: 'IDE', ssh: 'SSH', cloud: 'Cloud' },
   },
 });
 

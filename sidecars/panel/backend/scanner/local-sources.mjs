@@ -642,7 +642,8 @@ export function resolveMissingLocalHubSummaryId(
   localSummaries,
   requestedConvId,
   forceRefresh = false,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  cloudSummariesObj = null
 ) {
   if (isRemote || !localSummaries?.available) return '';
   const id = String(requestedConvId || '').trim().toLowerCase();
@@ -650,6 +651,14 @@ export function resolveMissingLocalHubSummaryId(
   if (localSummaries.byId?.has(id)) {
     missingHubSummaryProbeMemo.delete(id);
     return '';
+  }
+  if (cloudSummariesObj && typeof cloudSummariesObj === 'object') {
+    for (const key of Object.keys(cloudSummariesObj)) {
+      if (String(key || '').trim().toLowerCase() === id) {
+        missingHubSummaryProbeMemo.delete(id);
+        return '';
+      }
+    }
   }
   if (!forceRefresh) {
     const rec = missingHubSummaryProbeMemo.get(id);
@@ -764,6 +773,58 @@ export function mergeLocalAndHubSummaries(localSummariesObj, hubSummariesObj, mi
       ...(localSum.source && !hubSum.source ? { source: localSum.source } : {}),
       ...(localSum.summary && !hubSum.summary ? { summary: localSum.summary } : {}),
     };
+  }
+  return merged;
+}
+
+/**
+ * 将本地 Language Server `JetboxSubscribeToSummaries({ backend: 2 })` 推送的云端摘要叠加至摘要映射上：
+ * - 当 `cloudSummariesObj` 为空时直接原样返回 `baseSummariesObj`，保持 `localSummaryIndexes` 零拷贝 WeakMap 命中；
+ * - 绝不覆盖已有非云端本地会话摘要，对同 ID 云端摘要优先保留更新的运行状态或修改时间。
+ *
+ * @param {Record<string, object>|null|undefined} baseSummariesObj
+ * @param {Record<string, object>|null|undefined} cloudSummariesObj
+ * @returns {Record<string, object>}
+ */
+export function mergeCloudSummaries(baseSummariesObj, cloudSummariesObj) {
+  const baseObj =
+    baseSummariesObj && typeof baseSummariesObj === 'object' ? baseSummariesObj : {};
+  const cloudEntries =
+    cloudSummariesObj && typeof cloudSummariesObj === 'object'
+      ? Object.entries(cloudSummariesObj)
+      : [];
+  if (cloudEntries.length === 0) {
+    return baseObj;
+  }
+  const merged = { ...baseObj };
+  const keyByLower = new Map();
+  for (const rawKey of Object.keys(merged)) {
+    const lower = String(rawKey || '').trim().toLowerCase();
+    if (lower) keyByLower.set(lower, rawKey);
+  }
+  for (const [cloudRawId, rawCloudSum] of cloudEntries) {
+    const lower = String(cloudRawId || '').trim().toLowerCase();
+    if (!lower || !rawCloudSum || typeof rawCloudSum !== 'object') continue;
+    const cloudSum = rawCloudSum.cloud === true ? rawCloudSum : { ...rawCloudSum, cloud: true };
+    const existingKey = keyByLower.get(lower);
+    const existing = existingKey ? merged[existingKey] : null;
+    if (!existing || typeof existing !== 'object') {
+      merged[cloudRawId] = cloudSum;
+      keyByLower.set(lower, cloudRawId);
+      continue;
+    }
+    if (existing.cloud !== true) continue;
+    const cloudModMs = parseIsoMs(cloudSum.lastModifiedTime || cloudSum.createdTime);
+    const existingModMs = parseIsoMs(existing.lastModifiedTime || existing.createdTime);
+    const cloudRunning = cloudSum.status === 'CASCADE_RUN_STATUS_RUNNING' && !cloudSum.killed;
+    const existingRunning = existing.status === 'CASCADE_RUN_STATUS_RUNNING' && !existing.killed;
+    if (cloudRunning !== existingRunning || cloudModMs >= existingModMs) {
+      merged[existingKey] = {
+        ...existing,
+        ...cloudSum,
+        cloud: true,
+      };
+    }
   }
   return merged;
 }

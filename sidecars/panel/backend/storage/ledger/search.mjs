@@ -101,6 +101,7 @@ export function normalizeSearchAppSource(raw, { allowAll = false } = {}) {
     return 'ide';
   }
   if (s === 'ssh') return 'ssh';
+  if (s === 'cloud') return 'cloud';
   if (s === 'app' || s === 'desktop' || s === 'standalone' || s === 'antigravity') return 'app';
   return allowAll ? 'all' : 'app';
 }
