@@ -629,7 +629,11 @@ test('SegmentedControl variable-width glider snaps cleanly on reveal and glides 
     metric: 'totalTokens',
   });
   queuedRaf?.();
-  assert.equal(stepLineChart.el.querySelector('.trend-peak-pill').classList.contains('is-ready'), true);
+  assert.equal(
+    stepLineChart.el.querySelector('.trend-peak-pill').hasAttribute('hidden'),
+    true,
+    'Cumulative totalTokens line chart hides redundant peak pill'
+  );
   queuedRaf = null;
   stepStage.dispatchEvent({ type: 'mousemove', clientX: 120, clientY: 300 });
   assert.equal(stepTipEl.style.getPropertyValue('--tip-shift'), '0px');
@@ -640,6 +644,23 @@ test('SegmentedControl variable-width glider snaps cleanly on reveal and glides 
   queuedRaf?.();
   assert.equal(stepTipEl.classList.contains('is-tracking'), true);
   assert.equal(stepHoverDot.classList.contains('is-tracking'), true);
+  stepStage.dispatchEvent({ type: 'mouseleave' });
+  assert.equal(
+    stepLineChart.el.querySelector('.trend-peak-pill').hasAttribute('hidden'),
+    true,
+    'Cumulative totalTokens peak pill stays hidden after mouseleave'
+  );
+  queuedRaf = null;
+  stepLineChart.update({
+    steps: [
+      { stepIndex: 1, createdAtMs: 1000, modelShort: 'Gemini', totalTokens: 12000, inputTokens: 8000, cacheReadTokens: 2000, outputTokens: 2000, tokPerSec: 60, ttftSec: 0.4 },
+      { stepIndex: 2, createdAtMs: 2000, modelShort: 'Gemini', totalTokens: 28000, inputTokens: 16000, cacheReadTokens: 8000, outputTokens: 4000, tokPerSec: 75, ttftSec: 0.3 },
+    ],
+    metric: 'context',
+  });
+  queuedRaf?.();
+  assert.equal(stepLineChart.el.querySelector('.trend-peak-pill').hasAttribute('hidden'), false);
+  assert.equal(stepLineChart.el.querySelector('.trend-peak-pill').classList.contains('is-ready'), true);
 
   // High-density 2606-step session downsamples spline cleanly without turning into a 2600-segment wall, while keeping exact peak
   const denseSteps = Array.from({ length: 2606 }, (_, i) => ({
@@ -3134,8 +3155,10 @@ test('StepsDetailView eliminates stacked vertical top gaps across filter toolbar
     'steps-header-right stays visible on Steps tab when export menu is visible'
   );
 
-  // Switching to Summary ('models') tab hides filter toolbar and collapses empty right header container
+  // Switching to Summary ('models') tab keeps .steps-panel as the top chart card (zero header jump) and reveals modelsScroll below it
   uiStore.setState({ stepsSubTab: 'models' }, { sync: true });
+  assert.equal(panelEl.classList.contains('is-summary-top'), true);
+  assert.equal(panelEl.hasAttribute('hidden'), false);
   assert.equal(view.refs.stepsFilterToolbarEl.hasAttribute('hidden'), true);
   assert.equal(view.refs.stepsScroll.el.hasAttribute('hidden'), true);
   assert.equal(view.refs.modelsScroll.el.hasAttribute('hidden'), false);
@@ -3145,9 +3168,14 @@ test('StepsDetailView eliminates stacked vertical top gaps across filter toolbar
     'Empty steps-header-right is hidden on Summary tab so it cannot introduce phantom header row-gap'
   );
 
-  // Compiled CSS bundle guards against stacked top spacing in Classic & Modern UI
+  // Compiled CSS bundle guards against stacked top spacing & tab-switch jumps
   const builtStyles = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
   assert.match(builtStyles, /\.steps-panel\s*\{[^}]*gap:\s*var\(--space-2\);/);
+  assert.match(
+    builtStyles,
+    /\.steps-panel\.is-summary-top\s*\{[^}]*flex:\s*0\s+0\s+auto;/s,
+    'Summary mode keeps the top .steps-panel header united with the chart card so switching tabs never separates or shifts the header'
+  );
   assert.match(builtStyles, /\.steps-panel-header\s*\{[^}]*flex-shrink:\s*0;/);
   assert.match(builtStyles, /\.steps-header-right\[hidden\]/);
   assert.match(builtStyles, /\.table-scroll-host\[hidden\]\s*\{[^}]*display:\s*none\s*!important;/);
@@ -3168,8 +3196,8 @@ test('StepsDetailView eliminates stacked vertical top gaps across filter toolbar
   );
   assert.match(
     builtStyles,
-    /\.models-analytics-pane\s*\{[^}]*padding-top:\s*0;/s,
-    'Baseline models-analytics-pane removes redundant top padding without overriding right scrollbar inset'
+    /\.models-analytics-pane\s*\{[^}]*padding-top:\s*0;[^}]*background:\s*transparent;/s,
+    'Baseline models-analytics-pane uses transparent canvas background without overriding right scrollbar inset'
   );
   assert.doesNotMatch(
     builtStyles,
@@ -3178,8 +3206,42 @@ test('StepsDetailView eliminates stacked vertical top gaps across filter toolbar
   );
   assert.match(
     builtStyles,
-    /\.sstep-card\s*\{[^}]*padding:\s*0\s+2px;/s,
-    'Baseline borderless sstep-card removes stacked vertical card padding above session trend header'
+    /\.sstep-chart-stage\s*\{[^}]*display:\s*grid;/s,
+    'Chart stage stacks line and fit panes in a shared CSS Grid cell for zero-flash directional cross-fade'
+  );
+  assert.match(
+    builtStyles,
+    /\.sstep-svg\s*\{[^}]*height:\s*136px;/s,
+    'Line and fit chart SVGs share a unified 136px canvas height so line mode fills the stage with zero empty bottom gap'
+  );
+  assert.match(
+    builtStyles,
+    /\.sstep-fit-foot\s*\{[^}]*min-height:\s*calc\(18px \* var\(--ui-font-scale, 1\)\);/s,
+    'Fit chart footer matches .trend-x-axis min-height so line and fit panes stay naturally equal height'
+  );
+  const lineSvgEl = view.el.querySelector('.sstep-line-card .sstep-svg');
+  const fitSvgEl = view.el.querySelector('.sstep-fit-card .sstep-fit-svg');
+  assert.match(lineSvgEl?.getAttribute('viewBox') || '', /\s136$/);
+  assert.match(fitSvgEl?.getAttribute('viewBox') || '', /\s136$/);
+  assert.match(
+    builtStyles,
+    /\.smodel-table\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(108px,\s*1fr\)\s+repeat\(6,\s*max-content\);/s,
+    'Model summary table uses automatic max-content column sizing so numeric columns never starve model names'
+  );
+  assert.match(
+    builtStyles,
+    /\.smodel-table-head,\s*\.smodel-card\s*\{[^}]*grid-template-columns:\s*subgrid;/s,
+    'Model summary table header and rows align via CSS subgrid'
+  );
+  assert.match(
+    builtStyles,
+    /\.smodel-table-head\s*\{[^}]*font-size:\s*var\(--fs-base-sm\);[^}]*font-weight:\s*600;[^}]*color:\s*var\(--text-secondary\);/s,
+    'Model summary table header matches .data-table th typography'
+  );
+  assert.match(
+    builtStyles,
+    /\.smodel-card\s*\{[^}]*background:\s*transparent;/s,
+    'Model summary table rows stay borderless and transparent inside their native .panel card'
   );
   assert.match(
     builtStyles,

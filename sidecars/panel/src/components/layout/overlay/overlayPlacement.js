@@ -847,6 +847,52 @@ export function createOverlayPlacement({ capsuleHost, portalHost, capsuleBtn, mu
                 );
               }
             }
+          } else {
+            const modelsPane = popoverEl.querySelector?.('.models-analytics-pane') || null;
+            if (modelsPane && !isInHiddenTree(modelsPane)) {
+              const tableEl = modelsPane.querySelector?.('.smodel-table');
+              const tableWrap =
+                modelsPane.querySelector?.('.smodel-table-wrap') || tableEl?.parentElement;
+              if (tableEl && !tableWrap?.hasAttribute?.('hidden')) {
+                const wrapContentW = tableWrap ? getElementContentWidth(tableWrap) : 0;
+                let naturalTableW = 0;
+                if (tableEl.style) {
+                  const prevW = tableEl.style.width || '';
+                  const prevCols = tableEl.style.gridTemplateColumns || '';
+                  try {
+                    tableEl.style.gridTemplateColumns = 'repeat(7, max-content)';
+                    tableEl.style.width = 'max-content';
+                    const { scaleX: tableScaleX } = getVisualTransformScale(tableEl, popoverEl);
+                    const rawTableRectW = Number(tableEl.getBoundingClientRect?.()?.width || 0);
+                    const unscaledRectW = rawTableRectW > 0 ? rawTableRectW / tableScaleX : 0;
+                    const layoutTableW = Math.max(
+                      Number(tableEl.scrollWidth || 0),
+                      Number(tableEl.offsetWidth || 0)
+                    );
+                    naturalTableW = Math.ceil(Math.max(unscaledRectW, layoutTableW));
+                  } finally {
+                    tableEl.style.width = prevW;
+                    tableEl.style.gridTemplateColumns = prevCols;
+                  }
+                } else {
+                  naturalTableW = Math.ceil(
+                    Number(tableEl.scrollWidth || tableEl.offsetWidth || 0)
+                  );
+                }
+                if (naturalTableW > 0) {
+                  const chromeW =
+                    wrapContentW > 0 && curPopW >= wrapContentW
+                      ? Math.max(24, curPopW - wrapContentW)
+                      : 76;
+                  const summaryAutoW = Math.min(
+                    POPOVER_MAX_AUTO_WIDTH,
+                    maxPopCardW,
+                    naturalTableW + chromeW + 4
+                  );
+                  desiredPopW = Math.max(desiredPopW, summaryAutoW);
+                }
+              }
+            }
           }
         }
       }

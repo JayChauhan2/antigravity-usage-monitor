@@ -548,23 +548,38 @@ test('StepsDetailView integrates single 3-option sub-tab (按轮 / 按步查看 
   assert.equal(view.refs.modelsScroll.el.hasAttribute('hidden'), true);
   assert.equal(view.refs.stepsTbody.children.length, 4);
 
-  // 2) Click 'models' ('总汇总') -> renders StepsSummaryPanel & hides step/turn toolbars and viewports
+  // 2) Click 'models' ('总汇总') -> keeps top .steps-panel card for header + chart & shows model summary .panel below
   subTabBtns[2].dispatchEvent({ type: 'click', stopPropagation() {} });
   await Promise.resolve();
   assert.equal(uiStore.getState().stepsSubTab, 'models');
+  const rootStepsPanel = view.el.querySelector('.steps-panel');
+  assert.equal(rootStepsPanel.classList.contains('is-summary-top'), true);
+  assert.equal(rootStepsPanel.querySelector('.sstep-chart-panel').hasAttribute('hidden'), false);
   assert.equal(view.refs.stepsScroll.el.hasAttribute('hidden'), true);
   assert.equal(view.refs.turnsScroll.el.hasAttribute('hidden'), true);
   assert.equal(view.refs.modelsScroll.el.hasAttribute('hidden'), false);
   assert.equal(view.refs.stepsFilterToolbarEl.hasAttribute('hidden'), true);
   assert.equal(view.refs.stepsModelSelect.el.hasAttribute('hidden'), true);
   assert.equal(view.refs.stepsExportMenu.el.hasAttribute('hidden'), true);
-  assert.ok(view.refs.modelsScroll.el.querySelector('.models-analytics-pane'));
+  const summaryPaneEl = view.refs.modelsScroll.el.querySelector('.models-analytics-pane');
+  assert.ok(summaryPaneEl);
+  const childClasses = summaryPaneEl.children.map((c) => c.className);
+  assert.deepEqual(childClasses, ['panel smodel-section']);
+  const chartModeBtns = view.refs.chartModeSwitch.el.querySelectorAll('.seg-btn');
+  assert.deepEqual(
+    chartModeBtns.map((b) => b.getAttribute('data-seg-value')),
+    ['line', 'fit']
+  );
+  assert.equal(rootStepsPanel.querySelector('.sstep-line-card').hasAttribute('hidden'), false);
+  assert.equal(rootStepsPanel.querySelector('.sstep-fit-card').hasAttribute('hidden'), true);
 
-  // Click 'turns' ('按轮') on the far left -> activates collapsible turn rollup & restores step toolbars
+  // Click 'turns' ('按轮') on the far left -> restores full-height table .panel & collapsible turn rollup
   subTabBtns[0].dispatchEvent({ type: 'click', stopPropagation() {} });
   await Promise.resolve();
 
   assert.equal(uiStore.getState().stepsSubTab, 'turns');
+  assert.equal(rootStepsPanel.classList.contains('is-summary-top'), false);
+  assert.equal(rootStepsPanel.querySelector('.sstep-chart-panel').hasAttribute('hidden'), true);
   assert.equal(subTabBtns[0].classList.contains('is-active'), true);
   assert.equal(view.refs.stepsScroll.el.hasAttribute('hidden'), true);
   assert.equal(view.refs.turnsScroll.el.hasAttribute('hidden'), false);

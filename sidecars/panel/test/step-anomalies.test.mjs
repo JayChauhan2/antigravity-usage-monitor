@@ -907,62 +907,19 @@ test('StepsDetailView total summary cards, session anomaly strip, click-to-filte
     });
     await Promise.resolve();
 
-    // Session-level anomaly strip is visible with timeout tag
-    const stripEl = view.refs.modelsAnomalyStripEl;
-    assert.equal(stripEl.hasAttribute('hidden'), false);
-    assert.match(stripEl.textContent, /异常 2 次.*1 步/);
-
-    // Model summary cards: Pro shows danger anomaly badge + integer 120 tok/s; Flash hides badge + keeps 88.2 tok/s
+    // Summary tab stays clean: no anomaly strip, no inline color dot, no inline anomaly tags in model table
+    assert.equal(view.el.querySelector('.steps-anomaly-strip'), null);
     const cards = view.refs.modelsListEl.querySelectorAll('.smodel-card');
     assert.equal(cards.length, 2);
-    const proBadge = cards[0].querySelector('.smodel-anomaly-tag');
-    const flashBadge = cards[1].querySelector('.smodel-anomaly-tag');
-    assert.equal(proBadge.hasAttribute('hidden'), false);
-    assert.equal(proBadge.textContent, '超时2');
-    assert.equal(proBadge.classList.contains('is-danger'), true);
+    assert.equal(cards[0].querySelector('.smodel-color-dot'), null);
+    assert.equal(cards[0].querySelector('.smodel-anomaly-tag'), null);
+    assert.equal(cards[1].querySelector('.smodel-anomaly-tag'), null);
     assert.match(cards[0].querySelector('.smodel-perf').textContent, /120 tok\/s/);
-    assert.equal(flashBadge.hasAttribute('hidden'), true);
     assert.match(cards[1].querySelector('.smodel-perf').textContent, /88\.2 tok\/s/);
 
-    // Hovering model card anomaly badge opens diagnostic popover with click hint AND suppresses parent card native title tooltip
+    // Domain helper still builds complete per-model anomaly diagnostic payloads
     const modelDiag = buildModelAnomalyDiagnostic(modelBreakdown[0]);
     assert.ok(modelDiag && modelDiag.hint);
-    assert.ok(cards[0].getAttribute('title'), 'Model card has native fit-chart title before hovering anomaly badge');
-    proBadge.onmouseenter();
-    assert.equal(cards[0].getAttribute('title'), null, 'Parent model card native title must be suppressed while hovering anomaly badge');
-    assert.equal(view.refs.anomalyTipEl.hasAttribute('hidden'), false);
-    assert.match(view.refs.anomalyTipEl.querySelector('.step-anomaly-tip-hint').textContent, /按步查看/);
-    proBadge.onmouseleave();
-    assert.ok(cards[0].getAttribute('title'), 'Parent model card native title restores after leaving anomaly badge');
-    assert.equal(view.refs.anomalyTipEl.hasAttribute('hidden'), true);
-
-    // Clicking model card anomaly badge jumps to 'steps', activates anomaly filterbar, and filters to only anomaly step #10
-    proBadge.onclick({ stopPropagation() {} });
-    await Promise.resolve();
-    assert.equal(uiStore.getState().stepsSubTab, 'steps');
-    assert.equal(view.refs.anomalyFilterBarEl.hasAttribute('hidden'), false);
-    assert.equal(view.refs.stepsTbody.children.length, 1);
-    assert.match(view.refs.stepsTbody.children[0].children[0].textContent, /#10/);
-
-    // Clicking "返回全部步骤" restores all rows and hides the filterbar
-    view.refs.anomalyFilterBarEl
-      .querySelector('.steps-anomaly-filter-clear')
-      .dispatchEvent({ type: 'click', stopPropagation() {} });
-    assert.equal(view.refs.anomalyFilterBarEl.hasAttribute('hidden'), true);
-    assert.equal(view.refs.stepsTbody.children.length, 1);
-
-    // Switch back to 'models' and click a session-level anomaly strip category pill -> jumps to 'steps' filtered by kind
-    uiStore.setState({ stepsSubTab: 'models' });
-    await Promise.resolve();
-    const stripTagBtn = stripEl.querySelector('.smodel-anomaly-tag');
-    assert.ok(stripTagBtn, 'Session anomaly strip renders clickable category micro-tag');
-    assert.equal(stripTagBtn.textContent, '超时2');
-    stripTagBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
-    await Promise.resolve();
-    assert.equal(uiStore.getState().stepsSubTab, 'steps');
-    assert.equal(view.refs.anomalyFilterBarEl.hasAttribute('hidden'), false);
-    assert.match(view.refs.anomalyFilterBarEl.textContent, /流空闲 \/ 连接超时/);
-    assert.equal(view.refs.stepsTbody.children.length, 1);
 
     // Line chart (>64 points still renders anomaly ring overlay!) and Fit chart scatter anomaly overlay + hover tooltip linkage
     const manySteps = Array.from({ length: 70 }, (_, idx) => ({
@@ -1048,7 +1005,7 @@ test('Compiled styles.css centers odometer capsule slot text and ships unified b
   assert.match(builtCss, /\.steps-inline-scope-select\s+\.select-trigger,[\s\S]*?border-radius:\s*var\(--radius-pill\)[\s\S]*?var\(--modern-pill-select-bg\)/);
   assert.match(builtCss, /\.step-anomaly-tag\s*\{/);
   assert.match(builtCss, /\.step-anomaly-tip\s*\{/);
-  assert.match(builtCss, /\.steps-anomaly-strip\s*\{/);
+  assert.doesNotMatch(builtCss, /\.steps-anomaly-strip\s*\{/);
   assert.match(builtCss, /\.steps-anomaly-filterbar\s*\{/);
   assert.match(builtCss, /\.sstep-anomaly-dot/);
   assert.match(builtCss, /\.panel\s*>\s*\.table-scroll-host\s*\{[\s\S]*?margin-right:\s*calc\(-1\s*\*\s*var\(--space-5\)\s*\+\s*2px\)/);

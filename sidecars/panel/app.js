@@ -25247,9 +25247,9 @@ let sessionChartUid = 0;
 
 function createSessionLineChart(){
 const DEFAULT_VIEW_W = 460;
-const VIEW_H = 106;
-const TOP_Y = 18;
-const BOTTOM_Y = 94;
+const VIEW_H = 136;
+const TOP_Y = 22;
+const BOTTOM_Y = 126;
 const SPAN_Y = BOTTOM_Y - TOP_Y;
 let viewW = DEFAULT_VIEW_W;
 function resolvePlotBounds(w){
@@ -25606,7 +25606,7 @@ lineTooltipCtrl.hide();
 patchAttr(hoverLine,'hidden',true);
 patchAttr(hoverDot,'hidden',true);
 patchClasses(hoverDot,{'is-tracking': false});
-if(currentMaxVal > 0 && currentPoints.some((p)=> p.valid)){
+if(currentMetric !== 'totalTokens' && currentMaxVal > 0 && currentPoints.some((p)=> p.valid)){
 patchAttr(peakPill,'hidden',false);
 }
 for(const el of tickElsByIdx.values()){
@@ -26341,7 +26341,7 @@ h('span',{text: modelLabelByGroup.get(gk)|| gk}),
 }
 }
 }
-if(peakIdx >= 0 && validPoints.length > 0 && maxVal > 0){
+if(metric !== 'totalTokens' && peakIdx >= 0 && validPoints.length > 0 && maxVal > 0){
 const peakPt = points[peakIdx];
 patchText(
 peakPill,
@@ -26365,7 +26365,7 @@ showHoverAt(hoveredIdx,lastPointer,{forceRefresh: true});
 }
 lastRenderedViewW = viewW;
 }
-return{el: rootEl,update,destroy};
+return{el: rootEl,update,clearHover,destroy};
 }
 return { createSessionLineChart };
 })();
@@ -27683,7 +27683,7 @@ showHoverAt(hoveredIdx,lastFitPointer,{forceRefresh: true});
 }
 lastRenderedViewW = viewW;
 }
-return{el: rootEl,update,destroy};
+return{el: rootEl,update,clearHover,destroy};
 }
 return { createModelFitChart };
 })();
@@ -76941,6 +76941,12 @@ return { createStepTurnRollupList };
 
 // --- src/features/steps/StepsSummaryPanel.js ---
 const { createStepsSummaryPanel } = (() => {
+function getChartModeOptions(){
+return[
+{value: 'line',label: t('steps.lineTitle')},
+{value: 'fit',label: t('steps.fitTitle')},
+];
+}
 function getLineMetricSwitchOptions(){
 return[
 {value: 'totalTokens',label: t('steps.metricTotalTokens')},
@@ -76958,7 +76964,8 @@ return[
 {value: 'cost',label: t('steps.metricCost')},
 ];
 }
-function createStepsSummaryPanel({onChange,onFilterSteps,showAnomalyTip,hideAnomalyTip,onLayoutChange}){
+function createStepsSummaryPanel({onChange,onLayoutChange}){
+let selectedChartMode = 'line';
 let selectedLineModels =['__all__'];
 let selectedLineMetric = 'totalTokens';
 let selectedFitMetric = 'tps';
@@ -76966,9 +76973,10 @@ let fitLockedCascadeId = null;
 let fitLockedModelKeys =[];
 let fitPinnedWhileVisible = false;
 let fitUserPicked = false;
-const lineTitleEl = h('span',{className: 'sstep-card-title',text: t('steps.lineTitle')});
+let isSummaryVisible = false;
+let lastHasMultipleModels = false;
 const lineSummaryBadge = h('span',{
-className: 'cons-badge text-mono',
+className: 'cons-badge sstep-line-badge text-mono',
 text: t('header.convMetaSteps',{count: 0}),
 });
 const lineModelSelect = CustomSelect({
@@ -76978,7 +76986,7 @@ collapseAll: false,
 multiUnit: t('steps.unitModel'),
 modelValue: selectedLineModels,
 placeholder: t('steps.allModels'),
-className: 'sstep-fit-model-select sstep-line-model-select',
+className: 'steps-inline-model-select sstep-line-model-select',
 options:[{value: '__all__',label: t('steps.allModels')}],
 onUpdateModelValue:(nextModels)=>{
 if(!Array.isArray(nextModels)|| nextModels.length === 0)return;
@@ -76996,21 +77004,17 @@ selectedLineMetric = nextMetric;
 onChange();
 },
 });
-const sessionLineChart = createSessionLineChart();
-const sessionLineCard = h('div',{className: 'sstep-card sstep-line-card'},[
-h('div',{className: 'sstep-card-head'},[
-h('div',{className: 'sstep-card-title-group'},[lineTitleEl,lineSummaryBadge]),
-h('div',{className: 'sstep-fit-controls'},[
-lineModelSelect.el,
+const lineControlsEl = h('div',{className: 'sstep-fit-controls sstep-line-controls'},[
 lineMetricSwitch.el,
-]),
-]),
+]);
+const sessionLineChart = createSessionLineChart();
+const sessionLineCard = h('div',{className: 'sstep-chart-pane sstep-line-card'},[
 sessionLineChart.el,
 ]);
-const fitTitleEl = h('span',{className: 'sstep-card-title',text: t('steps.fitTitle')});
 const fitSummaryBadge = h('span',{
-className: 'cons-badge text-mono',
+className: 'cons-badge sstep-fit-badge text-mono',
 text: t('header.convMetaSteps',{count: 0}),
+hidden: true,
 });
 const fitModelSelect = CustomSelect({
 multiple: true,
@@ -77019,7 +77023,7 @@ collapseAll: false,
 multiUnit: t('steps.unitModel'),
 modelValue:['__all__'],
 placeholder: t('steps.selectModel'),
-className: 'sstep-fit-model-select',
+className: 'steps-inline-model-select sstep-fit-model-select',
 options:[{value: '__all__',label: t('steps.allModels')}],
 onUpdateModelValue:(nextModelKeys)=>{
 if(!Array.isArray(nextModelKeys)|| nextModelKeys.length === 0)return;
@@ -77039,55 +77043,194 @@ selectedFitMetric = nextMetric;
 onChange();
 },
 });
+const fitControlsEl = h(
+'div',
+{className: 'sstep-fit-controls sstep-fit-mode-controls',hidden: true},
+[fitMetricSwitch.el]
+);
 const modelFitChart = createModelFitChart();
-const modelFitCard = h('div',{className: 'sstep-card sstep-fit-card'},[
-h('div',{className: 'sstep-card-head'},[
-h('div',{className: 'sstep-card-title-group'},[fitTitleEl,fitSummaryBadge]),
-h('div',{className: 'sstep-fit-controls'},[fitModelSelect.el,fitMetricSwitch.el]),
-]),
+const modelFitCard = h('div',{className: 'sstep-chart-pane sstep-fit-card',hidden: true},[
 modelFitChart.el,
 ]);
+const MODE_TRANSITION_MS = 230;
+let modeTransitionTimer = 0;
+let transitionLeavingEl = null;
+function clearModeTransitionClasses(){
+const clearPane ={
+'is-entering-right': false,
+'is-entering-left': false,
+'is-leaving-left': false,
+'is-leaving-right': false,
+};
+const clearCtrl ={
+'is-mode-entering-right': false,
+'is-mode-entering-left': false,
+};
+patchClasses(sessionLineCard,clearPane);
+patchClasses(modelFitCard,clearPane);
+patchClasses(lineSummaryBadge,clearCtrl);
+patchClasses(fitSummaryBadge,clearCtrl);
+patchClasses(lineControlsEl,clearCtrl);
+patchClasses(fitControlsEl,clearCtrl);
+patchClasses(lineModelSelect.el,clearCtrl);
+patchClasses(fitModelSelect.el,clearCtrl);
+}
+function syncChartModeVisibility(){
+const isFit = selectedChartMode === 'fit';
+const showLineModel = isSummaryVisible && lastHasMultipleModels && !isFit;
+const showFitModel = isSummaryVisible && lastHasMultipleModels && isFit;
+patchAttr(lineSummaryBadge,'hidden',isFit);
+patchAttr(fitSummaryBadge,'hidden',!isFit);
+patchAttr(lineControlsEl,'hidden',isFit);
+patchAttr(fitControlsEl,'hidden',!isFit);
+patchAttr(lineModelSelect.el,'hidden',!showLineModel);
+patchAttr(fitModelSelect.el,'hidden',!showFitModel);
+patchAttr(sessionLineCard,'hidden',isFit && transitionLeavingEl !== sessionLineCard);
+patchAttr(modelFitCard,'hidden',!isFit && transitionLeavingEl !== modelFitCard);
+if(!showLineModel)lineModelSelect.close();
+if(!showFitModel)fitModelSelect.close();
+}
+function setVisible(visible){
+isSummaryVisible = Boolean(visible);
+if(!isSummaryVisible){
+finishModeTransition();
+} else{
+syncChartModeVisibility();
+}
+}
+function finishModeTransition(){
+if(modeTransitionTimer){
+clearTimeout(modeTransitionTimer);
+modeTransitionTimer = 0;
+}
+transitionLeavingEl = null;
+clearModeTransitionClasses();
+syncChartModeVisibility();
+}
+const chartModeSwitch = SegmentedControl({
+ariaLabel: t('steps.tabModels'),
+modelValue: selectedChartMode,
+options: getChartModeOptions(),
+onUpdateModelValue:(nextMode)=>{
+if(nextMode !== 'line' && nextMode !== 'fit')return;
+if(nextMode === selectedChartMode)return;
+const isForward = selectedChartMode === 'line' && nextMode === 'fit';
+const leavingCard = isForward ? sessionLineCard : modelFitCard;
+const enteringCard = isForward ? modelFitCard : sessionLineCard;
+const enteringBadge = isForward ? fitSummaryBadge : lineSummaryBadge;
+const enteringControls = isForward ? fitControlsEl : lineControlsEl;
+const enteringModelSelect = isForward ? fitModelSelect : lineModelSelect;
+const enteringSwitch = isForward ? fitMetricSwitch : lineMetricSwitch;
+if(modeTransitionTimer){
+clearTimeout(modeTransitionTimer);
+modeTransitionTimer = 0;
+}
+clearModeTransitionClasses();
+if(isForward){
+sessionLineChart.clearHover?.();
+} else{
+modelFitChart.clearHover?.();
+}
+selectedChartMode = nextMode;
+chartModeSwitch.setValue(nextMode);
+if(canAnimateChartInBrowser()){
+transitionLeavingEl = leavingCard;
+syncChartModeVisibility();
+enteringSwitch.refs.refreshGlider?.();
+onChange({skipChartMorph: true});
+patchClasses(leavingCard,{
+'is-leaving-left': isForward,
+'is-leaving-right': !isForward,
+});
+patchClasses(enteringCard,{
+'is-entering-right': isForward,
+'is-entering-left': !isForward,
+});
+patchClasses(enteringBadge,{
+'is-mode-entering-right': isForward,
+'is-mode-entering-left': !isForward,
+});
+patchClasses(enteringControls,{
+'is-mode-entering-right': isForward,
+'is-mode-entering-left': !isForward,
+});
+if(!enteringModelSelect.el.hasAttribute('hidden')){
+patchClasses(enteringModelSelect.el,{
+'is-mode-entering-right': isForward,
+'is-mode-entering-left': !isForward,
+});
+}
+modeTransitionTimer = setTimeout(finishModeTransition,MODE_TRANSITION_MS);
+} else{
+transitionLeavingEl = null;
+syncChartModeVisibility();
+enteringSwitch.refs.refreshGlider?.();
+onChange({skipChartMorph: true});
+}
+},
+});
+const chartStageEl = h('div',{className: 'sstep-chart-stage'},[
+sessionLineCard,
+modelFitCard,
+]);
+const chartPanel = h('div',{className: 'sstep-chart-panel'},[
+h('div',{className: 'panel-header sstep-chart-panel-head'},[
+h('div',{className: 'sstep-chart-head-left'},[
+chartModeSwitch.el,
+lineSummaryBadge,
+fitSummaryBadge,
+]),
+lineControlsEl,
+fitControlsEl,
+]),
+chartStageEl,
+]);
 const modelsSectionTitleEl = h('span',{
-className: 'sstep-card-title',
+className: 'panel-title',
 text: t('steps.modelsTitle'),
 });
 const modelsSummaryMeta = h('span',{
-className: 'cons-badge text-mono',
+className: 'panel-meta text-mono',
 text: t('cons.callsCount',{calls: 0}),
 });
-const modelsAnomalyMetaEl = h('button',{
-type: 'button',
-className: 'steps-anomaly-strip-meta text-mono',
-onclick:()=>{
-hideAnomalyTip();
-onFilterSteps(['__all__'],'');
-},
-});
-const modelsAnomalyTagsEl = h('div',{className: 'steps-anomaly-strip-tags'});
-const modelsAnomalyStripEl = h(
-'div',
-{className: 'steps-anomaly-strip',hidden: true},
-[modelsAnomalyMetaEl,modelsAnomalyTagsEl]
-);
-let lastAnomalyStripSig = '';
 const modelsEmptyEl = h('div',{
 className: 'smodel-empty text-muted',
 text: t('steps.modelsEmpty'),
 });
-const modelsListEl = h('div',{className: 'smodel-list'});
-const modelsSummarySection = h('div',{className: 'smodel-section'},[
-h('div',{className: 'smodel-section-head'},[modelsSectionTitleEl,modelsSummaryMeta]),
-modelsAnomalyStripEl,
-modelsEmptyEl,
+const thModelEl = h('span',{className: 'smodel-col-model',role: 'columnheader',text: t('stepCol.model.th')});
+const thCallsEl = h('span',{className: 'is-right',role: 'columnheader',text: t('cons.modelsSortCalls')});
+const thTokensEl = h('span',{className: 'is-right',role: 'columnheader',text: t('cons.modelsSortTokens')});
+const thSpeedEl = h('span',{className: 'is-right',role: 'columnheader',text: t('cons.modelsSortSpeed')});
+const thTtftEl = h('span',{className: 'is-right',role: 'columnheader',text: t('stepCol.ttft.th')});
+const thCacheEl = h('span',{className: 'is-right',role: 'columnheader',text: t('stepCol.cache.th')});
+const thCostEl = h('span',{className: 'is-right',role: 'columnheader',text: t('stepCol.cost.th')});
+const modelsListEl = h('div',{className: 'smodel-list',role: 'rowgroup'});
+const modelsTableEl = h('div',{className: 'smodel-table',role: 'table'},[
+h('div',{className: 'smodel-table-head',role: 'row'},[
+thModelEl,
+thCallsEl,
+thTokensEl,
+thSpeedEl,
+thTtftEl,
+thCacheEl,
+thCostEl,
+]),
 modelsListEl,
 ]);
+const modelsTableWrapEl = h('div',{className: 'smodel-table-wrap',hidden: true},[
+modelsTableEl,
+]);
+const modelsSummarySection = h('div',{className: 'panel smodel-section'},[
+h('div',{className: 'panel-header smodel-section-head'},[
+modelsSectionTitleEl,
+modelsSummaryMeta,
+]),
+modelsEmptyEl,
+modelsTableWrapEl,
+]);
 const modelsAnalyticsPane = h('div',{className: 'table-viewport models-analytics-pane'},[
-sessionLineCard,
-modelFitCard,
 modelsSummarySection,
 ]);
-const onModelsPaneScroll =()=> hideAnomalyTip();
-modelsAnalyticsPane.addEventListener('scroll',onModelsPaneScroll,{passive: true});
 const modelsScroll = CustomScrollbar({
 contentEl: modelsAnalyticsPane,
 className: 'table-scroll-host',
@@ -77096,68 +77239,41 @@ modelsScroll.el.setAttribute('hidden','');
 let cachedChronoSrc = null;
 let cachedChronoMerged = false;
 let cachedChronoOut =[];
-let fallbackStats = null;
-let fallbackMissSummary = null;
+let fallbackTtftCache = null;
 function getMemoizedChronoSteps(steps,isMergedMultiAgents){
 if(cachedChronoSrc === steps && cachedChronoOut.length === steps.length && cachedChronoMerged === isMergedMultiAgents){
 return cachedChronoOut;
 }
 cachedChronoSrc = steps;
-fallbackStats = null;
-fallbackMissSummary = null;
+fallbackTtftCache = null;
 cachedChronoMerged = isMergedMultiAgents;
 cachedChronoOut = toChronologicalSteps(steps,isMergedMultiAgents);
 return cachedChronoOut;
 }
-function getFallbackStats(chronoSteps,locale){
-if(fallbackStats?.steps === chronoSteps && fallbackStats.locale === locale)return fallbackStats;
-const stepTtftFallbackMap = new Map();
-let stepAnomalyByGroup = null;
+function getFallbackTtftMap(chronoSteps){
+if(fallbackTtftCache?.steps === chronoSteps)return fallbackTtftCache.map;
+const map = new Map();
 for(const st of chronoSteps){
 if(!st.isCompactionStep && !st.isFailedAttemptStep && Number.isFinite(st.ttftSec)&& st.ttftSec >= 0){
 const gk = getStepModelGroupKey(st);
-const prev = stepTtftFallbackMap.get(gk)||{sum: 0,count: 0};
+const prev = map.get(gk)||{sum: 0,count: 0};
 prev.sum += Number(st.ttftSec);
 prev.count += 1;
-stepTtftFallbackMap.set(gk,prev);
-}
-const a = st?.anomaly;
-if(!a || !(Number(a.count)> 0))continue;
-if(!stepAnomalyByGroup)stepAnomalyByGroup = new Map();
-const gk = getStepModelGroupKey(st);
-let acc = stepAnomalyByGroup.get(gk);
-if(!acc){
-acc ={
-anomalySteps: 0,
-anomalyCount: 0,
-anomalyDangerCount: 0,
-anomalyTotalDelaySec: 0,
-anomalyByKind:{},
-};
-stepAnomalyByGroup.set(gk,acc);
-}
-acc.anomalySteps += 1;
-acc.anomalyCount += Number(a.count)|| 0;
-if(a.severity === 'danger')acc.anomalyDangerCount += 1;
-acc.anomalyTotalDelaySec += Number(a.totalDelaySec)|| 0;
-if(a.kinds && typeof a.kinds === 'object'){
-for(const[k,cnt]of Object.entries(a.kinds)){
-const n = Math.max(0,Number(cnt || 0));
-if(n > 0)acc.anomalyByKind[k]=(acc.anomalyByKind[k]|| 0)+ n;
+map.set(gk,prev);
 }
 }
+fallbackTtftCache ={steps: chronoSteps,map};
+return map;
 }
-fallbackStats ={steps: chronoSteps,locale,stepTtftFallbackMap,stepAnomalyByGroup};
-return fallbackStats;
-}
-function render({steps,isMergedMultiAgents,models,activeModelSource,availableModelKeys,hasMultipleModels,modelSelectOptions,modelColorByGroup,showAgentPrefix,displaySettings,locale,cacheMissSummary = null,currencyOpts = null,skipChartMorph = false}){
+function render({steps,isMergedMultiAgents,models,activeModelSource,availableModelKeys,hasMultipleModels,modelSelectOptions,modelColorByGroup,showAgentPrefix,displaySettings,locale,skipChartMorph = false,syncLayoutBeforeCharts = false}){
 const chronoSteps = getMemoizedChronoSteps(steps,isMergedMultiAgents);
 const displayModels = mergeModelsByDisplayName(models,displaySettings,{fallback: '—'});
 const needTtftFallback = models.some((m)=> m && m.avgTtftSec == null);
-const needStepAnomalyFallback = displayModels.every((m)=> !(Number(m?.anomalyCount)> 0));
-const fallback = needTtftFallback || needStepAnomalyFallback ? getFallbackStats(chronoSteps,locale): null;
-const stepTtftFallbackMap = needTtftFallback ? fallback.stepTtftFallbackMap : new Map();
-const stepAnomalyByGroup = needStepAnomalyFallback ? fallback.stepAnomalyByGroup : null;
+const stepTtftFallbackMap = needTtftFallback ? getFallbackTtftMap(chronoSteps): new Map();
+isSummaryVisible = true;
+lastHasMultipleModels = Boolean(hasMultipleModels);
+syncChartModeVisibility();
+const isFitMode = selectedChartMode === 'fit';
 
 selectedLineModels = normalizeMultiModelSelection(
 selectedLineModels,
@@ -77179,7 +77295,6 @@ fitLockedModelKeys =[defaultActiveModelKey];
 fitLockedModelKeys = sanitizedLocked;
 }
 if(availableModelKeys.size > 0)fitPinnedWhileVisible = true;
-patchAttr(lineModelSelect.el,'hidden',!hasMultipleModels);
 if(hasMultipleModels){
 lineModelSelect.setProps({
 modelValue: selectedLineModels,
@@ -77190,17 +77305,6 @@ multiUnit: t('steps.unitModel'),
 } else{
 lineModelSelect.close();
 }
-const lineRes = sessionLineChart.update({
-steps: chronoSteps,
-modelGroupKey: selectedLineModels[0]|| '__all__',
-modelGroupKeys: selectedLineModels,
-modelColorByGroup,
-metric: selectedLineMetric,
-showAgentPrefix,
-displaySettings,
-_skipMorph: Boolean(skipChartMorph),
-});
-patchText(lineSummaryBadge,lineRes.summaryBadge);
 const effectiveFitModelKeys =
 availableModelKeys.size === 0
 ?['__all__']
@@ -77209,7 +77313,6 @@ availableModelKeys.size === 0
 : fitLockedModelKeys.length > 0
 ? fitLockedModelKeys
 :[defaultActiveModelKey];
-patchAttr(fitModelSelect.el,'hidden',!hasMultipleModels);
 if(hasMultipleModels){
 fitModelSelect.setProps({
 modelValue: effectiveFitModelKeys,
@@ -77220,59 +77323,11 @@ multiUnit: t('steps.unitModel'),
 } else{
 fitModelSelect.close();
 }
-const fitRes = modelFitChart.update({
-steps: chronoSteps,
-modelGroupKey: effectiveFitModelKeys[0]|| '__all__',
-modelGroupKeys: effectiveFitModelKeys,
-modelColorByGroup,
-metric: selectedFitMetric,
-showAgentPrefix,
-displaySettings,
-_skipMorph: Boolean(skipChartMorph),
-});
-patchText(fitSummaryBadge,fitRes.summaryBadge);
 
-const resolveEffectiveAnomalyModel =(m)=>{
-if(Number(m?.anomalyCount)> 0 || !stepAnomalyByGroup)return m;
-const gk = getStepModelGroupKey(m);
-const groupKeys =
-Array.isArray(m.sourceLabels)&& m.sourceLabels.length > 0
-? Array.from(new Set(m.sourceLabels.map((lbl)=> getStepModelGroupKey({label: lbl}))))
-:[gk];
-let anomalySteps = 0;
-let anomalyCount = 0;
-let anomalyDangerCount = 0;
-let anomalyTotalDelaySec = 0;
-const anomalyByKind ={};
-for(const key of groupKeys){
-const hit = stepAnomalyByGroup.get(key);
-if(!hit)continue;
-anomalySteps += hit.anomalySteps;
-anomalyCount += hit.anomalyCount;
-anomalyDangerCount += hit.anomalyDangerCount;
-anomalyTotalDelaySec += hit.anomalyTotalDelaySec;
-for(const[k,cnt]of Object.entries(hit.anomalyByKind)){
-anomalyByKind[k]=(anomalyByKind[k]|| 0)+ cnt;
-}
-}
-if(anomalyCount <= 0)return m;
-return{
-...m,
-anomalySteps,
-anomalyCount,
-anomalyDangerCount,
-anomalyTotalDelaySec: +anomalyTotalDelaySec.toFixed(1),
-anomalyByKind,
-};
-};
 let sumCalls = 0;
 let sumTokens = 0;
 let sumCost = 0;
 let sumUnpriced = 0;
-let sumAnomalyCount = 0;
-let sumAnomalySteps = 0;
-const sumAnomalyByKind ={};
-const effectiveAnomalyModels = new Map();
 for(const m of displayModels){
 sumCalls += Math.max(0,Number(m.calls || 0));
 sumTokens += Math.max(0,Number(m.totalTokens || 0));
@@ -77280,106 +77335,15 @@ sumUnpriced += Math.max(0,Number(m.unpricedCalls || 0));
 if(Number.isFinite(Number(m.costUsd))){
 sumCost += Math.max(0,Number(m.costUsd));
 }
-const effM = resolveEffectiveAnomalyModel(m);
-effectiveAnomalyModels.set(m,effM);
-const anomSum = resolveModelAnomalySummary(effM);
-if(anomSum){
-sumAnomalyCount += anomSum.count;
-sumAnomalySteps += anomSum.steps;
-for(const[k,v]of anomSum.entries){
-sumAnomalyByKind[k]=(sumAnomalyByKind[k]|| 0)+ v;
-}
-}
-}
-const effectiveCacheMissSummary =
-cacheMissSummary && Number.isFinite(Number(cacheMissSummary.totalCount))
-? cacheMissSummary
-: activeModelSource?.cacheMissSummary && Number.isFinite(Number(activeModelSource.cacheMissSummary.totalCount))
-? activeModelSource.cacheMissSummary
-:(fallbackMissSummary ??= summarizeStepListCacheMisses(chronoSteps));
-const hasAnomalies = sumAnomalyCount > 0;
-const hasCacheMisses = Boolean(
-effectiveCacheMissSummary && Number(effectiveCacheMissSummary.totalCount)> 0
-);
-if(hasAnomalies || hasCacheMisses){
-patchAttr(modelsAnomalyStripEl,'hidden',false);
-patchAttr(modelsAnomalyMetaEl,'hidden',!hasAnomalies);
-const sortedKinds = hasAnomalies
-? Object.entries(sumAnomalyByKind)
-.filter(([,v])=> v > 0)
-.sort((a,b)=> b[1]- a[1])
-:[];
-const hasDangerKind = sortedKinds.some(
-([kind])=> kind === 'rate_limit' || kind === 'auth_or_model'
-);
-patchClasses(modelsAnomalyStripEl,{'has-danger': hasDangerKind});
-const cacheReasonsSig = hasCacheMisses && Array.isArray(effectiveCacheMissSummary.byReason)
-? effectiveCacheMissSummary.byReason
-.map((r)=> `${r.kind}=${r.count}:${r.penaltyUsd}:${r.missedTokens}`)
-.join(',')
-: '';
-const cacheSig = hasCacheMisses
-? `${effectiveCacheMissSummary.totalCount}:${effectiveCacheMissSummary.totalPenaltyUsd}:${effectiveCacheMissSummary.totalMissedTokens}:${cacheReasonsSig}:${currencyOpts?.displayCurrency || ''}:${currencyOpts?.fxStatus?.fetchedAtMs || 0}`
-: '';
-const stripSig = `${locale}:${getEffectiveTokenUnitSig(locale)}:${sumAnomalyCount}:${sumAnomalySteps}:${sortedKinds.map(([k,v])=> `${k}=${v}`).join(',')}|${cacheSig}`;
-if(stripSig !== lastAnomalyStripSig){
-lastAnomalyStripSig = stripSig;
-if(hasAnomalies){
-patchText(
-modelsAnomalyMetaEl,
-t('steps.anomalySummaryMeta',{count: sumAnomalyCount,steps: sumAnomalySteps})
-);
-}
-while(modelsAnomalyTagsEl.firstChild){
-modelsAnomalyTagsEl.removeChild(modelsAnomalyTagsEl.firstChild);
-}
-for(const[kind,cnt]of sortedKinds){
-const isDanger = kind === 'rate_limit' || kind === 'auth_or_model';
-const btn = h('button',{
-type: 'button',
-className: `step-anomaly-tag smodel-anomaly-tag text-mono${isDanger ? ' is-danger' : ''}`,
-text: formatAnomalyTagText(kind,cnt),
-title: `${formatAnomalyKindLabel(kind)} · ${t('steps.anomalyModelClickHint')}`,
-onclick:()=>{
-hideAnomalyTip();
-onFilterSteps(['__all__'],kind);
-},
-});
-modelsAnomalyTagsEl.appendChild(btn);
-}
-if(hasCacheMisses){
-const cacheMissBtn = h('button',{
-type: 'button',
-className: 'step-anomaly-tag smodel-anomaly-tag is-cache-miss text-mono',
-text: formatAnomalyTagText('cache_miss',effectiveCacheMissSummary.totalCount),
-onclick:()=>{
-hideAnomalyTip();
-onFilterSteps(['__all__'],'cache_miss');
-},
-});
-const showCacheMissTip =()=>{
-const diag = buildCacheMissSummaryDiagnostic(effectiveCacheMissSummary,currencyOpts);
-if(diag)showAnomalyTip(cacheMissBtn,diag);
-};
-cacheMissBtn.onmouseenter = showCacheMissTip;
-cacheMissBtn.onfocus = showCacheMissTip;
-cacheMissBtn.onmouseleave = hideAnomalyTip;
-cacheMissBtn.onblur = hideAnomalyTip;
-modelsAnomalyTagsEl.appendChild(cacheMissBtn);
-}
-}
-} else{
-lastAnomalyStripSig = '';
-patchAttr(modelsAnomalyStripEl,'hidden',true);
 }
 if(displayModels.length === 0){
 patchText(modelsSummaryMeta,t('cons.callsCount',{calls: 0}));
 } else{
+const isAllUnpricedSum = sumCalls > 0 && sumUnpriced >= sumCalls && !(sumCost > 0);
 const modelCountPart =
 displayModels.length > 1
 ? t('steps.modelsSummaryPrefix',{count: displayModels.length})
 : '';
-const isAllUnpricedSum = sumCalls > 0 && sumUnpriced >= sumCalls && !(sumCost > 0);
 patchText(
 modelsSummaryMeta,
 `${modelCountPart}${t('cons.callsCount',{calls: sumCalls})} · ${formatTokens(sumTokens)} · ${formatUsd(
@@ -77391,9 +77355,10 @@ precise: sumCost > 0 && sumCost < 0.1,
 );
 }
 patchAttr(modelsEmptyEl,'hidden',displayModels.length > 0);
-patchAttr(modelsListEl,'hidden',displayModels.length === 0);
-const isFitPooledAll = effectiveFitModelKeys.includes('__all__');
-const fitActiveKeySet = new Set(isFitPooledAll ?[]: effectiveFitModelKeys);
+patchAttr(modelsTableWrapEl,'hidden',displayModels.length === 0);
+const activeChartSelection = isFitMode ? effectiveFitModelKeys : selectedLineModels;
+const isActiveChartPooledAll = activeChartSelection.includes('__all__');
+const activeChartKeySet = new Set(isActiveChartPooledAll ?[]: activeChartSelection);
 patchKeyedList(modelsListEl,displayModels,{
 keyFn:(m)=> m.displayText || m.label || m.shortName,
 sigFn:(m)=>{
@@ -77409,113 +77374,44 @@ const cardGroupKeys =
 Array.isArray(m.sourceLabels)&& m.sourceLabels.length > 0
 ? m.sourceLabels.map((lbl)=> getStepModelGroupKey({label: lbl}))
 :[gk];
-const isActiveFit =
-hasMultipleModels && cardGroupKeys.some((k)=> fitActiveKeySet.has(k));
-const effM = effectiveAnomalyModels.get(m)|| m;
-const anomSum = resolveModelAnomalySummary(effM);
-const anomSig = anomSum
-? `${anomSum.count}:${anomSum.steps}:${anomSum.primaryKind}:${anomSum.severity}:${anomSum.totalDelaySec}`
-: '';
-return `${locale}:${m.displayText}:${m.displayTitle}:${m.calls}:${sumCalls}:${sumTokens}:${displayModels.length}:${m.avgTokPerSec}:${avgTtft}:${m.cacheHitPct}:${m.inputTokens}:${m.cacheReadTokens}:${m.thinkingTokens}:${m.responseTokens}:${m.totalTokens}:${m.costUsd}:${m.unpricedCalls}:${isActiveFit}:${hasMultipleModels}:${anomSig}`;
+const isActiveFocus =
+hasMultipleModels && cardGroupKeys.some((k)=> activeChartKeySet.has(k));
+return `${locale}:${selectedChartMode}:${m.displayText}:${m.displayTitle}:${m.calls}:${sumCalls}:${sumTokens}:${displayModels.length}:${m.avgTokPerSec}:${avgTtft}:${m.cacheHitPct}:${m.inputTokens}:${m.cacheReadTokens}:${m.thinkingTokens}:${m.responseTokens}:${m.totalTokens}:${m.costUsd}:${m.unpricedCalls}:${isActiveFocus}:${hasMultipleModels}`;
 },
 createRow:()=>{
-const nameEl = h('strong',{className: 'cons-row-title-text smodel-name'});
-const anomalyTagEl = h('span',{
-className: 'step-anomaly-tag smodel-anomaly-tag text-mono',
-title: '',
-hidden: true,
-});
-const titleWrapEl = h('strong',{className: 'cons-row-title smodel-ident'},[
+const nameEl = h('span',{className: 'smodel-name'});
+const identEl = h('div',{className: 'smodel-ident smodel-col-model',role: 'cell'},[
 nameEl,
-anomalyTagEl,
 ]);
-const pctBadgeEl = h('span',{className: 'cons-share-pill text-mono',text: '0%'});
-const tokEl = h('span',{className: 'cons-row-tok smodel-tok text-mono'});
-const costEl = h('strong',{className: 'cons-row-cost smodel-cost text-mono'});
-const segBar = createFourSegmentBar();
-segBar.el.classList.add('smodel-seg-bar');
-const inLbl = h('span',{text: t('cons.footInput')});
-const cacheLbl = h('span',{text: t('cons.footCache')});
-const thinkLbl = h('span',{text: t('cons.footThinking')});
-const outLbl = h('span',{text: t('cons.footOutput')});
-const callsLbl = h('span',{text: t('cons.footCalls')});
-const inVal = h('strong',{className: 'text-mono'});
-const cacheVal = h('strong',{className: 'text-mono'});
-const thinkVal = h('strong',{className: 'text-mono'});
-const outVal = h('strong',{className: 'text-mono'});
-const callsVal = h('strong',{className: 'text-mono'});
-const footEl = h('div',{className: 'cons-item-foot smodel-foot'},[
-h('span',{className: 'legend-left'},[
-h('span',{className: 'dot-swatch seg-input'}),
-inLbl,
-inVal,
-]),
-h('span',{className: 'legend-left'},[
-h('span',{className: 'dot-swatch seg-cached'}),
-cacheLbl,
-cacheVal,
-]),
-h('span',{className: 'legend-left'},[
-h('span',{className: 'dot-swatch seg-thinking'}),
-thinkLbl,
-thinkVal,
-]),
-h('span',{className: 'legend-left'},[
-h('span',{className: 'dot-swatch seg-output'}),
-outLbl,
-outVal,
-]),
-h('span',{className: 'legend-left'},[callsLbl,callsVal]),
-]);
-const perfEl = h('span',{className: 'cons-model-perf-main smodel-perf text-mono'});
-const unitCostEl = h('span',{
-className: 'cons-model-unit-cost smodel-unit-cost text-mono',
-hidden: true,
-});
-const perfFootEl = h('div',{className: 'cons-model-perf-foot smodel-perf-foot'},[
-perfEl,
-unitCostEl,
-]);
-const cardEl = h('div',{className: 'cons-item-row smodel-card'},[
-h('div',{className: 'panel-header smodel-head'},[
-titleWrapEl,
-h('span',{className: 'cons-row-metrics smodel-totals'},[
-pctBadgeEl,
-tokEl,
-costEl,
-]),
-]),
-segBar.el,
-footEl,
-perfFootEl,
+const callsCellEl = h('span',{className: 'is-right smodel-calls text-mono',role: 'cell'});
+const tokCellEl = h('span',{className: 'is-right smodel-tok text-mono',role: 'cell'});
+const speedCellEl = h('span',{className: 'is-right smodel-perf text-mono',role: 'cell'});
+const ttftCellEl = h('span',{className: 'is-right smodel-ttft text-mono',role: 'cell'});
+const cacheCellEl = h('span',{className: 'is-right smodel-cache text-mono',role: 'cell'});
+const costCellEl = h('span',{className: 'is-right smodel-cost text-mono',role: 'cell'});
+const rowEl = h('div',{className: 'smodel-card',role: 'row'},[
+identEl,
+callsCellEl,
+tokCellEl,
+speedCellEl,
+ttftCellEl,
+cacheCellEl,
+costCellEl,
 ]);
 return{
-el: cardEl,
+el: rowEl,
 refs:{
 nameEl,
-pctBadgeEl,
-anomalyTagEl,
-tokEl,
-costEl,
-segBar,
-perfEl,
-unitCostEl,
-inLbl,
-cacheLbl,
-thinkLbl,
-outLbl,
-callsLbl,
-inVal,
-cacheVal,
-thinkVal,
-outVal,
-callsVal,
-cardTitle: '',
-isHoveringAnomaly: false,
+callsCellEl,
+tokCellEl,
+speedCellEl,
+ttftCellEl,
+cacheCellEl,
+costCellEl,
 },
 };
 },
-updateRow:(refs,m,_idx,cardEl)=>{
+updateRow:(refs,m,_idx,rowEl)=>{
 const gk = getStepModelGroupKey(m);
 const cardGroupKeys =
 Array.isArray(m.sourceLabels)&& m.sourceLabels.length > 0
@@ -77528,36 +77424,6 @@ const dispTitle = m.displayTitle || dispText;
 patchText(refs.nameEl,dispText);
 patchAttr(refs.nameEl,'title',dispTitle);
 const calls = Math.max(0,Number(m.calls || 0));
-const effM = effectiveAnomalyModels.get(m)|| m;
-const anomSum = resolveModelAnomalySummary(effM);
-patchAttr(refs.anomalyTagEl,'hidden',!anomSum);
-if(anomSum){
-patchText(refs.anomalyTagEl,anomSum.tagText);
-patchClasses(refs.anomalyTagEl,{'is-danger': anomSum.severity === 'danger'});
-patchAttr(refs.anomalyTagEl,'title','');
-refs.anomalyTagEl.onmouseenter =()=>{
-refs.isHoveringAnomaly = true;
-patchAttr(cardEl,'title',null);
-showAnomalyTip(refs.anomalyTagEl,buildModelAnomalyDiagnostic(effM));
-};
-refs.anomalyTagEl.onmouseleave =()=>{
-refs.isHoveringAnomaly = false;
-patchAttr(cardEl,'title',refs.cardTitle || null);
-hideAnomalyTip();
-};
-refs.anomalyTagEl.onclick =(e)=>{
-e?.stopPropagation?.();
-refs.isHoveringAnomaly = false;
-patchAttr(cardEl,'title',refs.cardTitle || null);
-hideAnomalyTip();
-onFilterSteps(hasMultipleModels ?[...cardGroupKeys]:['__all__'],'');
-};
-} else{
-refs.isHoveringAnomaly = false;
-refs.anomalyTagEl.onmouseenter = null;
-refs.anomalyTagEl.onmouseleave = null;
-refs.anomalyTagEl.onclick = null;
-}
 const inTok = Math.max(0,Number(m.inputTokens || 0));
 const cacheTok = Math.max(0,Number(m.cacheReadTokens || 0));
 const outTok = Math.max(0,Number(m.outputTokens || 0));
@@ -77569,26 +77435,9 @@ m.responseTokens != null
 const modelTok = Math.max(0,Number(m.totalTokens || 0));
 const tokSharePct =
 sumTokens > 0 ?(modelTok / sumTokens)* 100 : sumCalls > 0 ?(calls / sumCalls)* 100 : 0;
-patchText(refs.pctBadgeEl,formatPctNumber(tokSharePct,{withSymbol: true}));
-patchText(refs.tokEl,formatTokensPrecise(modelTok));
 const costNum = Number(m.costUsd || 0);
 const isAllUnpriced =
 calls > 0 && Number(m.unpricedCalls || 0)>= calls && !(costNum > 0);
-patchText(
-refs.costEl,
-formatUsd(isAllUnpriced ? null : costNum,{precise: costNum > 0 && costNum < 0.1})
-);
-const scaleRatio =
-displayModels.length > 1 && sumTokens > 0 && modelTok > 0
-? Math.min(1,Math.max(0.008,modelTok / sumTokens))
-: 1;
-refs.segBar.update({
-inputTokens: inTok,
-cacheReadTokens: cacheTok,
-responseTokens: respTok,
-thinkingTokens: thinkTok,
-scaleRatio,
-});
 const fbTtft = stepTtftFallbackMap.get(gk);
 const resolvedAvgTtft =
 m.avgTtftSec != null
@@ -77603,51 +77452,74 @@ m.cacheHitPct != null
 : promptTok > 0
 ? +((cacheTok / promptTok)* 100).toFixed(1)
 : 0;
-patchText(refs.inLbl,t('cons.footInput'));
-patchText(refs.cacheLbl,t('cons.footCache'));
-patchText(refs.thinkLbl,t('cons.footThinking'));
-patchText(refs.outLbl,t('cons.footOutput'));
-patchText(refs.callsLbl,t('cons.footCalls'));
-patchText(refs.inVal,formatTokensPrecise(inTok));
-patchText(refs.cacheVal,formatTokensPrecise(cacheTok));
-patchText(refs.thinkVal,formatTokensPrecise(thinkTok));
-patchText(refs.outVal,formatTokensPrecise(respTok));
-patchText(refs.callsVal,String(calls));
-patchText(
-refs.perfEl,
-t('steps.modelPerfFoot',{
-tps: formatSpeedMetric(m.avgTokPerSec,' tok/s'),
-ttft: formatMetric(resolvedAvgTtft,'s'),
-cache: resolvedCachePct,
-})
-);
 const effCostPer1M =
 !isAllUnpriced && costNum > 0 && modelTok >= 1000
 ? costNum /(modelTok / 1_000_000)
 : null;
-patchAttr(refs.unitCostEl,'hidden',effCostPer1M === null);
+patchText(refs.callsCellEl,String(calls));
+patchText(refs.tokCellEl,formatTokens(modelTok));
+const tokBreakdownTip =[
+hasMultipleModels ? formatPctNumber(tokSharePct,{withSymbol: true}): '',
+`${t('cons.footInput')}${formatTokensPrecise(inTok)}`,
+`${t('cons.footCache')}${formatTokensPrecise(cacheTok)}`,
+`${t('cons.footThinking')}${formatTokensPrecise(thinkTok)}`,
+`${t('cons.footOutput')}${formatTokensPrecise(respTok)}`,
+]
+.filter(Boolean)
+.join(' · ');
+patchAttr(refs.tokCellEl,'title',tokBreakdownTip);
+patchText(refs.speedCellEl,formatSpeedMetric(m.avgTokPerSec,' tok/s'));
+patchText(refs.ttftCellEl,formatMetric(resolvedAvgTtft,'s'));
+patchText(refs.cacheCellEl,formatPctNumber(resolvedCachePct,{withSymbol: true}));
 patchText(
-refs.unitCostEl,
+refs.costCellEl,
+formatUsd(isAllUnpriced ? null : costNum,{precise: costNum > 0 && costNum < 0.1})
+);
+patchAttr(
+refs.costCellEl,
+'title',
 effCostPer1M !== null
 ? t('cons.modelUnitCost',{
 cost: formatUsd(effCostPer1M,{precise: effCostPer1M < 0.1}),
 })
-: ''
+: null
 );
-const isActiveFit =
-hasMultipleModels && cardGroupKeys.some((k)=> fitActiveKeySet.has(k));
-patchClasses(cardEl,{'is-fit-active': isActiveFit});
-refs.cardTitle = !hasMultipleModels
+const isActiveFocus =
+hasMultipleModels && cardGroupKeys.some((k)=> activeChartKeySet.has(k));
+patchClasses(rowEl,{
+'is-fit-active': isActiveFocus,
+'is-interactive': hasMultipleModels,
+});
+const cardTitle = !hasMultipleModels
 ? dispTitle
-: isActiveFit
+: isActiveFocus
 ? t('steps.fitActiveCardTitle',{title: dispTitle})
 : t('steps.fitInactiveCardTitle',{text: dispText});
-patchAttr(cardEl,'title',refs.isHoveringAnomaly ? null : refs.cardTitle);
-cardEl.onclick =(e)=>{
+patchAttr(rowEl,'title',cardTitle);
+rowEl.onclick =(e)=>{
 if(!hasMultipleModels)return;
-if(e &&(e.ctrlKey || e.metaKey || e.shiftKey)&& !isFitPooledAll){
+const isModifier = Boolean(e &&(e.ctrlKey || e.metaKey || e.shiftKey));
+if(!isFitMode){
+if(isModifier && !isActiveChartPooledAll){
 const cardSet = new Set(cardGroupKeys);
-const next = isActiveFit
+const next = isActiveFocus
+? selectedLineModels.filter((k)=> !cardSet.has(k))
+: Array.from(new Set([...selectedLineModels,...cardGroupKeys]));
+selectedLineModels = next.length > 0 ? next :['__all__'];
+onChange();
+return;
+}
+const isAlreadySole =
+!isActiveChartPooledAll &&
+selectedLineModels.length === cardGroupKeys.length &&
+cardGroupKeys.every((k)=> activeChartKeySet.has(k));
+selectedLineModels = isAlreadySole ?['__all__']:[...cardGroupKeys];
+onChange();
+return;
+}
+if(isModifier && !isActiveChartPooledAll){
+const cardSet = new Set(cardGroupKeys);
+const next = isActiveFocus
 ? effectiveFitModelKeys.filter((k)=> !cardSet.has(k))
 : Array.from(new Set([...effectiveFitModelKeys,...cardGroupKeys]));
 fitLockedModelKeys = next.length > 0 ? next :[...cardGroupKeys];
@@ -77657,9 +77529,9 @@ onChange();
 return;
 }
 const isAlreadySole =
-!isFitPooledAll &&
+!isActiveChartPooledAll &&
 effectiveFitModelKeys.length === cardGroupKeys.length &&
-cardGroupKeys.every((k)=> fitActiveKeySet.has(k));
+cardGroupKeys.every((k)=> activeChartKeySet.has(k));
 if(!isAlreadySole || !fitUserPicked){
 fitLockedModelKeys =[...cardGroupKeys];
 fitUserPicked = true;
@@ -77669,13 +77541,47 @@ onChange();
 };
 },
 });
-if(!findWidthMorphingPopover(modelsScroll.el)){
+if(syncLayoutBeforeCharts){
+onLayoutChange?.({sync: true});
+}
+const isWidthMorphing = Boolean(findWidthMorphingPopover(modelsScroll.el));
+
+if(!isFitMode || isWidthMorphing){
+const lineRes = sessionLineChart.update({
+steps: chronoSteps,
+modelGroupKey: selectedLineModels[0]|| '__all__',
+modelGroupKeys: selectedLineModels,
+modelColorByGroup,
+metric: selectedLineMetric,
+showAgentPrefix,
+displaySettings,
+_skipMorph: Boolean(skipChartMorph || isWidthMorphing),
+});
+patchText(lineSummaryBadge,lineRes.summaryBadge);
+}
+if(isFitMode || isWidthMorphing){
+const fitRes = modelFitChart.update({
+steps: chronoSteps,
+modelGroupKey: effectiveFitModelKeys[0]|| '__all__',
+modelGroupKeys: effectiveFitModelKeys,
+modelColorByGroup,
+metric: selectedFitMetric,
+showAgentPrefix,
+displaySettings,
+_skipMorph: Boolean(skipChartMorph || isWidthMorphing),
+});
+patchText(fitSummaryBadge,fitRes.summaryBadge);
+}
+if(!isWidthMorphing){
 modelsScroll.refresh();
+if(!syncLayoutBeforeCharts){
 onLayoutChange?.();
+}
 }
 }
 function syncConversation(cascadeId){
 if(cascadeId === fitLockedCascadeId)return false;
+finishModeTransition();
 const hadPrevious = fitLockedCascadeId !== null;
 if(hadPrevious)selectedLineModels =['__all__'];
 fitLockedCascadeId = cascadeId;
@@ -77685,11 +77591,20 @@ fitLockedModelKeys =[];
 return hadPrevious;
 }
 function refreshLocale(){
-patchText(lineTitleEl,t('steps.lineTitle'));
-patchText(fitTitleEl,t('steps.fitTitle'));
+chartModeSwitch.setProps({
+ariaLabel: t('steps.tabModels'),
+modelValue: selectedChartMode,
+options: getChartModeOptions(),
+});
 patchText(modelsSectionTitleEl,t('steps.modelsTitle'));
 patchText(modelsEmptyEl,t('steps.modelsEmpty'));
-lastAnomalyStripSig = '';
+patchText(thModelEl,t('stepCol.model.th'));
+patchText(thCallsEl,t('cons.modelsSortCalls'));
+patchText(thTokensEl,t('cons.modelsSortTokens'));
+patchText(thSpeedEl,t('cons.modelsSortSpeed'));
+patchText(thTtftEl,t('stepCol.ttft.th'));
+patchText(thCacheEl,t('stepCol.cache.th'));
+patchText(thCostEl,t('stepCol.cost.th'));
 lineMetricSwitch.setProps({
 modelValue: selectedLineMetric,
 options: getLineMetricSwitchOptions(),
@@ -77702,7 +77617,8 @@ options: getFitMetricSwitchOptions(),
 function releasePin(){fitPinnedWhileVisible = false;}
 function suspendAutomaticPin(){if(!fitUserPicked)releasePin();}
 function destroy(){
-modelsAnalyticsPane.removeEventListener('scroll',onModelsPaneScroll);
+finishModeTransition();
+chartModeSwitch.destroy();
 sessionLineChart.destroy();
 modelFitChart.destroy();
 lineModelSelect.destroy();
@@ -77711,7 +77627,26 @@ fitModelSelect.destroy();
 fitMetricSwitch.destroy();
 modelsScroll.destroy();
 }
-return{render,syncConversation,refreshLocale,releasePin,suspendAutomaticPin,destroy,refs:{modelsScroll,modelsAnomalyStripEl,modelsAnomalyTagsEl,modelsListEl,lineModelSelect,lineMetricSwitch,fitModelSelect,fitMetricSwitch}};
+return{
+render,
+setVisible,
+syncConversation,
+refreshLocale,
+releasePin,
+suspendAutomaticPin,
+destroy,
+refs:{
+modelsScroll,
+chartPanel,
+chartModeSwitch,
+modelsListEl,
+modelsTableEl,
+lineModelSelect,
+lineMetricSwitch,
+fitModelSelect,
+fitMetricSwitch,
+},
+};
 }
 return { createStepsSummaryPanel };
 })();
@@ -78033,34 +77968,40 @@ const stepsFilterToolbarEl = h(
 );
 
 const summaryPanel = createStepsSummaryPanel({
-onChange:()=>{if(latestSlice)renderStepsData(latestSlice);},
-onFilterSteps:(models,kind)=>{
-selectedTableModels = models;
-onlyAnomalies = true;
-anomalyKindFilter = kind;
-uiStore.setState({stepsSubTab: 'steps'});
-},
-showAnomalyTip,hideAnomalyTip,onLayoutChange,
+onChange:(opts)=>{if(latestSlice)renderStepsData(latestSlice,opts);},
+onLayoutChange,
 });
-const{modelsScroll,modelsAnomalyStripEl,modelsListEl,lineModelSelect,lineMetricSwitch,fitModelSelect,fitMetricSwitch} = summaryPanel.refs;
+const{modelsScroll,chartPanel,modelsListEl,chartModeSwitch,lineModelSelect,lineMetricSwitch,fitModelSelect,fitMetricSwitch} = summaryPanel.refs;
+patchAttr(chartPanel,'hidden',initialSubTab !== 'models');
 patchAttr(modelsScroll.el,'hidden',initialSubTab !== 'models');
 const headerFiltersEl = h('div',{className: 'steps-header-filters',hidden: true},[
 inlineScopeSelect.el,
 stepsModelSelect.el,
+lineModelSelect.el,
+fitModelSelect.el,
 ]);
 const headerRightEl = h('div',{className: 'steps-header-right',hidden: true},[
 headerFiltersEl,
 stepsExportMenu.el,
 ]);
 function syncHeaderRightVisibility(){
+const hasVisibleFilter =
+!inlineScopeSelect.el.hasAttribute('hidden')||
+!stepsModelSelect.el.hasAttribute('hidden')||
+!lineModelSelect.el.hasAttribute('hidden')||
+!fitModelSelect.el.hasAttribute('hidden');
+patchAttr(headerFiltersEl,'hidden',!hasVisibleFilter);
 const hasVisibleRightControl =
-!headerFiltersEl.hasAttribute('hidden')|| !stepsExportMenu.el.hasAttribute('hidden');
+hasVisibleFilter || !stepsExportMenu.el.hasAttribute('hidden');
 patchAttr(headerRightEl,'hidden',!hasVisibleRightControl);
 }
 const panelEl = h(
 'section',
 {
-className: 'panel steps-panel',
+className:
+initialSubTab === 'models'
+? 'panel steps-panel is-summary-top'
+: 'panel steps-panel',
 },
 [
 h('div',{className: 'panel-header steps-panel-header'},[
@@ -78073,13 +78014,17 @@ stepsFilterToolbarEl,
 anomalyFilterBarEl,
 stepsScroll.el,
 turnsScroll.el,
+chartPanel,
+]
+);
+const rootEl = h('div',{className: 'view-pane steps-view-root'},[
+panelEl,
 modelsScroll.el,
 turnTipEl,
 anomalyTipEl,
-]
-);
-stepTableWidget.refs.setBoundsElGetter(()=> panelEl);
-const rootEl = h('div',{className: 'view-pane'},[panelEl,shareRecapModal.el]);
+shareRecapModal.el,
+]);
+stepTableWidget.refs.setBoundsElGetter(()=> rootEl);
 let latestSlice = null;
 let isDirty = false;
 function refreshStaticLocaleLabels(){
@@ -78110,7 +78055,7 @@ options:[
 });
 }
 }
-function renderStepsData(slice,{allowNewRowFade = false,skipChartMorph = false} ={}){
+function renderStepsData(slice,{allowNewRowFade = false,skipChartMorph = false,syncSummaryLayoutBeforeCharts = false} ={}){
 if(!slice)return;
 const uiSt = uiStore.getState();
 const locale = getEffectiveLocale();
@@ -78141,7 +78086,6 @@ let isMergedMultiAgents = false;
 let steps =[];
 let models =[];
 let activeModelSource = baseScope.scopedConv;
-let scopeCacheMissSummary = activeModelSource?.cacheMissSummary ?? null;
 patchAttr(inlineScopeSelect.el,'hidden',!hasSubagents);
 if(hasSubagents){
 const validAgentIds =['main',...subagents.map((s)=> s.agentId)];
@@ -78184,7 +78128,6 @@ steps = aggregated?.recentSteps ||[];
 models = aggregated?.modelBreakdown ||[];
 isMergedMultiAgents = true;
 activeModelSource = aggregated;
-scopeCacheMissSummary = aggregated?.cacheMissSummary ?? null;
 } else if(effectiveScopes.length === 1){
 const targetId = effectiveScopes[0];
 const unit =
@@ -78195,7 +78138,6 @@ steps = unit?.recentSteps ||[];
 models = unit?.modelBreakdown ||[];
 isMergedMultiAgents = false;
 activeModelSource = unit;
-scopeCacheMissSummary = unit?.cacheMissSummary ?? null;
 } else{
 const scopeSet = new Set(effectiveScopes);
 const selectedUnits = agents.filter((a)=>
@@ -78207,13 +78149,11 @@ models = merged.models;
 isMergedMultiAgents = true;
 activeModelSource =
 selectedUnits.find((a)=> a.isRunning)|| selectedUnits[0]|| aggregated;
-scopeCacheMissSummary = merged.cacheMissSummary;
 }
 } else{
 inlineScopeSelect.close();
 steps = slice.recentSteps ||[];
 models = slice.sessionModelBreakdown ||[];
-scopeCacheMissSummary = slice.activeConversation?.cacheMissSummary ?? null;
 }
 const displaySettings ={
 modelDisplayMode: normalizeModelDisplayMode(
@@ -78235,6 +78175,8 @@ const activeSubTab = normalizeStepsSubTab(uiSt.stepsSubTab);
 const showModels = activeSubTab === 'models';
 const isTurnsMode = activeSubTab === 'turns';
 const isStepsMode = activeSubTab === 'steps';
+patchClasses(panelEl,{'is-summary-top': showModels});
+patchAttr(chartPanel,'hidden',!showModels);
 patchAttr(stepsScroll.el,'hidden',!isStepsMode);
 patchAttr(turnsScroll.el,'hidden',!isTurnsMode);
 patchAttr(modelsScroll.el,'hidden',!showModels);
@@ -78297,7 +78239,9 @@ availableModelKeys
 );
 const showStepsModelFilter = !showModels && hasMultipleModels;
 patchAttr(stepsModelSelect.el,'hidden',!showStepsModelFilter);
-patchAttr(headerFiltersEl,'hidden',!hasSubagents && !showStepsModelFilter);
+if(!showModels){
+summaryPanel.setVisible(false);
+}
 if(hasMultipleModels){
 stepsModelSelect.setProps({
 modelValue: selectedTableModels,
@@ -78526,7 +78470,8 @@ summaryPanel.releasePin();
 onLayoutChange?.();
 return;
 }
-summaryPanel.render({steps,isMergedMultiAgents,models,activeModelSource,availableModelKeys,hasMultipleModels,modelSelectOptions,modelColorByGroup,showAgentPrefix,displaySettings,locale,cacheMissSummary: scopeCacheMissSummary,currencyOpts,skipChartMorph});
+summaryPanel.render({steps,isMergedMultiAgents,models,activeModelSource,availableModelKeys,hasMultipleModels,modelSelectOptions,modelColorByGroup,showAgentPrefix,displaySettings,locale,skipChartMorph,syncLayoutBeforeCharts: syncSummaryLayoutBeforeCharts});
+syncHeaderRightVisibility();
 }
 const unsubUi = uiStore.subscribe(
 (st)=> normalizeStepsSubTab(st.stepsSubTab),
@@ -78547,21 +78492,21 @@ currentTableSteps.length === 0 &&
 !stepSearchQuery &&
 !stepQuickChip)
 );
+summaryPanel.setVisible(isModelsTab);
 if(isModelsTab){
 patchAttr(stepsModelSelect.el,'hidden',true);
-patchAttr(headerFiltersEl,'hidden',inlineScopeSelect.el.hasAttribute('hidden'));
 }
 stepsExportMenu.refs.setHidden(isModelsTab || currentAllConvSteps.length === 0);
 syncHeaderRightVisibility();
+patchClasses(panelEl,{'is-summary-top': isModelsTab});
+patchAttr(chartPanel,'hidden',!isModelsTab);
 patchAttr(stepsScroll.el,'hidden',tab !== 'steps');
 patchAttr(turnsScroll.el,'hidden',tab !== 'turns');
 patchAttr(modelsScroll.el,'hidden',!isModelsTab);
 turnsList.setActive(tab === 'turns');
 if(getVisibleMonitorView()=== 'steps' && latestSlice){
-if(isModelsTab){
-onLayoutChange?.({sync: true});
-}
 renderStepsData(latestSlice,{
+syncSummaryLayoutBeforeCharts: isModelsTab,
 skipChartMorph: Boolean(isModelsTab && findWidthMorphingPopover(modelsScroll.el)),
 });
 } else if(tab === 'turns'){
@@ -78697,13 +78642,13 @@ stepSearchInput,
 stepQuickChipsEl,
 stepsExportMenu,
 shareRecapModal,
-modelsAnomalyStripEl,
 modelsListEl,
 inlineScopeSelect,
 stepsModelSelect,
 subTabSwitch,
 turnsList,
 turnsScroll,
+chartModeSwitch,
 lineModelSelect,
 lineMetricSwitch,
 fitModelSelect,
@@ -82532,6 +82477,52 @@ desiredPopW = Math.max(
 desiredPopW,
 Math.min(POPOVER_MAX_AUTO_WIDTH,maxPopCardW,lastStepsAutoWidth)
 );
+}
+}
+} else{
+const modelsPane = popoverEl.querySelector?.('.models-analytics-pane')|| null;
+if(modelsPane && !isInHiddenTree(modelsPane)){
+const tableEl = modelsPane.querySelector?.('.smodel-table');
+const tableWrap =
+modelsPane.querySelector?.('.smodel-table-wrap')|| tableEl?.parentElement;
+if(tableEl && !tableWrap?.hasAttribute?.('hidden')){
+const wrapContentW = tableWrap ? getElementContentWidth(tableWrap): 0;
+let naturalTableW = 0;
+if(tableEl.style){
+const prevW = tableEl.style.width || '';
+const prevCols = tableEl.style.gridTemplateColumns || '';
+try{
+tableEl.style.gridTemplateColumns = 'repeat(7, max-content)';
+tableEl.style.width = 'max-content';
+const{scaleX: tableScaleX} = getVisualTransformScale(tableEl,popoverEl);
+const rawTableRectW = Number(tableEl.getBoundingClientRect?.()?.width || 0);
+const unscaledRectW = rawTableRectW > 0 ? rawTableRectW / tableScaleX : 0;
+const layoutTableW = Math.max(
+Number(tableEl.scrollWidth || 0),
+Number(tableEl.offsetWidth || 0)
+);
+naturalTableW = Math.ceil(Math.max(unscaledRectW,layoutTableW));
+} finally{
+tableEl.style.width = prevW;
+tableEl.style.gridTemplateColumns = prevCols;
+}
+} else{
+naturalTableW = Math.ceil(
+Number(tableEl.scrollWidth || tableEl.offsetWidth || 0)
+);
+}
+if(naturalTableW > 0){
+const chromeW =
+wrapContentW > 0 && curPopW >= wrapContentW
+? Math.max(24,curPopW - wrapContentW)
+: 76;
+const summaryAutoW = Math.min(
+POPOVER_MAX_AUTO_WIDTH,
+maxPopCardW,
+naturalTableW + chromeW + 4
+);
+desiredPopW = Math.max(desiredPopW,summaryAutoW);
+}
 }
 }
 }

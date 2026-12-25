@@ -833,36 +833,14 @@ test('Frontend StepTableWidget, StepsSummaryPanel, and StepsDetailView render ca
       },
       onLayoutChange: () => {},
     });
-    // Case A: Cache misses only (0 API anomalies) -> anomaly strip shows compact cache-miss tag without separate strip or fake 0-error meta
-    summaryPanel.render({
-      steps: sampleSteps,
-      isMergedMultiAgents: false,
-      models: [],
-      activeModelSource: { cacheMissSummary: unitSummary },
-      availableModelKeys: new Set(),
-      hasMultipleModels: false,
-      modelSelectOptions: [],
-      modelColorByGroup: new Map(),
-      showAgentPrefix: false,
-      displaySettings: {},
-      locale: 'zh-CN',
-      cacheMissSummary: unitSummary,
-      currencyOpts,
-    });
-    assert.equal(summaryPanel.refs.modelsAnomalyStripEl.hasAttribute('hidden'), false);
-    assert.equal(summaryPanel.refs.modelsAnomalyStripEl.querySelector('.steps-anomaly-strip-meta')?.hasAttribute('hidden'), true);
-    const cacheTagOnly = summaryPanel.refs.modelsAnomalyStripEl.querySelector('.smodel-anomaly-tag.is-cache-miss');
-    assert.ok(cacheTagOnly);
-    assert.equal(cacheTagOnly.textContent, '缓存未命中1');
-    cacheTagOnly.onmouseenter?.();
-    assert.ok(shownTipDiag);
-    assert.equal(shownTipDiag.severity, 'cache-miss');
-    assert.equal(shownTipDiag.title, '缓存未命中归因');
-    assert.match(shownTipDiag.sub, /1 次/);
-    assert.ok(shownTipDiag.rows.some((r) => String(r.value).includes('¥')));
-    assert.ok(buildCacheMissSummaryDiagnostic(unitSummary, currencyOpts));
+    // Case A: Domain summary diagnostic still formats CNY cache-miss attribution accurately, while summary panel stays clean without anomaly/cache strips
+    const summaryDiag = buildCacheMissSummaryDiagnostic(unitSummary, currencyOpts);
+    assert.ok(summaryDiag);
+    assert.equal(summaryDiag.severity, 'cache-miss');
+    assert.equal(summaryDiag.title, '缓存未命中归因');
+    assert.match(summaryDiag.sub, /1 次/);
+    assert.ok(summaryDiag.rows.some((r) => String(r.value).includes('¥')));
 
-    // Case B: Both API anomalies and cache misses coexist on the SAME single anomaly strip
     summaryPanel.render({
       steps: sampleSteps,
       isMergedMultiAgents: false,
@@ -889,19 +867,12 @@ test('Frontend StepTableWidget, StepsSummaryPanel, and StepsDetailView render ca
       showAgentPrefix: false,
       displaySettings: {},
       locale: 'zh-CN',
-      cacheMissSummary: unitSummary,
-      currencyOpts,
     });
-    assert.equal(summaryPanel.refs.modelsAnomalyStripEl.querySelector('.steps-anomaly-strip-meta')?.hasAttribute('hidden'), false);
-    const allStripTags = summaryPanel.refs.modelsAnomalyStripEl.querySelectorAll('.smodel-anomaly-tag');
-    assert.equal(allStripTags.length, 2);
-    assert.match(allStripTags[0].textContent, /限流2/);
-    assert.match(allStripTags[1].textContent, /缓存未命中1/);
-    allStripTags[1].dispatchEvent({ type: 'click' });
-    assert.deepEqual(filteredClicks, [{ models: ['__all__'], kind: 'cache_miss' }]);
+    assert.equal(summaryPanel.refs.modelsScroll.el.querySelector('.steps-anomaly-strip'), null);
+    assert.equal(summaryPanel.refs.modelsScroll.el.querySelector('.smodel-anomaly-tag'), null);
     summaryPanel.destroy();
 
-    // 4. StepsDetailView wires step cache hover, merged anomaly-strip tag, and click-to-filter cache-miss steps end-to-end
+    // 4. StepsDetailView wires step cache hover, clean summary tab (no strip), and "缓存异常" quick-chip filtering end-to-end
     stepsDetailView = StepsDetailView();
     uiStore.setState({
       monitorVisible: true,
@@ -914,6 +885,7 @@ test('Frontend StepTableWidget, StepsSummaryPanel, and StepsDetailView render ca
         settings: {
           language: 'zh-CN',
           displayCurrency: 'CNY',
+          showStepFilterToolbar: true,
           stepTableColumns: ['step', 'model', 'cache', 'cost'],
         },
         fxStatus: currencyOpts.fxStatus,
@@ -946,35 +918,20 @@ test('Frontend StepTableWidget, StepsSummaryPanel, and StepsDetailView render ca
     uiStore.setState({ stepsSubTab: 'models' });
     await Promise.resolve();
     assert.equal(stepsDetailView.el.querySelector('.steps-cache-miss-strip'), null);
-    const mergedCacheTag = stepsDetailView.el.querySelector('.steps-anomaly-strip .smodel-anomaly-tag.is-cache-miss');
-    assert.ok(mergedCacheTag);
-    assert.equal(mergedCacheTag.textContent, '缓存未命中1');
+    assert.equal(stepsDetailView.el.querySelector('.steps-anomaly-strip'), null);
 
-    // Clicking the merged cache-miss tag jumps to "steps" view filtered strictly to cache-miss steps
-    // (When filter toolbar is OFF, the anomaly filterbar stays visible as the exit banner)
-    mergedCacheTag.dispatchEvent({ type: 'click' });
+    // Back in "steps" view, clicking the "缓存异常" quick chip filters strictly to cache-miss steps
+    uiStore.setState({ stepsSubTab: 'steps' });
     await Promise.resolve();
-    assert.equal(uiStore.getState().stepsSubTab, 'steps');
-    assert.equal(stepsDetailView.el.querySelector('.steps-anomaly-filterbar')?.hasAttribute('hidden'), false);
-    assert.match(stepsDetailView.el.querySelector('.steps-anomaly-filter-label')?.textContent || '', /缓存未命中/);
-    assert.equal(stepsDetailView.el.querySelectorAll('td.has-cache-diag').length, 1);
-    assert.equal(stepsDetailView.el.querySelectorAll('tbody tr').length, 1);
-
-    // When filter toolbar is ON, the "缓存异常" quick chip is highlighted directly and the redundant filterbar hides
-    telemetryStore.setState({
-      telemetry: {
-        ...telemetryStore.getState().telemetry,
-        settings: {
-          ...telemetryStore.getState().telemetry.settings,
-          showStepFilterToolbar: true,
-        },
-      },
-    });
+    const cacheChipBtn = Array.from(stepsDetailView.el.querySelectorAll('.steps-quick-chips .seg-btn')).find(
+      (b) => b.getAttribute('data-seg-value') === 'cache_miss'
+    );
+    assert.ok(cacheChipBtn, 'Steps quick filter toolbar renders cache-miss chip');
+    assert.match(cacheChipBtn.textContent || '', /缓存异常 1/);
+    cacheChipBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
     await Promise.resolve();
     assert.equal(stepsDetailView.el.querySelector('.steps-anomaly-filterbar')?.hasAttribute('hidden'), true);
-    const activeChip = stepsDetailView.el.querySelector('.steps-quick-chips .seg-btn.is-active');
-    assert.equal(activeChip?.getAttribute('data-seg-value'), 'cache_miss');
-    assert.match(activeChip?.textContent || '', /缓存异常 1/);
+    assert.equal(stepsDetailView.el.querySelectorAll('td.has-cache-diag').length, 1);
     assert.equal(stepsDetailView.el.querySelectorAll('tbody tr').length, 1);
   } finally {
     stepsDetailView?.destroy?.();

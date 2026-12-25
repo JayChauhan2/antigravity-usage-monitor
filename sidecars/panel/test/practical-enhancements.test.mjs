@@ -1051,17 +1051,12 @@ test('Feature 8: StepsDetailView model summary cards align with Model Ranking (p
   view = StepsDetailView();
   document.body.appendChild(view.el);
 
-  const cards = view.el.querySelectorAll('.smodel-card');
-  assert.equal(cards.length, 2);
-  const sumBarPct = (card) =>
-    card
-      .querySelectorAll('.progress-seg')
-      .reduce((acc, el) => acc + (Number.parseFloat(el.style.getPropertyValue('--seg-w')) || 0), 0);
-
-  assert.ok(Math.abs(sumBarPct(cards[0]) - 80) < 0.2, `Expected 80% bar width for 4-neon, got ${sumBarPct(cards[0])}`);
-  assert.ok(Math.abs(sumBarPct(cards[1]) - 20) < 0.2, `Expected 20% bar width for 4-carbon, got ${sumBarPct(cards[1])}`);
-  assert.ok(cards[0].querySelector('.smodel-perf-foot > .smodel-perf'), 'Perf metrics live in dedicated left-aligned sub-row');
-  assert.match(cards[0].querySelector('.smodel-unit-cost')?.textContent || '', /均价 \$3\.00\/1M/);
+  const rows = view.el.querySelectorAll('.smodel-card');
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].querySelector('.smodel-tok')?.getAttribute('title') || '', /^80\.0%.*输入 100\.0k.*缓存 600\.0k/);
+  assert.match(rows[1].querySelector('.smodel-tok')?.getAttribute('title') || '', /^20\.0%.*输入 40\.0k.*缓存 140\.0k/);
+  assert.match(rows[0].querySelector('.smodel-perf')?.textContent || '', /45\.2 tok\/s/);
+  assert.match(rows[0].querySelector('.smodel-cost')?.getAttribute('title') || '', /均价 \$3\.00\/1M/);
 });
 
 test('Feature 9: workspace/project cost aggregation (full + fast paths) and Projects ranking tab in ConsumptionView', async (t) => {

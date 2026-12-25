@@ -1454,5 +1454,5 @@ export function createModelFitChart() {
     lastRenderedViewW = viewW;
   }
 
-  return { el: rootEl, update, destroy };
+  return { el: rootEl, update, clearHover, destroy };
 }

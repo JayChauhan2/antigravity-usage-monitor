@@ -25,9 +25,9 @@ let sessionChartUid = 0;
  */
 export function createSessionLineChart() {
   const DEFAULT_VIEW_W = 460;
-  const VIEW_H = 106;
-  const TOP_Y = 18;
-  const BOTTOM_Y = 94;
+  const VIEW_H = 136;
+  const TOP_Y = 22;
+  const BOTTOM_Y = 126;
   const SPAN_Y = BOTTOM_Y - TOP_Y;
 
   let viewW = DEFAULT_VIEW_W;
@@ -419,7 +419,7 @@ export function createSessionLineChart() {
     patchAttr(hoverLine, 'hidden', true);
     patchAttr(hoverDot, 'hidden', true);
     patchClasses(hoverDot, { 'is-tracking': false });
-    if (currentMaxVal > 0 && currentPoints.some((p) => p.valid)) {
+    if (currentMetric !== 'totalTokens' && currentMaxVal > 0 && currentPoints.some((p) => p.valid)) {
       patchAttr(peakPill, 'hidden', false);
     }
     for (const el of tickElsByIdx.values()) {
@@ -1207,7 +1207,7 @@ export function createSessionLineChart() {
       }
     }
 
-    if (peakIdx >= 0 && validPoints.length > 0 && maxVal > 0) {
+    if (metric !== 'totalTokens' && peakIdx >= 0 && validPoints.length > 0 && maxVal > 0) {
       const peakPt = points[peakIdx];
       patchText(
         peakPill,
@@ -1233,5 +1233,5 @@ export function createSessionLineChart() {
     lastRenderedViewW = viewW;
   }
 
-  return { el: rootEl, update, destroy };
+  return { el: rootEl, update, clearHover, destroy };
 }

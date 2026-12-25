@@ -16,7 +16,7 @@ import {
 import { createStepTurnRollupList } from '../features/steps/StepTurnRollupList.js';
 import { createStepsSummaryPanel } from '../features/steps/StepsSummaryPanel.js';
 import { defineComponent } from '../core/component.js';
-import { h, patchAttr, patchText } from '../core/domPatch.js';
+import { h, patchAttr, patchClasses, patchText } from '../core/domPatch.js';
 import { findWidthMorphingPopover } from '../core/geometry.js';
 import { formatAnomalyKindLabel } from '../domain/stepDiagnostics.js';
 
@@ -384,36 +384,42 @@ export const StepsDetailView = defineComponent({
 
     // --- 子视图 2：总汇总分析面板 ---
     const summaryPanel = createStepsSummaryPanel({
-      onChange: () => { if (latestSlice) renderStepsData(latestSlice); },
-      onFilterSteps: (models, kind) => {
-        selectedTableModels = models;
-        onlyAnomalies = true;
-        anomalyKindFilter = kind;
-        uiStore.setState({ stepsSubTab: 'steps' });
-      },
-      showAnomalyTip, hideAnomalyTip, onLayoutChange,
+      onChange: (opts) => { if (latestSlice) renderStepsData(latestSlice, opts); },
+      onLayoutChange,
     });
-    const { modelsScroll, modelsAnomalyStripEl, modelsListEl, lineModelSelect, lineMetricSwitch, fitModelSelect, fitMetricSwitch } = summaryPanel.refs;
+    const { modelsScroll, chartPanel, modelsListEl, chartModeSwitch, lineModelSelect, lineMetricSwitch, fitModelSelect, fitMetricSwitch } = summaryPanel.refs;
+    patchAttr(chartPanel, 'hidden', initialSubTab !== 'models');
     patchAttr(modelsScroll.el, 'hidden', initialSubTab !== 'models');
 
     const headerFiltersEl = h('div', { className: 'steps-header-filters', hidden: true }, [
       inlineScopeSelect.el,
       stepsModelSelect.el,
+      lineModelSelect.el,
+      fitModelSelect.el,
     ]);
     const headerRightEl = h('div', { className: 'steps-header-right', hidden: true }, [
       headerFiltersEl,
       stepsExportMenu.el,
     ]);
     function syncHeaderRightVisibility() {
+      const hasVisibleFilter =
+        !inlineScopeSelect.el.hasAttribute('hidden') ||
+        !stepsModelSelect.el.hasAttribute('hidden') ||
+        !lineModelSelect.el.hasAttribute('hidden') ||
+        !fitModelSelect.el.hasAttribute('hidden');
+      patchAttr(headerFiltersEl, 'hidden', !hasVisibleFilter);
       const hasVisibleRightControl =
-        !headerFiltersEl.hasAttribute('hidden') || !stepsExportMenu.el.hasAttribute('hidden');
+        hasVisibleFilter || !stepsExportMenu.el.hasAttribute('hidden');
       patchAttr(headerRightEl, 'hidden', !hasVisibleRightControl);
     }
 
     const panelEl = h(
       'section',
       {
-        className: 'panel steps-panel',
+        className:
+          initialSubTab === 'models'
+            ? 'panel steps-panel is-summary-top'
+            : 'panel steps-panel',
       },
       [
         h('div', { className: 'panel-header steps-panel-header' }, [
@@ -426,14 +432,18 @@ export const StepsDetailView = defineComponent({
         anomalyFilterBarEl,
         stepsScroll.el,
         turnsScroll.el,
-        modelsScroll.el,
-        turnTipEl,
-        anomalyTipEl,
+        chartPanel,
       ]
     );
-    stepTableWidget.refs.setBoundsElGetter(() => panelEl);
 
-    const rootEl = h('div', { className: 'view-pane' }, [panelEl, shareRecapModal.el]);
+    const rootEl = h('div', { className: 'view-pane steps-view-root' }, [
+      panelEl,
+      modelsScroll.el,
+      turnTipEl,
+      anomalyTipEl,
+      shareRecapModal.el,
+    ]);
+    stepTableWidget.refs.setBoundsElGetter(() => rootEl);
 
     let latestSlice = null;
     let isDirty = false;
@@ -466,7 +476,7 @@ export const StepsDetailView = defineComponent({
       }
     }
 
-    function renderStepsData(slice, { allowNewRowFade = false, skipChartMorph = false } = {}) {
+    function renderStepsData(slice, { allowNewRowFade = false, skipChartMorph = false, syncSummaryLayoutBeforeCharts = false } = {}) {
       if (!slice) return;
       const uiSt = uiStore.getState();
       const locale = getEffectiveLocale();
@@ -500,7 +510,6 @@ export const StepsDetailView = defineComponent({
       let steps = [];
       let models = [];
       let activeModelSource = baseScope.scopedConv;
-      let scopeCacheMissSummary = activeModelSource?.cacheMissSummary ?? null;
 
       patchAttr(inlineScopeSelect.el, 'hidden', !hasSubagents);
       if (hasSubagents) {
@@ -546,7 +555,6 @@ export const StepsDetailView = defineComponent({
           models = aggregated?.modelBreakdown || [];
           isMergedMultiAgents = true;
           activeModelSource = aggregated;
-          scopeCacheMissSummary = aggregated?.cacheMissSummary ?? null;
         } else if (effectiveScopes.length === 1) {
           const targetId = effectiveScopes[0];
           const unit =
@@ -557,7 +565,6 @@ export const StepsDetailView = defineComponent({
           models = unit?.modelBreakdown || [];
           isMergedMultiAgents = false;
           activeModelSource = unit;
-          scopeCacheMissSummary = unit?.cacheMissSummary ?? null;
         } else {
           const scopeSet = new Set(effectiveScopes);
           const selectedUnits = agents.filter((a) =>
@@ -569,13 +576,11 @@ export const StepsDetailView = defineComponent({
           isMergedMultiAgents = true;
           activeModelSource =
             selectedUnits.find((a) => a.isRunning) || selectedUnits[0] || aggregated;
-          scopeCacheMissSummary = merged.cacheMissSummary;
         }
       } else {
         inlineScopeSelect.close();
         steps = slice.recentSteps || [];
         models = slice.sessionModelBreakdown || [];
-        scopeCacheMissSummary = slice.activeConversation?.cacheMissSummary ?? null;
       }
 
       const displaySettings = {
@@ -599,6 +604,8 @@ export const StepsDetailView = defineComponent({
       const showModels = activeSubTab === 'models';
       const isTurnsMode = activeSubTab === 'turns';
       const isStepsMode = activeSubTab === 'steps';
+      patchClasses(panelEl, { 'is-summary-top': showModels });
+      patchAttr(chartPanel, 'hidden', !showModels);
       patchAttr(stepsScroll.el, 'hidden', !isStepsMode);
       patchAttr(turnsScroll.el, 'hidden', !isTurnsMode);
       patchAttr(modelsScroll.el, 'hidden', !showModels);
@@ -665,7 +672,9 @@ export const StepsDetailView = defineComponent({
       );
       const showStepsModelFilter = !showModels && hasMultipleModels;
       patchAttr(stepsModelSelect.el, 'hidden', !showStepsModelFilter);
-      patchAttr(headerFiltersEl, 'hidden', !hasSubagents && !showStepsModelFilter);
+      if (!showModels) {
+        summaryPanel.setVisible(false);
+      }
       if (hasMultipleModels) {
         stepsModelSelect.setProps({
           modelValue: selectedTableModels,
@@ -903,7 +912,8 @@ export const StepsDetailView = defineComponent({
         return;
       }
 
-      summaryPanel.render({ steps, isMergedMultiAgents, models, activeModelSource, availableModelKeys, hasMultipleModels, modelSelectOptions, modelColorByGroup, showAgentPrefix, displaySettings, locale, cacheMissSummary: scopeCacheMissSummary, currencyOpts, skipChartMorph });
+      summaryPanel.render({ steps, isMergedMultiAgents, models, activeModelSource, availableModelKeys, hasMultipleModels, modelSelectOptions, modelColorByGroup, showAgentPrefix, displaySettings, locale, skipChartMorph, syncLayoutBeforeCharts: syncSummaryLayoutBeforeCharts });
+      syncHeaderRightVisibility();
     }
 
     const unsubUi = uiStore.subscribe(
@@ -925,21 +935,21 @@ export const StepsDetailView = defineComponent({
               !stepSearchQuery &&
               !stepQuickChip)
         );
+        summaryPanel.setVisible(isModelsTab);
         if (isModelsTab) {
           patchAttr(stepsModelSelect.el, 'hidden', true);
-          patchAttr(headerFiltersEl, 'hidden', inlineScopeSelect.el.hasAttribute('hidden'));
         }
         stepsExportMenu.refs.setHidden(isModelsTab || currentAllConvSteps.length === 0);
         syncHeaderRightVisibility();
+        patchClasses(panelEl, { 'is-summary-top': isModelsTab });
+        patchAttr(chartPanel, 'hidden', !isModelsTab);
         patchAttr(stepsScroll.el, 'hidden', tab !== 'steps');
         patchAttr(turnsScroll.el, 'hidden', tab !== 'turns');
         patchAttr(modelsScroll.el, 'hidden', !isModelsTab);
         turnsList.setActive(tab === 'turns');
         if (getVisibleMonitorView() === 'steps' && latestSlice) {
-          if (isModelsTab) {
-            onLayoutChange?.({ sync: true });
-          }
           renderStepsData(latestSlice, {
+            syncSummaryLayoutBeforeCharts: isModelsTab,
             skipChartMorph: Boolean(isModelsTab && findWidthMorphingPopover(modelsScroll.el)),
           });
         } else if (tab === 'turns') {
@@ -1081,13 +1091,13 @@ export const StepsDetailView = defineComponent({
         stepQuickChipsEl,
         stepsExportMenu,
         shareRecapModal,
-        modelsAnomalyStripEl,
         modelsListEl,
         inlineScopeSelect,
         stepsModelSelect,
         subTabSwitch,
         turnsList,
         turnsScroll,
+        chartModeSwitch,
         lineModelSelect,
         lineMetricSwitch,
         fitModelSelect,

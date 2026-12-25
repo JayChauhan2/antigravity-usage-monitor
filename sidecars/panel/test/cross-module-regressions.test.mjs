@@ -3612,7 +3612,7 @@ test('SessionLineChart & ModelFitChart project directly to target popover morph 
     fitChart.update({ steps, metric: 'tps', _skipMorph: true });
 
     // Frame 0 projects directly to target width: 732 + (540 - 780) = 492
-    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 106');
+    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 136');
     assert.equal(fitSvg.getAttribute('viewBox'), '0 0 492 136');
     assert.equal(lineSvg.getAttribute('preserveAspectRatio'), 'none');
     assert.equal(fitSvg.getAttribute('preserveAspectRatio'), 'none');
@@ -3626,7 +3626,7 @@ test('SessionLineChart & ModelFitChart project directly to target popover morph 
       lineStage.clientWidth = midW;
       fitStage.clientWidth = midW;
       for (const cb of [...resizeCallbacks]) cb();
-      assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 106');
+      assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 136');
       assert.equal(fitSvg.getAttribute('viewBox'), '0 0 492 136');
     }
 
@@ -3640,7 +3640,7 @@ test('SessionLineChart & ModelFitChart project directly to target popover morph 
 
     assert.equal(lineSvg.hasAttribute('preserveAspectRatio'), false);
     assert.equal(fitSvg.hasAttribute('preserveAspectRatio'), false);
-    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 106');
+    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 492 136');
     assert.equal(fitSvg.getAttribute('viewBox'), '0 0 492 136');
     assert.strictEqual(scatterGroup.children[0], initialDots[0], 'Settling at predicted width reuses existing dots without rebuild');
 
@@ -3648,7 +3648,7 @@ test('SessionLineChart & ModelFitChart project directly to target popover morph 
     lineStage.clientWidth = 620;
     fitStage.clientWidth = 620;
     for (const cb of [...resizeCallbacks]) cb();
-    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 620 106');
+    assert.equal(lineSvg.getAttribute('viewBox'), '0 0 620 136');
     assert.equal(fitSvg.getAttribute('viewBox'), '0 0 620 136');
     const resizedDots = Array.from(scatterGroup.children);
     const sharedCount = Math.min(initialDots.length, resizedDots.length);
